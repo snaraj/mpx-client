@@ -318,7 +318,7 @@ static void check_stream(void) {
 // Four original, synthetic verbatim FLAC frames. Keep CRCs and SHA-256
 // pinned independently of the decoder. No files or playback devices.
 enum { BLOCK = 4096, TOTAL = 4 * BLOCK };
-enum flac_fault { CLEAN, MIME, UNKNOWN_LENGTH, CUT, LOST, FINAL_CRC, CANCEL, RETIRED };
+enum flac_fault { CLEAN, MIME, UNKNOWN_LENGTH, CUT, LOST, FINAL_CRC, CANCEL, FLAC_RETIRED };
 struct flac_test {
     uint8_t encoded[42 + 4 * 10 + TOTAL * 6];
     const char *sha;
@@ -385,7 +385,7 @@ static int32_t flac_range(void *context, uint64_t offset, uint32_t count,
 }
 
 static bool flac_live(void *context) {
-    return ((struct flac_test *)context)->fault != RETIRED;
+    return ((struct flac_test *)context)->fault != FLAC_RETIRED;
 }
 
 static bool flac_pcm(void *context, uint64_t frame, const uint8_t *pcm, uint32_t frames) {
@@ -437,7 +437,7 @@ static void check_flac(unsigned width) {
         assert(decode_from(&t, &layout, starts[i], CLEAN));
         assert(t.position == TOTAL && t.offset == t.size && t.callbacks);
     }
-    assert(!decode_from(&t, &layout, TOTAL - 1, RETIRED) && !t.callbacks && t.offset == 32768);
+    assert(!decode_from(&t, &layout, TOTAL - 1, FLAC_RETIRED) && !t.callbacks && t.offset == 32768);
     assert(!decode_from(&t, &layout, TOTAL, CLEAN) && !t.offset && !t.callbacks);
     mpx_flac_layout wrong = layout;
     wrong.binding.server = 2;
