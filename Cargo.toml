@@ -8,6 +8,7 @@ publish = false
 [features]
 default = ["renderer"]
 renderer = []
+apple = ["renderer"]
 
 [[bin]]
 name = "mpx"
@@ -18,3 +19,6 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[lib]
+crate-type = ["rlib","staticlib"]
