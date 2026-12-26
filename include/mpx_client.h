@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // Handles and IDs are nonzero. Indices are zero based. Calls may block.
-// No callbacks into the caller. Use from the control or preparation thread.
+// Use from the control or preparation thread. Only mpx_stream_* call back.
 uint64_t mpx_queue_create(void);
 void mpx_queue_destroy(uint64_t q);
 uint64_t mpx_enqueue(uint64_t q, uint64_t track);
@@ -31,4 +31,45 @@ bool mpx_wave_seek(uint64_t w, uint64_t frame);
 // Exclusive writable storage for byte_capacity bytes. Returns frame count,
 // 0 at EOF, -1 on failure. The buffer is never retained.
 int64_t mpx_wave_read(uint64_t w, uint8_t *data, uint32_t byte_capacity);
+
+// One negotiated observer on a preparation worker. Supply the same immutable
+// server, library, track, full digest and byte length on every call. Strings
+// are NUL-terminated UTF-8. The callback and all pointers are borrowed only
+// until return. No registry, file fallback, transport or automatic retry.
+//
+// The callback must authenticate and correlate exactly one response to this
+// range on this grant, check cancellation before and after I/O, then write
+// the complete MPX1 frame within capacity and return its length. Return -1
+// on failure or retirement. A trailer alone cannot authenticate the bytes.
+// The caller must discard the selection on failure and check the generation
+// again before scheduling PCM. Never retain or reenter with borrowed buffers.
+typedef int32_t (*mpx_range_exchange)(void *context, uint64_t offset, uint32_t count,
+                                      uint8_t *frame, uint32_t capacity);
+typedef struct {
+    uint64_t server, bytes;
+    uint8_t library[64], track[64], sha256[64];
+} mpx_wave_binding;
+typedef struct {
+    uint64_t data_start, frames;
+    uint32_t rate;
+    uint16_t channels, bits;
+    mpx_wave_binding binding;
+} mpx_wave_layout;
+
+// Supply exclusive writable storage. Use only a successful, unmodified layout
+// for subsequent reads on the same generation. Never persist this structure.
+bool mpx_stream_probe(uint64_t server, const char *library, const char *track,
+                      const char *sha256, uint64_t bytes, void *context,
+                      mpx_range_exchange exchange, mpx_wave_layout *layout);
+// Absolute frame position. Exclusive output buffer of 1..1048576 bytes.
+// Returns whole frames, 0 at EOF, -1 on failure. Discard output on failure.
+int64_t mpx_stream_read(uint64_t server, const char *library, const char *track,
+                        const char *sha256, uint64_t bytes, void *context,
+                        mpx_range_exchange exchange, const mpx_wave_layout *layout,
+                        uint64_t frame, uint8_t *output, uint32_t capacity);
+// Convert a complete interleaved block to disjoint writable planes,
+// up to 19,200 frames. For mono, supply NULL for right. On false discard
+// both outputs. All buffers must be non-overlapping and valid until return.
+bool mpx_pcm_planar(const uint8_t *input, uint32_t byte_count, uint16_t bits,
+                    uint32_t frames, float *left, float *right);
 #endif

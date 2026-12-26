@@ -300,24 +300,6 @@ final class Player {
         guard bindings == nil else { return }
         let bindings = AudioBindings(player: self)
         self.bindings = bindings
-        bindings.observe(AVAudioSession.interruptionNotification) { note in
-            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-            return raw == AVAudioSession.InterruptionType.ended.rawValue
-                ? .interruptionEnded : .interruptionBegan
-        }
-        bindings.observe(AVAudioSession.routeChangeNotification) { note in
-            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            if raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
-                return .unplugged
-            } else if raw == AVAudioSession.RouteChangeReason.noSuitableRouteForCategory.rawValue
-                        || AVAudioSession.sharedInstance().currentRoute.outputs.isEmpty {
-                return .noOutput
-            }
-            return nil
-        }
-        bindings.observe(AVAudioSession.mediaServicesWereLostNotification) { _ in .servicesLost }
-        bindings.observe(AVAudioSession.mediaServicesWereResetNotification) { _ in .servicesReset }
-
         let center = MPRemoteCommandCenter.shared()
         bindings.bind(center.playCommand) { _ in .play }
         bindings.bind(center.pauseCommand) { _ in .pause }
@@ -333,23 +315,52 @@ final class Player {
 }
 
 #if os(iOS)
+final class AudioDisruptions {
+    private var observers: [NSObjectProtocol] = []
+
+    init(_ receive: @escaping @MainActor @Sendable (Player.AudioChange) -> Void) {
+        func observe(_ name: Notification.Name, _ decode: @escaping @Sendable (Notification) -> Player.AudioChange?) {
+            let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+                guard let change = decode(note) else { return }
+                MainActor.assumeIsolated { receive(change) }
+            }
+            observers.append(token)
+        }
+        observe(AVAudioSession.interruptionNotification) { note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            return raw == AVAudioSession.InterruptionType.ended.rawValue
+                ? .interruptionEnded : .interruptionBegan
+        }
+        observe(AVAudioSession.routeChangeNotification) { note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            if raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                return .unplugged
+            } else if raw == AVAudioSession.RouteChangeReason.noSuitableRouteForCategory.rawValue
+                        || AVAudioSession.sharedInstance().currentRoute.outputs.isEmpty {
+                return .noOutput
+            }
+            return nil
+        }
+        observe(AVAudioSession.mediaServicesWereLostNotification) { _ in .servicesLost }
+        observe(AVAudioSession.mediaServicesWereResetNotification) { _ in .servicesReset }
+    }
+
+    deinit {
+        for token in observers { NotificationCenter.default.removeObserver(token) }
+    }
+}
+
 // The player owns exactly one set of callbacks, independent of SwiftUI view
 // lifetime. Remove only these registrations when its session goes away.
 private final class AudioBindings {
-    private var observers: [NSObjectProtocol] = []
+    private let disruptions: AudioDisruptions
     private var commands: [(MPRemoteCommand, Any)] = []
 
     private weak var player: Player?
 
-    init(player: Player) { self.player = player }
-
-    func observe(_ name: Notification.Name, _ decode: @escaping @Sendable (Notification) -> Player.AudioChange?) {
-        let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
-            [weak player] note in
-            guard let change = decode(note) else { return }
-            MainActor.assumeIsolated { player?.receive(change) }
-        }
-        observers.append(token)
+    init(player: Player) {
+        self.player = player
+        disruptions = AudioDisruptions { [weak player] in player?.receive($0) }
     }
 
     func bind(_ command: MPRemoteCommand,
@@ -364,7 +375,6 @@ private final class AudioBindings {
     }
 
     deinit {
-        for token in observers { NotificationCenter.default.removeObserver(token) }
         for (command, token) in commands { command.removeTarget(token) }
     }
 }

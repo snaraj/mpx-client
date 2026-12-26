@@ -1,18 +1,32 @@
 import Foundation
 
-/// Single-use, read-only observer probe for the demo grant. The caller frames
+/// Single-use probe for one confirmed observer grant. The caller frames
 /// each reply on the same authenticated channel and bounds it before buffering.
 struct ListenerProbe: Sendable {
     enum State: Equatable, Sendable { case awaitingCapabilities, awaitingSession, complete, rejected }
     private(set) var state: State = .awaitingCapabilities
 
-    // Both demo replies must fit this tighter local limit, including LF.
+    private let library: String
+    private let session: UInt8
+
+    init(library: String, session: UInt8) {
+        self.library = library
+        self.session = session
+        guard (1...8).contains(session), (1...64).contains(library.utf8.count),
+              library.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+                  (97...122).contains($0) || $0 == 45 }) else {
+            state = .rejected
+            return
+        }
+    }
+
+    // Both probe replies must fit this tighter local limit, including LF.
     static let maxReplyBytes = 65_536
 
     var request: Data? {
         switch state {
         case .awaitingCapabilities: Data("{\"op\":\"capabilities\",\"protocol\":1}\n".utf8)
-        case .awaitingSession: Data("{\"op\":\"state\",\"protocol\":1,\"session\":2}\n".utf8)
+        case .awaitingSession: Data("{\"op\":\"state\",\"protocol\":1,\"session\":\(session)}\n".utf8)
         case .complete, .rejected: nil
         }
     }
@@ -26,11 +40,11 @@ struct ListenerProbe: Sendable {
         switch state {
         case .awaitingCapabilities:
             let caps = try? JSONDecoder().decode(Reply<Capabilities>.self, from: line)
-            state = fields == 8 && caps?.ok == true && caps?.result.valid == true
+            state = fields == 8 && caps?.ok == true && caps?.result.valid(library: library, session: session) == true
                 ? .awaitingSession : .rejected
         case .awaitingSession:
             let snapshot = try? JSONDecoder().decode(Reply<Session>.self, from: line)
-            state = snapshot?.ok == true && snapshot?.result.valid(fields: fields) == true
+            state = snapshot?.ok == true && snapshot?.result.valid(fields: fields, session: session) == true
                 ? .complete : .rejected
         case .complete, .rejected:
             state = .rejected
@@ -40,9 +54,9 @@ struct ListenerProbe: Sendable {
     // Foundation can collapse duplicate keys, tolerate trailing commas and
     // coerce 1.0 into an integer. Check those tokens separately. The schemas
     // require every counted field, even nullable ones, in any key order.
-    private static func fieldCount(_ body: Data) -> Int? {
+    static func fieldCount(_ body: Data, integersOnly: Bool = true) -> Int? {
         guard let text = String(data: body, encoding: .utf8) else { return nil }
-        var count = 0, quoted = false, escaped = false
+        var depth = 0, count = 0, quoted = false, escaped = false
         var last: Unicode.Scalar = " "
         for scalar in text.unicodeScalars {
             if scalar == "\r" || scalar == "\n" || scalar == "\0" { return nil }
@@ -53,14 +67,19 @@ struct ListenerProbe: Sendable {
             switch scalar {
             case "\t", " ": continue
             case ":": count += 1
-            case "]", "}": if last == "," { return nil }
-            case ".", "-", "+", "E": return nil
-            case "e" where ("0"..."9").contains(last): return nil
+            case "[", "{":
+                depth += 1
+                guard depth <= 8 else { return nil }
+            case "]", "}":
+                guard depth > 0, last != "," else { return nil }
+                depth -= 1
+            case ".", "-", "+", "E": if integersOnly { return nil }
+            case "e" where integersOnly && ("0"..."9").contains(last): return nil
             default: break
             }
             last = scalar
         }
-        return count
+        return depth == 0 && !quoted ? count : nil
     }
 
     private struct Reply<T: Decodable>: Decodable {
@@ -82,8 +101,8 @@ struct ListenerProbe: Sendable {
         let `protocol`, session: UInt8
         let scopes: [String]
 
-        var valid: Bool {
-            `protocol` == 1 && audio == "MPX1" && library == "demo" && session == 2 &&
+        func valid(library expectedLibrary: String, session expectedSession: UInt8) -> Bool {
+            `protocol` == 1 && audio == "MPX1" && library.utf8.elementsEqual(expectedLibrary.utf8) && session == expectedSession &&
             controller.value == nil && scopes.count == 5 &&
             Set(scopes) == ["catalog.read", "art.read", "audio.read", "session.observe", "playlist.read"]
         }
@@ -104,9 +123,9 @@ struct ListenerProbe: Sendable {
             id.utf8.count == 32 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }
 
-        func valid(fields: Int) -> Bool {
+        func valid(fields: Int, session expectedSession: UInt8) -> Bool {
             // session_rev is opaque. Repeated tracks in the queue are valid.
-            guard session == 2, (1...53).contains(session_rev.utf8.count),
+            guard session == expectedSession, (1...53).contains(session_rev.utf8.count),
                   session_rev.utf8.allSatisfy({ "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._".utf8.contains($0) }),
                   queue.count <= 500, queue.allSatisfy(Self.identifier),
                   rev > 0 || queue.isEmpty, occurrence <= rev,

@@ -3,7 +3,12 @@ import AVFoundation
 // The actor prepares bounded chunks away from the interface and audio callback.
 // One reader per play/seek operation owns its own Rust file position.
 actor Decoder {
-    let handle: UInt64
+    private enum Source {
+        case local(UInt64)
+        case listener(ListenerStream, UUID)
+    }
+    private let source: Source
+    private var frame: UInt64
     let format: Format
 
     init(path: URL, format: Format, start: UInt64) throws {
@@ -13,19 +18,38 @@ actor Decoder {
             mpx_wave_close(stream)
             throw LocalError.format
         }
-        self.handle = stream
+        self.source = .local(stream)
+        self.frame = start
         self.format = format
     }
 
-    deinit { mpx_wave_close(handle) }
+    init(stream: ListenerStream, start: UInt64) {
+        source = .listener(stream, stream.recording.attempt)
+        format = stream.format
+        frame = start
+    }
 
-    func next() throws -> sending AVAudioPCMBuffer {
+    deinit {
+        if case .local(let handle) = source { mpx_wave_close(handle) }
+    }
+
+    func next() async throws -> sending AVAudioPCMBuffer {
         let channels = Int(format.channels)
         let width = Int(format.bits / 8)
         let capacity = Int(format.rate / 10)
-        var bytes = [UInt8](repeating: 0, count: channels * width * capacity)
-        let count = bytes.withUnsafeMutableBufferPointer {
-            mpx_wave_read(handle, $0.baseAddress, UInt32($0.count))
+        let bytes: [UInt8]
+        let count: Int
+        switch source {
+        case .local(let handle):
+            var data = [UInt8](repeating: 0, count: channels * width * capacity)
+            count = data.withUnsafeMutableBufferPointer {
+                Int(mpx_wave_read(handle, $0.baseAddress, UInt32($0.count)))
+            }
+            bytes = data
+        case .listener(let stream, let attempt):
+            bytes = try await stream.read(frame: frame, attempt: attempt)
+            count = bytes.count / (channels * width)
+            frame += UInt64(count)
         }
         guard count > 0, count <= capacity,
               let pcm = AVAudioFormat(standardFormatWithSampleRate: Double(format.rate),
@@ -33,17 +57,8 @@ actor Decoder {
               let buffer = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: UInt32(count)),
               let output = buffer.floatChannelData else { throw LocalError.format }
         buffer.frameLength = UInt32(count)
-        // Left-align signed little-endian PCM. Float32 represents every source
-        // integer exactly at the supported 16 and 24 bit depths.
-        for frame in 0..<Int(count) {
-            for channel in 0..<channels {
-                let offset = (frame * channels + channel) * width
-                var value = Int32(bytes[offset + width - 1]) << 24
-                value |= Int32(bytes[offset + width - 2]) << 16
-                if width == 3 { value |= Int32(bytes[offset]) << 8 }
-                output[channel][frame] = Float(value) / 2147483648
-            }
-        }
+        guard mpx_pcm_planar(bytes, UInt32(count * channels * width), format.bits, UInt32(count),
+                             output[0], channels == 2 ? output[1] : nil) else { throw LocalError.format }
         return buffer
     }
 }
@@ -56,12 +71,20 @@ protocol PlaybackOutput: AnyObject {
 }
 
 @MainActor
-final class Output: PlaybackOutput {
+protocol ListenerOutput: AnyObject {
+    var position: Double? { get }
+    func stop(discardGraph: Bool)
+    func play(stream: ListenerStream, seconds: Double, notify: @escaping (Output.Event) -> Void)
+}
+
+@MainActor
+final class Output: PlaybackOutput, ListenerOutput {
     enum Event { case started(String), ended, failed }
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
     private var id = UUID()
     private var reader: Decoder?
+    private var recording: ListenerRecording?
     private var filling = false
     private var started = false
     private var queued = 0
@@ -88,6 +111,8 @@ final class Output: PlaybackOutput {
         engine = nil
         node = nil
         reader = nil
+        recording?.cancelPending()
+        recording = nil
         queued = 0
         started = false
         filling = false
@@ -98,6 +123,22 @@ final class Output: PlaybackOutput {
     }
 
     func play(path: URL, format: Format, seconds: Double, notify: @escaping (Event) -> Void) {
+        begin(format: format, seconds: seconds, notify: notify) { first in
+            try await Task.detached(priority: .userInitiated) {
+                try Decoder(path: path, format: format, start: first)
+            }.value
+        }
+    }
+
+    func play(stream: ListenerStream, seconds: Double, notify: @escaping (Event) -> Void) {
+        recording = stream.recording
+        begin(format: stream.format, seconds: seconds, notify: notify) { first in
+            Decoder(stream: stream, start: first)
+        }
+    }
+
+    private func begin(format: Format, seconds: Double, notify: @escaping (Event) -> Void,
+                       open: @escaping @MainActor (UInt64) async throws -> Decoder) {
         // The player retires the old graph before changing the queue.
         // No implicit stop here can swallow a synchronous interruption.
         let token = UUID()
@@ -110,9 +151,7 @@ final class Output: PlaybackOutput {
         sent = start
         Task { [self] in
             do {
-                let stream = try await Task.detached(priority: .userInitiated) {
-                    try Decoder(path: path, format: format, start: first)
-                }.value
+                let stream = try await open(first)
                 guard id == token else { return }
                 #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
@@ -154,6 +193,7 @@ final class Output: PlaybackOutput {
                 while token == id && queued < 4 && sent < frames {
                     let buffer = try await reader.next()
                     guard token == id else { return }
+                    guard recording?.active != false else { throw LocalError.file }
                     sent += UInt64(buffer.frameLength)
                     queued += 1
                     node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -161,6 +201,7 @@ final class Output: PlaybackOutput {
                     }
                 }
                 guard token == id else { return }
+                guard recording?.active != false else { throw LocalError.file }
                 filling = false
                 if started {
                     // An interrupted engine must not be restarted by a late refill.
@@ -168,6 +209,7 @@ final class Output: PlaybackOutput {
                 } else {
                     try engine.start()
                     guard token == id else { return }
+                    guard recording?.active != false else { throw LocalError.file }
                     started = true
                     node.play()
                     let out = engine.outputNode.outputFormat(forBus: 0)
@@ -183,7 +225,9 @@ final class Output: PlaybackOutput {
         guard id == token else { return }
         guard engine?.isRunning == true else { finish(.failed); return }
         queued -= 1
-        if queued == 0 && sent == frames { finish(.ended) }
+        if let recording, !recording.active || (queued == 0 && sent < frames) {
+            finish(.failed)
+        } else if queued == 0 && sent == frames { finish(.ended) }
         else { fill(token) }
     }
 

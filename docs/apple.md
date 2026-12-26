@@ -47,8 +47,8 @@ occurrences. To remove the current occurrence, advance first. Use the player
 below the list to pause, resume (⌘Return), advance or seek. At accessibility
 sizes the player scrolls above the list so that all controls stay reachable.
 
-Rust reads bounded interleaved blocks. A Swift actor converts samples to
-planar Float32 for AVAudioEngine. The player schedules up to four 100 ms
+Rust reads bounded interleaved blocks and converts them to planar Float32.
+A Swift actor supplies the native AVAudioEngine buffers. The player schedules up to four 100 ms
 blocks at a time. It advances after the last playback completion, invalidates
 late callbacks on cancellation and reports the system mixer's output rate and
 channels separately from the source format. The OS may resample.
@@ -74,6 +74,29 @@ every five seconds during playback. An abrupt kill can lose recent edits.
 A damaged session is left untouched. Storage recovery, deletion, verified
 snapshots and recovery of copies orphaned by a failed write remain open.
 Do not remove the app if it holds the only copy of anything.
+
+## Read-only stream qualification
+
+A host with an authorized [observer](contract.md#native-observer) can present
+the separate listener shelf. Search one library, select a supported recording
+and play, pause or seek in ten-second steps. Closing the shelf or losing
+access retires this foreground session. The local library and queue stay
+separate. The standard launch still opens the offline shelf. Neither the
+observer test adapter nor a server address is bundled into the app.
+
+Run `sh scripts/apple-pcm.sh --raw` on a Mac to compare the original
+Swift scalar loop with the Rust conversion through its C interface.
+Each format gets four warmup pairs and 60 paired measurements with
+alternating order. Every output plane is checked bit for bit. The benchmark
+excludes network, UI, buffer allocation and output device latency.
+
+Run `cargo run --offline --locked --example refill` for a deterministic
+comparison of range policies. The model assumes a constant 100 Mbit/s
+payload link with a delay per request. It reports time from prepared
+detail to a full startup queue, gaps and the upper bound on discarded
+audio if paused at 550 ms, including an outstanding request. It assumes
+instant recovery after a missed deadline. The player stops on starvation.
+The prospective paired read policy is a model only.
 
 ## Build the iPhone target
 

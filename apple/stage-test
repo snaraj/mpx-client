@@ -36,11 +36,13 @@ scheme=xcshareddata/xcschemes
 mkdir -p "$root/src" "$root/include" "$root/apple/Sources" "$root/apple/$proj/$scheme"
 cp Cargo.lock Cargo.toml "$root/"
 cp src/*.rs "$root/src/"
+mkdir "$root/src/apple"
+cp src/apple/*.rs "$root/src/apple/"
 cp include/mpx_client.h "$root/include/"
 cp apple/build apple/Info.plist "$root/apple/"
 cp "apple/$proj/project.pbxproj" "$root/apple/$proj/"
 cp "apple/$proj/$scheme/MPX.xcscheme" "$root/apple/$proj/$scheme/"
-for file in Interface Library Output Player; do
+for file in Interface Library Output Player ListenerProbe ListenerStream ListenerCatalog ListenerPlayer; do
     cp "apple/Sources/$file.swift" "$root/apple/Sources/"
 done
 cp "apple/Tests/Device/$entry.swift" "$root/apple/Sources/App.swift"

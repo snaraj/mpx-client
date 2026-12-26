@@ -59,6 +59,7 @@ pub struct RangeReader<'a, C> {
     detail: Prepared<'a>,
     channel: C,
     offset: u64,
+    limit: usize,
     stop: Retire,
     frame: Vec<u8>,
 }
@@ -78,10 +79,19 @@ impl<'a, C: Channel<'a>> RangeReader<'a, C> {
             detail,
             channel,
             offset: 0,
+            limit: LIMIT,
             stop: stop.clone(),
-            frame: vec![0; LIMIT + OVERHEAD],
+            frame: Vec::new(),
         };
         Ok((reader, stop))
+    }
+
+    // Allow a complete 100 ms PCM24 stereo block at 192 kHz on the
+    // native adapter. Other callers retain the original 64 KiB ceiling.
+    #[cfg(all(feature = "apple", target_vendor = "apple"))]
+    pub(crate) fn native(mut self) -> Self {
+        self.limit = 131_072;
+        self
     }
 
     fn block(&mut self, output: &mut [u8], count: usize) -> io::Result<usize> {
@@ -93,8 +103,14 @@ impl<'a, C: Channel<'a>> RangeReader<'a, C> {
             offset: self.offset,
             count: count as u32,
         });
-        let frame = &mut self.frame[..count + OVERHEAD];
-        frame.fill(0);
+        // Allocate only on a real read, even for a short-lived header probe.
+        // Reuse capacity, but initialize every byte once on each exchange.
+        // Exact growth avoids doubling past the maximum frame size.
+        let needed = count + OVERHEAD;
+        self.frame.clear();
+        self.frame.reserve_exact(needed);
+        self.frame.resize(needed, 0);
+        let frame = self.frame.as_mut_slice();
         // Check again after preparation. Retirement never waits for I/O.
         drop(self.stop.active()?);
         let (origin, written) = self.channel.exchange(request.clone(), frame)?;
@@ -126,7 +142,8 @@ impl<'a, C: Channel<'a>> RangeReader<'a, C> {
 impl<'a, C: Channel<'a>> Read for RangeReader<'a, C> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         drop(self.stop.active()?);
-        let count = (output.len().min(LIMIT) as u64).min(self.detail.bytes - self.offset) as usize;
+        let count =
+            (output.len().min(self.limit) as u64).min(self.detail.bytes - self.offset) as usize;
         if count == 0 {
             return Ok(0);
         }
@@ -147,5 +164,75 @@ impl<C> Seek for RangeReader<'_, C> {
             .filter(|&n| n <= self.detail.bytes)
             .ok_or(ErrorKind::InvalidInput)?;
         Ok(self.offset)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::num::NonZeroU64;
+
+    const DETAIL: Prepared<'static> = Prepared {
+        source: Source {
+            server: NonZeroU64::MIN,
+            library: "test",
+        },
+        track: "copy",
+        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        bytes: 705_644,
+    };
+
+    struct CheckScratch;
+
+    impl Channel<'static> for CheckScratch {
+        fn source(&self) -> Source<'static> {
+            DETAIL.source
+        }
+
+        fn exchange(
+            &mut self,
+            request: Arc<Request<'static>>,
+            frame: &mut [u8],
+        ) -> io::Result<(Arc<Request<'static>>, usize)> {
+            let len = frame.len();
+            assert_eq!(len, request.count as usize + OVERHEAD);
+            assert!(frame.iter().all(|&byte| byte == 0));
+            // Poison even the unused tail. A shorter or larger successor
+            // must never see those bytes, even when storage is recycled.
+            frame.fill(0x55);
+            frame[..4].copy_from_slice(b"\0MPX");
+            frame[4..8].copy_from_slice(&request.count.to_be_bytes());
+            let mut trailer = &mut frame[8 + request.count as usize..];
+            writeln!(
+                trailer,
+                r#"{{"ok":true,"result":{{"mime":"audio/wav","offset":{},"sha256":"{}","size":{},"track":"{}"}}}}"#,
+                request.offset, DETAIL.sha256, DETAIL.bytes, DETAIL.track
+            )?;
+            Ok((request, len - trailer.len()))
+        }
+
+        fn verify(&self, _request: &Request<'static>, payload: &[u8]) -> bool {
+            payload.iter().all(|&byte| byte == 0x55)
+        }
+    }
+
+    #[test]
+    fn scratch_is_lazy_bounded_and_clean_on_reuse() {
+        let (mut reader, _) = RangeReader::new(DETAIL, CheckScratch).unwrap();
+        reader.seek(SeekFrom::End(0)).unwrap();
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+        reader.rewind().unwrap();
+        assert_eq!(reader.frame.capacity(), 0);
+        let mut block = vec![0; LIMIT];
+        for count in [12, 8, 16, 8, 17_640, 17_640, LIMIT, 49_664] {
+            let previous = reader.frame.as_ptr();
+            let capacity = reader.frame.capacity();
+            assert_eq!(reader.read(&mut block[..count]).unwrap(), count);
+            assert_eq!(reader.frame.len(), count + OVERHEAD);
+            if count + OVERHEAD <= capacity {
+                assert_eq!(reader.frame.as_ptr(), previous);
+            }
+        }
     }
 }

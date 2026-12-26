@@ -61,6 +61,8 @@ private final class TestOutput: PlaybackOutput {
 @main @MainActor
 struct Native {
     static func main() async throws {
+        try ListenerCatalogTests.run()
+        try await ListenerStreamTests.run()
         try verifySeekInput()
         WaveSeriesTests.run()
         print(try LocalChecks.run())

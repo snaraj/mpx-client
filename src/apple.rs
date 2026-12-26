@@ -1,5 +1,8 @@
 //! C boundary for trusted native callers. Handles never contain addresses,
 //! never wrap, and are retired permanently on close. No locking on audio output.
+mod pcm;
+mod stream;
+
 use crate::queue::Queue;
 use crate::renderer::Wave;
 use std::collections::BTreeMap;

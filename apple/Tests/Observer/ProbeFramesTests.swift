@@ -16,7 +16,7 @@ enum ProbeFramesTests {
         }
         let capabilities = try reply(5)
         let session = try reply(30)
-        var probe = ListenerProbe()
+        var probe = ListenerProbe(library: "demo", session: 2)
         allSplits(capabilities)
         allSplits(session)
         probe.receive(bytewise(capabilities))
@@ -26,7 +26,7 @@ enum ProbeFramesTests {
 
         let duplicate = String(decoding: capabilities, as: UTF8.self)
             .replacingOccurrences(of: "\"ok\":true", with: "\"ok\":true,\"ok\":true")
-        var invalid = ListenerProbe()
+        var invalid = ListenerProbe(library: "demo", session: 2)
         invalid.receive(bytewise(Data(duplicate.utf8)))
         precondition(invalid.state == .rejected)
 

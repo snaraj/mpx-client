@@ -3,6 +3,8 @@
 pub mod contract;
 pub mod fixture;
 pub mod listener;
+#[cfg(feature = "renderer")]
+pub mod pcm;
 pub mod playlist;
 pub mod queue;
 #[cfg(feature = "renderer")]
