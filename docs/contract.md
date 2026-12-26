@@ -306,3 +306,53 @@ delete-and-recreate, prevent changes after the final observation, recover
 an unavailable historical version, or guarantee atomic server publication.
 Live authorization, byte verification, storage and UI integration are
 separate responsibilities.
+
+### Reopening a paused playlist
+
+The [Rust record](../src/playlist_record.rs) lets a host reopen an ordered
+playlist without contacting its server. The native players still need a
+storage adapter. No existing session or listener format changes.
+
+1. Call `playlist_record::encode` on a complete plan. Pass the zero-based
+   occurrence index and the next source PCM frame, or no selection. Clear
+   or advance a finished selection before saving. A frame at EOF cannot
+   be resumed. Encoding checks the index. The decoder supplies the frame
+   bound on restore.
+2. Keep the record private. Limit reads to `MAX_BYTES` (70,000) and reject
+   surplus bytes. Call `Record::open` with the independently selected server,
+   library and playlist ID. The verifier must check the complete record
+   against trusted evidence for the intended save. Never derive that
+   evidence from the candidate itself. Keep the last good save intact
+   until the replacement and its evidence have been committed together.
+3. `restore` calls the resolver once per distinct copy on success. Match the
+   full source and copy ID, check actual length and full SHA-256 of stable
+   local bytes and determine the frame count. Return a distinct local key
+   for each copy, even if two files have identical bytes. Return `None` on
+   any failure. Keep the verified media stable throughout use.
+4. Only a complete candidate can replace the active queue. Cancel the
+   prior generation and its callbacks first. Occurrence numbers are local
+   to each queue and can repeat across restores. Keep the selected entry
+   paused until an explicit playback request. On reconnect use `plan()`
+   for the full check above. A saved record conveys no server access.
+
+Private format version 1 starts with ASCII `MPXP` and a version byte.
+Integers are unsigned little endian. IDs have a one-byte length. The
+header holds the 64-bit server key, library and playlist IDs, UTF-8 name
+with 16-bit byte length, 64-bit revision and a selection flag. Flag zero
+has no payload. Flag one adds a 16-bit index and 64-bit frame. A 16-bit
+count precedes the table of distinct copies in ascending ID order. Each
+row contains the copy ID, 64 lowercase hex digest bytes and 64-bit file
+size. A second 16-bit count precedes the ordered 16-bit table indices.
+Both counts are at most 500. Every copy must be referenced. Unknown
+versions and incomplete or extra data fail closed.
+
+Run `cargo test --locked --offline --test playlist_record` for the fixed
+layout, bad records and queue recovery. Use
+`cargo run --locked --offline --release --no-default-features --example playlist_restore -- --raw`
+for paired batch timings. The control expands a preverified plan in
+memory and looks up every occurrence. The record path compares bytes
+against a detached synthetic reference, validates the copy table and
+resolves each unique copy. Both build and drop a queue. Repeated entries
+cost two bytes each after the first table entry. A list of all distinct
+copies pays for the index in addition to the table. Measurements exclude
+storage, media verification, audio and UI.

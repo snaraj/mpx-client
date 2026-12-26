@@ -9,6 +9,7 @@ pub mod listener;
 #[cfg(feature = "renderer")]
 pub mod pcm;
 pub mod playlist;
+pub mod playlist_record;
 pub mod queue;
 #[cfg(feature = "renderer")]
 pub mod renderer;

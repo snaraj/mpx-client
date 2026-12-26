@@ -45,6 +45,32 @@ pub enum Error {
     ChangedMedia,
 }
 
+impl Row<'_> {
+    pub(crate) fn validate_metadata(&self) -> Result<(), Error> {
+        if !identifier(self.source.library)
+            || !identifier(self.id)
+            || self.revision >= 1 << 53
+            || self.name.is_empty()
+            || self.name.len() > 320
+            || self.name.trim() != self.name
+            || self.name.chars().any(char::is_control)
+            || self.name.encode_utf16().count() > 80
+        {
+            return Err(Error::InvalidRow);
+        }
+        Ok(())
+    }
+}
+
+impl Prepared<'_> {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if !identifier(self.track) || self.bytes == 0 || !digest(self.sha256) {
+            return Err(Error::InvalidDetail);
+        }
+        Ok(())
+    }
+}
+
 /// Keep occurrences in the original order. Only the media and byte budget
 /// are deduplicated, and only by copy ID within this one source.
 #[derive(Debug, PartialEq, Eq)]
@@ -60,16 +86,8 @@ impl<'a> Plan<'a> {
     /// Supply one prepared detail per distinct ID, even when the list repeats
     /// it. A missing item is an explicit error. Never silently shorten a list.
     pub fn new(row: Row<'a>, details: &[Prepared<'a>]) -> Result<Self, Error> {
-        if !identifier(row.source.library)
-            || !identifier(row.id)
-            || row.revision >= 1 << 53
-            || row.name.is_empty()
-            || row.name.len() > 320
-            || row.name.trim() != row.name
-            || row.name.chars().any(char::is_control)
-            || row.name.encode_utf16().count() > 80
-            || row.tracks.len() > crate::queue::CAPACITY
-            || !row.tracks.iter().all(|id| identifier(id))
+        row.validate_metadata()?;
+        if row.tracks.len() > crate::queue::CAPACITY || !row.tracks.iter().all(|id| identifier(id))
         {
             return Err(Error::InvalidRow);
         }
@@ -83,9 +101,7 @@ impl<'a> Plan<'a> {
             if item.source != row.source {
                 return Err(Error::WrongSource);
             }
-            if !identifier(item.track) || item.bytes == 0 || !digest(item.sha256) {
-                return Err(Error::InvalidDetail);
-            }
+            item.validate()?;
             if copies.insert(item.track, item).is_some() {
                 return Err(Error::DuplicateDetail);
             }
