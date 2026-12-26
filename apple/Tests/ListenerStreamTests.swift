@@ -18,6 +18,8 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
     private var trace: [UInt64] = []
     private let hold: Int?
     private let holdPage: Bool
+    private let holdDetail: Bool
+    private let delayRetiredReply: Bool
     var requestCount: Int { lock.withLock { next } }
     private let fail: Int?
     let release = DispatchSemaphore(value: 0)
@@ -25,7 +27,10 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
     var active: Bool { lock.withLock { live } }
     var offsets: [UInt64] { lock.withLock { trace } }
 
-    init(_ server: UInt64, hold: Int? = nil, fail: Int? = nil, holdPage: Bool = false) throws {
+    init(_ server: UInt64, hold: Int? = nil, fail: Int? = nil, holdPage: Bool = false,
+         holdDetail: Bool = false, delayRetiredReply: Bool = false) throws {
+        self.holdDetail = holdDetail
+        self.delayRetiredReply = delayRetiredReply
         self.holdPage = holdPage
         self.server = server
         self.hold = hold
@@ -83,7 +88,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
             defer { retired = nil }
             return retired
         }
-        release.signal()
+        if !delayRetiredReply { release.signal() }
         notify?()
     }
 
@@ -101,7 +106,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
             defer { next += 1 }
             return next
         }
-        if holdPage && index == 3 {
+        if (holdPage && index == 3) || (holdDetail && index == replies.count - 1) {
             guard release.wait(timeout: .now() + 5) == .success else { throw LocalError.file }
         }
         if holdPage && index == 4 {
@@ -152,14 +157,85 @@ private final class StreamOutput: ListenerOutput {
 
 @MainActor
 enum ListenerStreamTests {
-    static func run() async throws {
-        func waitUntil(_ done: @MainActor () -> Bool) async throws {
-            let stop = ContinuousClock.now.advanced(by: .seconds(3))
-            while !done() {
-                guard .now < stop else { throw LocalError.output }
-                try await Task.sleep(for: .milliseconds(1))
+    private static func waitUntil(_ done: @MainActor () -> Bool) async throws {
+        let stop = ContinuousClock.now.advanced(by: .seconds(3))
+        while !done() {
+            guard .now < stop else { throw LocalError.output }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    private static func selectionCancellation() async throws {
+        // A task cancelled before admission must leave the page usable.
+        let output = StreamOutput()
+        let player = ListenerPlayer(output: output)
+        let initial = try StreamScript(8)
+        await player.connect(initial, label: "First")
+        let row = player.rows[0]
+        let cancelled = Task { await player.select(row) }
+        cancelled.cancel()
+        await cancelled.value
+        precondition(initial.requestCount == 3 && initial.active && player.phase == .results)
+        precondition(player.rows.first?.id == row.id && output.starts.isEmpty)
+
+        enum Action: CaseIterable { case cancel, stop, replace }
+        for detail in [true, false] {
+            for action in Action.allCases {
+                let channel = try StreamScript(9, hold: detail ? nil : 1,
+                                               holdDetail: detail, delayRetiredReply: action == .replace)
+                await player.connect(channel, label: "Original")
+                let selected = player.rows[0]
+                let key = player.generation
+                let starts = output.starts.count
+                let pending = Task { await player.select(selected) }
+                let requests = detail ? 4 : 5
+                try await waitUntil { channel.requestCount == requests }
+                precondition(player.phase == .preparing && player.rows.isEmpty)
+                switch action {
+                case .cancel:
+                    pending.cancel()
+                    // The channel must be cancelled before the transport's
+                    // own timeout. Only cancel can release this exchange.
+                    try await waitUntil { !channel.active }
+                case .stop:
+                    player.stop()
+                case .replace:
+                    // The old response is already on its way. Hold it until
+                    // the same copy on a different server is playing.
+                    let replacement = try StreamScript(10)
+                    await player.connect(replacement, label: "Replacement")
+                    await player.select(player.rows[0])
+                    pending.cancel()
+                    channel.release.signal()
+                }
+                await pending.value
+                precondition(!channel.active && channel.requestCount == requests && player.generation != key)
+                if action == .replace {
+                    precondition(player.stream?.recording.active == true && player.phase == .playing)
+                    precondition(player.label == "Replacement" && output.starts.count == starts + 1)
+                } else {
+                    precondition(player.phase == (action == .cancel ? .failed : .stopped))
+                    precondition(!player.connected && player.stream == nil && output.starts.count == starts)
+                }
             }
         }
+
+        let truncated = try StreamScript(11, fail: 1)
+        await player.connect(truncated, label: "Incomplete")
+        let starts = output.starts.count
+        await player.select(player.rows[0])
+        precondition(!truncated.active && player.phase == .failed && output.starts.count == starts)
+        precondition(truncated.requestCount == 5 && truncated.offsets == [0])
+        let fresh = try StreamScript(12)
+        await player.connect(fresh, label: "Fresh")
+        await player.select(player.rows[0])
+        precondition(player.phase == .playing && fresh.active && output.starts.count == starts + 1)
+        player.stop()
+        print("PASS cancelled selection, detail and first range, stop, delayed replacement and fresh selection")
+    }
+
+    static func run() async throws {
+        try await selectionCancellation()
         let output = StreamOutput()
         let player = ListenerPlayer(output: output)
         // Hold the second page across a double tap, cancellation or

@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Cancel a pending native observer selection during the detail or first
+  audio read without interrupting a newly selected source.
 - Keep a sequential decoder's source and grant attached to PCM delivery
   and the final drain. Reject incomplete reads and inconsistent frame counts.
 - Browse native observer results beyond the first 32 matches and return to
