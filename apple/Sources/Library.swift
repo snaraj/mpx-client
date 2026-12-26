@@ -297,6 +297,9 @@ struct Library: Sendable {
                 if let value = tags[key] as? String { result[key] = cleaned(value) }
             }
         }
+        if result["album"] == nil, let album = WaveAlbum.read(audio) {
+            result["album"] = cleaned(album)
+        }
         var art: Unmanaged<CFData>?
         size = UInt32(MemoryLayout<CFData?>.size)
         if AudioFileGetProperty(audio, kAudioFilePropertyAlbumArtwork, &size, &art) == noErr,
@@ -311,5 +314,51 @@ struct Library: Sendable {
             CGImageDestinationFinalize(destination)
         }
         return result
+    }
+}
+
+// AudioToolbox locates the WAVE chunk after the Rust probe. Only inspect
+// one bounded optional LIST payload. Never search PCM for tag-like bytes.
+enum WaveAlbum {
+    private static let maxBytes = 65_536
+
+    static func read(_ audio: AudioFileID) -> String? {
+        let list: UInt32 = 0x4c49_5354 // LIST
+        var count: UInt32 = 0
+        var size: UInt32 = 0
+        guard AudioFileCountUserData(audio, list, &count) == noErr, count == 1,
+              AudioFileGetUserDataSize(audio, list, 0, &size) == noErr, (4...maxBytes).contains(Int(size))
+            else { return nil }
+        var bytes = [UInt8](repeating: 0, count: Int(size))
+        guard AudioFileGetUserData(audio, list, 0, &size, &bytes) == noErr, size == bytes.count
+            else { return nil }
+        return parse(bytes)
+    }
+
+    static func parse(_ bytes: [UInt8]) -> String? {
+        guard bytes.count <= maxBytes, bytes.starts(with: "INFO".utf8) else { return nil }
+        var offset = 4
+        var album: String?
+        while offset < bytes.count {
+            guard bytes.count - offset >= 8 else { return nil }
+            let product = bytes[offset...].starts(with: "IPRD".utf8)
+            let size = bytes[(offset + 4)..<(offset + 8)].reversed().reduce(0) { ($0 << 8) | Int($1) }
+            offset += 8
+            guard size <= bytes.count - offset else { return nil }
+            if product {
+                // INFO code pages vary. Only accept unambiguous, terminated
+                // printable text within the existing display limit.
+                let field = bytes[offset..<(offset + size)]
+                guard album == nil, (2...121).contains(size), field.last == 0,
+                      field.dropLast().allSatisfy({ (32...126).contains($0) }) else { return nil }
+                album = String(decoding: field.dropLast(), as: UTF8.self)
+            }
+            offset += size
+            if !size.isMultiple(of: 2) {
+                guard offset < bytes.count, bytes[offset] == 0 else { return nil }
+                offset += 1
+            }
+        }
+        return album
     }
 }
