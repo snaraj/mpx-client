@@ -18,3 +18,5 @@
   LIST/INFO product tag, preserving native album metadata when available.
 - Build separate iOS test apps for synthetic playback, import, search and
   background measurements without adding a test mode to the player.
+- Check native observer replies and bounded framing against the listener v1
+  transcript in an offline Apple test target.
