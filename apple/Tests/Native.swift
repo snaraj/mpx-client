@@ -98,6 +98,8 @@ struct Native {
         try verifyAlbumImport(library, silent)
         try await verifyTitleEdits(root, silent)
         try await verifyRemoval(root, silent)
+        try await verifySavedQueue(root, silent)
+        try await verifyQueueCapacity(root, silent)
         let items = try ["Still Water", "Quiet Roads", "Last Light", "Cloud Study", "Night Window"].map { name in
             let url = root.appendingPathComponent(name + ".wav")
             try silent.write(to: url)
@@ -454,6 +456,149 @@ struct Native {
             precondition(bytes == silent)
         }
         print("Title edits preserve both WAV copies, duplicate selection, search, playback and checkpoint retry.")
+    }
+
+    // Measure end-to-end work, including hashing and replacing both files.
+    // Copy creation is setup and excluded. Use distinct local identities.
+    private static func verifyQueueCapacity(_ root: URL, _ silent: Data) async throws {
+        for count in [2, 500] {
+            let library = Library(folder: root.appendingPathComponent("capacity-\(count)"))
+            try FileManager.default.createDirectory(at: library.folder, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            let source = root.appendingPathComponent("Capacity.wav")
+            try silent.write(to: source)
+            let original = try library.copy(source, available: Library.quota)
+            var copies = [original]
+            for _ in 1..<count {
+                let id = UUID()
+                try silent.write(to: library.file(id))
+                copies.append(Track(id: id, title: "Repeat", artist: nil, album: nil,
+                                    format: original.format, bytes: original.bytes))
+            }
+            let snapshot = Snapshot(version: 1, tracks: copies, order: (1...count).map(UInt64.init),
+                                    index: count - 1, position: original.format.lastFrameSeconds)
+            try Library.Writer(library).save(snapshot)
+            let player = try await Player.open(library, output: TestOutput())
+            let start = ContinuousClock.now
+            let saved = await player.saveQueue(player.queueRequest)
+            let middle = ContinuousClock.now
+            precondition(saved)
+            let restored = await player.restoreQueue(player.queueRequest)
+            let end = ContinuousClock.now
+            precondition(restored && player.snapshot == snapshot && player.phase == .paused)
+            let record = try Data(contentsOf: library.queueFile(false))
+            print("Native queue copies=\(count) checked=\(count * silent.count) record=\(record.count) " +
+                  "save=\(start.duration(to: middle)) restore=\(middle.duration(to: end))")
+        }
+    }
+
+    private static func verifySavedQueue(_ root: URL, _ silent: Data) async throws {
+        let files = FileManager.default
+        let library = Library(folder: root.appendingPathComponent("saved-queue"))
+        try files.createDirectory(at: library.folder, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        let source = root.appendingPathComponent("Queue fixture.wav")
+        try silent.write(to: source)
+        func settle(_ player: Player) async {
+            while player.writing { await Task.yield() }
+            precondition(!player.saveFailed)
+        }
+        func restore(_ player: Player, succeeds: Bool) async throws {
+            let before = player.snapshot
+            let ok = await player.restoreQueue(player.queueRequest)
+            let disk = try library.restore()
+            precondition(ok == succeeds && disk == player.snapshot && !player.editingBlocked)
+            if !ok { precondition(player.snapshot == before) }
+        }
+
+        // The source and both referenced copies are byte-identical.
+        do {
+            let sampling = TestOutput()
+            let player = try await Player.open(library, output: sampling)
+            await player.add([source, source, source])
+            let a = player.tracks[1], b = player.tracks[2]
+            player.enqueue(a)
+            player.enqueue(b)
+            player.enqueue(a, play: true)
+            await settle(player)
+            let active = await player.saveQueue(player.queueRequest)
+            precondition(!active)
+            sampling.callbacks[0](.started("Synthetic"))
+            sampling.canSample = true
+            sampling.cursor = 1001.0 / 8000.0
+            player.pause()
+            precondition(a.format.startFrame(at: player.position) == 1001)
+            precondition(a.format.startFrame(at: 1000.99 / 8000) == 1000)
+            precondition(UInt64(Format.time(frame: 7680, rate: 44100) * 44100) == 7680)
+            await settle(player)
+            let request = player.queueRequest
+            let saved = await player.saveQueue(request)
+            let replay = await player.saveQueue(request)
+            precondition(saved && !replay)
+            let old = player.queueRequest
+            player.move(player.entries[2].id, to: 0)
+            precondition(player.writing && !player.canChangeQueue)
+            await settle(player)
+            let stale = await player.restoreQueue(old)
+            precondition(!stale && player.snapshot.index == 0)
+
+            // A failed replacement cannot disturb the active slot.
+            let blocked = library.queueFile(true)
+            try files.createDirectory(at: blocked, withIntermediateDirectories: false)
+            let replaced = await player.saveQueue(player.queueRequest)
+            precondition(!replaced)
+            try files.removeItem(at: blocked)
+            let removed = await player.removeCopy(player.tracks[0])
+            precondition(removed && player.snapshot.order == [1, 1, 2])
+            precondition(player.rename(a, to: "Current name"))
+            await settle(player)
+        }
+        let output = TestOutput()
+        let player = try await Player.open(library, output: output)
+        let old = player.entries.map(\.id)
+        let command = ContinuousClock.now
+        let record = library.queueFile(false)
+        let bytes = try Data(contentsOf: record)
+        try Data(bytes.dropLast()).write(to: record, options: .atomic)
+        try await restore(player, succeeds: false)
+        try bytes.write(to: record, options: .atomic)
+        let wav = library.file(player.tracks[1].id)
+        var altered = silent
+        altered[altered.count - 1] = 1
+        try altered.write(to: wav, options: .atomic)
+        try await restore(player, succeeds: false)
+        try silent.write(to: wav, options: .atomic)
+        try await restore(player, succeeds: true)
+        precondition(player.snapshot.order == [1, 2, 1] && player.snapshot.index == 2)
+        precondition(player.phase == .paused && player.position == Format.time(frame: 1001, rate: 8000) &&
+                     player.current?.track.title == "Current name")
+        precondition(Set(old).isDisjoint(with: player.entries.map(\.id)))
+        let restored = player.snapshot
+        player.select(old[0])
+        player.remove(old[1])
+        player.move(old[2], to: 0)
+        player.apply(.play, receivedAt: command)
+        precondition(output.starts.isEmpty && player.snapshot == restored && !player.writing)
+        player.toggle()
+        player.pause()
+        await settle(player)
+        try await restore(player, succeeds: true)
+        output.callbacks[0](.ended)
+        precondition(output.starts.count == 1 && player.tracks[0].format.startFrame(at: output.starts[0]) == 1001 &&
+                     player.phase == .paused && player.snapshot == restored)
+
+        let removed = await player.removeCopy(player.tracks[0])
+        precondition(removed && player.snapshot.index == nil && player.snapshot.order == [1])
+        try await restore(player, succeeds: false)
+        let saved = await player.saveQueue(player.queueRequest)
+        precondition(saved)
+        player.enqueue(player.tracks[0])
+        await settle(player)
+        try await restore(player, succeeds: true)
+        precondition(player.phase == .ready && player.current == nil && player.snapshot.order == [1])
+        let original = try Data(contentsOf: source), surviving = try Data(contentsOf: wav)
+        precondition(original == silent && surviving == silent)
+        print("Saved queue replacement, duplicate resume, file checks, stale actions and UUID remapping passed.")
     }
 
     private static func verifyRemoval(_ root: URL, _ silent: Data) async throws {
