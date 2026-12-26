@@ -1,0 +1,20 @@
+[package]
+name = "mpx-client"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[features]
+default = ["renderer"]
+renderer = []
+
+[[bin]]
+name = "mpx"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

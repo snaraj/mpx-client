@@ -1,0 +1,7 @@
+{"actor":"G1","case":"capabilities","expect":{"ok":true,"result":{"library":"A","protocol":1,"scopes":["catalog.read","art.read","audio.read","session.observe","session.control","playlist.read"],"session":2}},"request":{"op":"capabilities","protocol":1}}
+{"actor":"G1","case":"unknown_protocol","expect":{"error":"unsupported_version","ok":false},"request":{"op":"capabilities","protocol":99}}
+{"actor":"G1","case":"ungranted_playlist_write","expect":{"error":"forbidden","ok":false},"operation":"playlist.write"}
+{"actor":"G1","case":"revoke_one","expect_each":{"error":"revoked","ok":false},"operations":["catalog.read","art.read","audio.read","session.observe","session.control","playlist.read"],"returned_media_bytes":0,"setup":"revoke G1 only"}
+{"actor":"G2","case":"other_grant","expect_same_reply_as":"read_after_conflict","request":{"op":"state","session":2}}
+{"actor":"G3","case":"expired","expect":{"error":"expired","ok":false},"operation":"audio.read","returned_media_bytes":0}
+{"case":"late_or_truncated_range","expect_published_bytes":0,"expect_request_2_unchanged":true,"input":"delayed bytes for 1 or incomplete frame for 2","setup":"cancel request 1 and begin request 2"}
