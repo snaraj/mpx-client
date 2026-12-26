@@ -4,6 +4,16 @@
 
 use std::rc::Rc;
 
+pub(crate) fn identifier(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+pub(crate) fn digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioFormat {
     Flac,
@@ -56,16 +66,8 @@ impl AudioRange<'_> {
         }
         // The fixture normalizes opaque copy IDs to labels such as track-a.
         // Constrain interpolation to the reference session ID alphabet.
-        if !(1..=64).contains(&self.track.len())
-            || !self
-                .track
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || self.sha256.len() != 64
-            || !self
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        if !identifier(self.track)
+            || !digest(self.sha256)
             || !(1..=1_048_576).contains(&self.count)
             || self.offset >= self.size
         {

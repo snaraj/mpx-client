@@ -2,6 +2,7 @@
 //! One instance per confirmed pairing, with at most one exchange in flight.
 //! The adapter must deliver typed replies from that pairing's authenticated channel.
 
+use crate::contract::identifier;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,10 +110,6 @@ pub struct Listener {
     role: Role,
     phase: Phase,
     pending: Option<Rc<()>>,
-}
-
-fn identifier(s: &str) -> bool {
-    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 impl Listener {

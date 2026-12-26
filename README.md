@@ -46,6 +46,7 @@ object goes to standard output on success or standard error on failure.
 | Android, Linux, Windows, appliances and small controllers | Planned platform work. No package or device qualification |
 | MPX v0.3.0-alpha.6 | [Offline reference](docs/contract.md) with 55 observed server exchanges |
 | Listener v1 development build | 50 recorded local exchanges. Typed capabilities, state, seek and ownership transfer tested in memory |
+| MPX v0.4.0-alpha.7 | [Offline playlist plans](docs/contract.md#offline-playlist-planning) checked against 25 local listener exchanges |
 | Earlier servers | No live client compatibility established |
 
 The client owns the local queue, renderer, native integration, offline store

@@ -8,6 +8,7 @@ record separate, local observations from a later Rust build.
 | Evidence | Version | What the client checks |
 | --- | --- | --- |
 | [55 observed synthetic exchanges](../fixtures/alpha6.jsonl) | `mpx-c0-examples/1`, [MPX v0.3.0-alpha.6](https://github.com/snaraj/mpx/tree/eef0bc8bff5aabc81e15a1760b2306517b48109a) | Pinned responses, catalog and session invariants, binary framing |
+| [25 read-only playlist observations](../fixtures/playlist-v1.jsonl) | MPX v0.4.0-alpha.7 local listener | Isolated libraries, stale revisions, recreation and same-size content changes |
 | [Seven proposed listener scenarios](../fixtures/listener-v1-proposal.jsonl) | Proposed listener protocol 1 | Scope and denial expectations, with selected behaviors simulated locally |
 | [50 local listener v1 exchanges](../fixtures/listener-v1.jsonl) | [Development source](https://github.com/snaraj/mpx/commit/1fed9e6ee8f1b8703b13fadfae2c39dd03eaf256) | Pinned transcript, typed controller transitions and request matching |
 
@@ -21,7 +22,7 @@ authenticated access and a live pair of devices require separate evidence.
 
 ```sh
 python3 -IB fixtures/verify.py
-cargo test --offline --locked --test contract --test topology --test listener
+cargo test --offline --locked --test contract --test topology --test listener --test playlist
 ```
 
 The server team recorded Alpha 6 responses from the Rust server over local standard
@@ -120,3 +121,40 @@ or denials. A valid line with EOF does not authorize another request
 on the closed connection. The two-step probe has no retries, persistence
 or networking. The check cannot prove authentication, physical playback,
 a complete media transfer or handoff.
+
+## Offline playlist planning
+
+The [Rust planner](../src/playlist.rs) consumes a typed playlist row from
+one authorized library and one prepared detail per distinct copy. Give it
+a stable local server key. Never derive that key from the server display
+name or network address. The adapter validates the complete list response
+before selecting the row. The server limits a library to 4,096 lists and
+a list to 500 ordered occurrences.
+
+1. With an authorized playlist reader, use `playlist::LIST` and retain
+   the full selected row. Prepare the current detail for each distinct
+   copy. Bind its ID, SHA-256 and size to that server and library.
+2. Build `playlist::Plan`. Use `occurrences()` for playback order, including
+   repeats. Use `unique_copies()` and `total_bytes()` for media accounting.
+   Two different IDs with equal bytes remain separate. Missing, duplicate,
+   unlisted or out-of-scope details prevent a complete plan.
+3. Verify downloaded files independently. Before replacing a saved version,
+   send `check_request()` on the same authorized library. Stop on denial,
+   missing state or change. After a positive reply, re-list and prepare
+   fresh details. Call `compare` on the two plans. Re-creating a playlist
+   can reuse revision zero. Rechecking just the revision can miss changes
+   to its contents. A rescan can also change bytes at the same copy ID
+   without changing the size. Keep the old local copy until replacement is
+   independently verified and approved.
+
+The [25 synthetic exchanges](../fixtures/playlist-v1.jsonl) came from the
+MPX team's local Alpha 7 listener exercise for [#38](https://github.com/snaraj/mpx/issues/38).
+They include two denied playlist mutations. The client emits only list and
+revision checks here. In-range reads with a stale digest return `changed`.
+An offset at EOF returns `range` first. Neither response supplies data.
+
+The planner compares observations. It cannot detect an identical
+delete-and-recreate, prevent changes after the final observation, recover
+an unavailable historical version, or guarantee atomic server publication.
+Live authorization, byte verification, storage and UI integration are
+separate responsibilities.
