@@ -81,23 +81,27 @@ final class Output: PlaybackOutput {
     func stop(discardGraph: Bool = false) {
         id = UUID()
         event = nil
-        // A media-services reset invalidates the old graph. Release its
-        // references without querying the clock or messaging invalid nodes.
-        if !discardGraph {
-            node?.stop()
-            engine?.stop()
-        }
+        // Detach before calling into the system. A reentrant notification
+        // must never stop or query the same node twice.
+        let previousNode = node
+        let previousEngine = engine
         engine = nil
         node = nil
         reader = nil
         queued = 0
         started = false
         filling = false
+        if !discardGraph {
+            previousNode?.stop()
+            previousEngine?.stop()
+        }
     }
 
     func play(path: URL, format: Format, seconds: Double, notify: @escaping (Event) -> Void) {
-        stop()
-        let token = id
+        // The player retires the old graph before changing the queue.
+        // No implicit stop here can swallow a synchronous interruption.
+        let token = UUID()
+        id = token
         event = notify
         rate = format.rate
         frames = format.frames

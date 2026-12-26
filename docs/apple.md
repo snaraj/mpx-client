@@ -102,7 +102,10 @@ reorder, cancellation, paused recovery and 1,000 seeded queue and seek
 operations. A deterministic output double exercises both preparation and
 playback for interruption, unplug, loss of output, media-services loss and
 reset. It sends late start, end and failure callbacks, including after an
-explicit restart of the same occurrence. These checks cover the player
+explicit restart of the same occurrence. Four further orderings cover
+unplug during Next, selection and seek, plus output failure before a
+services-lost event. Each checks the saved cursor and selected duplicate.
+These checks cover the player
 model. System notification delivery and audible routing still require a
 phone. Reported model timings include snapshot validation. They exclude
 screen rendering and asynchronous disk writes. Use `--preview` on a Mac to

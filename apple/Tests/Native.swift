@@ -45,7 +45,13 @@ private final class TestOutput: PlaybackOutput {
         precondition(canSample, "Attempted to sample a graph during reset or preparation")
         return cursor
     }
-    func stop(discardGraph: Bool) { stops.append(discardGraph) }
+    var onStop: (() -> Void)?
+    func stop(discardGraph: Bool) {
+        stops.append(discardGraph)
+        let callback = onStop
+        onStop = nil
+        callback?()
+    }
     func play(path: URL, format: Format, seconds: Double, notify: @escaping (Output.Event) -> Void) {
         starts.append(seconds)
         callbacks.append(notify)
@@ -92,6 +98,7 @@ struct Native {
         try Library.Writer(library).save(valid)
         try await verifyExclusiveAccess(root)
         try await verifyAudioChanges(root, valid)
+        try await verifyTeardown(root, valid)
         let player = try await Player.open(library)
         precondition(player.phase == .paused && player.snapshot == valid)
         let current = player.entries[1].id
@@ -263,6 +270,55 @@ struct Native {
         let restored = try library.restore()
         precondition(restored == player.snapshot && restored?.index == saved.index)
         print("10 interruption and route cases passed in preparation and playback, including stale callbacks.")
+    }
+
+    private static func verifyTeardown(_ root: URL, _ saved: Snapshot) async throws {
+        let folder = root.appendingPathComponent("teardown")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let library = Library(folder: folder)
+        try Library.Writer(library).save(saved)
+        let output = TestOutput()
+        let player = try await Player.open(library, output: output)
+        let first = player.entries[0], second = player.entries[1]
+        precondition(first.track == second.track && first.id != second.id)
+        var failures = 0
+        for action in ["next", "select", "seek", "failure"] {
+            player.select(first.id)
+            let callback = output.callbacks.last!
+            let starts = output.starts.count
+            callback(.started("Temporary output"))
+            while player.writing { await Task.yield() }
+            output.canSample = true
+            output.cursor = 0.25
+            player.sample()
+            if action == "failure" {
+                output.canSample = false
+                callback(.failed)
+                player.receive(.servicesLost)
+            } else {
+                output.onStop = { [weak player] in player?.receive(.unplugged) }
+                switch action {
+                case "next": player.next()
+                case "select": player.select(second.id)
+                default: player.seek(0.3)
+                }
+                output.onStop = nil
+            }
+            callback(.ended)
+            while player.writing { await Task.yield() }
+            let disk = try library.restore()
+            let phase: Player.Phase = action == "failure" ? .unavailable : .paused
+            if player.phase != phase || player.route != nil || player.current != first
+                || output.starts.count != starts || player.position != 0.25
+                || disk != player.snapshot || disk?.index != 0 || disk?.position != 0.25 {
+                print("Unexpected state after \(action) during teardown")
+                failures += 1
+            }
+            output.canSample = true
+            player.pause()
+        }
+        guard failures == 0 else { throw LocalError.output }
+        print("Retained occurrence and cursor across inline Next, selection, seek and failure orderings.")
     }
 
     private static func verifyExclusiveAccess(_ root: URL) async throws {

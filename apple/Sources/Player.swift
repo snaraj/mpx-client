@@ -17,7 +17,8 @@ final class Player {
     var library: Library { writer.library }
     private let queue: UInt64
     private let output: any PlaybackOutput
-    private var request: UUID?
+    private enum OutputRequest: Equatable { case idle, active(UUID), stopping }
+    private var request = OutputRequest.idle
     private var lastDisruption: ContinuousClock.Instant?
     private var pauseReason: String?
     var status: String { pauseReason ?? phase.rawValue }
@@ -100,8 +101,23 @@ final class Player {
         if play { select(id) } else { checkpoint() }
     }
 
+    // Stop the previous graph before changing occurrence or cursor. A route
+    // notification can arrive inline during stop. Its pause then wins and
+    // this older transition must leave the checkpoint alone.
+    private func retireForTransition() -> Bool {
+        guard active else { return true }
+        sample()
+        guard active else { return false }
+        request = .stopping
+        output.stop(discardGraph: false)
+        guard request == .stopping else { return false }
+        request = .idle
+        return true
+    }
+
     func select(_ id: UInt64) {
-        guard mpx_select(queue, id) else { return }
+        guard entries.contains(where: { $0.id == id }), retireForTransition(),
+              mpx_select(queue, id) else { return }
         refresh()
         position = 0
         start()
@@ -138,14 +154,14 @@ final class Player {
     private func start() {
         guard let track = current?.track else { return }
         let token = UUID()
-        request = token
+        request = .active(token)
         pauseReason = nil
         phase = .preparing
         route = nil
         if position >= track.format.seconds { position = 0 }
         checkpoint()
         output.play(path: library.file(track.id), format: track.format, seconds: position) { [weak self] event in
-            guard let self, self.request == token else { return }
+            guard let self, self.request == .active(token) else { return }
             switch event {
             case .started(let route):
                 self.phase = .playing
@@ -154,21 +170,20 @@ final class Player {
             case .ended:
                 self.next()
             case .failed:
-                self.request = nil
+                self.request = .idle
                 self.phase = .unavailable
+                self.route = nil
                 self.notice = "Cannot play this copy. Check the file and audio output."
                 self.releaseSession()
-                self.publish()
+                self.checkpoint()
             }
         }
     }
 
     func next() {
-        guard current != nil else { return }
+        guard current != nil, retireForTransition() else { return }
         let resume = active
-        request = nil
         pauseReason = nil
-        output.stop(discardGraph: false)
         route = nil
         position = 0
         let advanced = mpx_advance(queue)
@@ -215,12 +230,13 @@ final class Player {
 
     private func suspend(_ reason: String?, discardGraph: Bool = false) {
         guard active else { return }
-        request = nil
-        if !discardGraph { sample() }
+        let retiring = request == .stopping
+        request = .idle
+        if !retiring && !discardGraph { sample() }
         phase = .paused
         pauseReason = reason
         route = nil
-        output.stop(discardGraph: discardGraph)
+        if !retiring { output.stop(discardGraph: discardGraph) }
         if !discardGraph { releaseSession() }
         checkpoint()
     }
@@ -233,10 +249,11 @@ final class Player {
 
     func seek(_ seconds: Double) {
         guard let track = current?.track, seconds.isFinite else { return }
-        position = min(max(0, seconds), track.format.seconds)
-        if active {
-            if position == track.format.seconds { next() } else { start() }
-        } else { checkpoint() }
+        let target = min(max(0, seconds), track.format.seconds)
+        if active && target == track.format.seconds { next(); return }
+        guard retireForTransition() else { return }
+        position = target
+        if active { start() } else { checkpoint() }
     }
 
     func sample() {
