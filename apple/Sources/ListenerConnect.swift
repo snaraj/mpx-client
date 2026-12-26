@@ -155,7 +155,7 @@ struct ListenerConnect: View {
         .foregroundStyle(paper).tint(citrus).background(ink.ignoresSafeArea()).preferredColorScheme(.dark)
         .onChange(of: scene) { if scene != .active { close() } }
         #if os(macOS)
-        .frame(minWidth: 390, minHeight: 510)
+        .frame(minWidth: 300, idealWidth: 390, minHeight: 380, idealHeight: 510)
         #endif
     }
 

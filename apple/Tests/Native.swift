@@ -196,6 +196,16 @@ struct Native {
             let picker = ListenerConnect(visit: ListenerVisit(preview), close: {})
             try await capture(picker, "listener-empty", 320, 570)
             try await capture(picker.dynamicTypeSize(.accessibility5), "listener-empty-large", 320, 570)
+            for paused in [false, true] {
+                let page = paused ? "paused" : "results"
+                let remote = try await ListenerStreamTests.preview(paused: paused)
+                try await capture(ListenerShelf(player: remote), "listener-" + page, 320, 570)
+                remote.stop()
+                let enlarged = try await ListenerStreamTests.preview(paused: paused)
+                try await capture(ListenerShelf(player: enlarged).dynamicTypeSize(.accessibility5),
+                                  "listener-" + page + "-large", 320, 570)
+                enlarged.stop()
+            }
             try await capture(Shelf(player: preview, showQueue: true), "queue")
             try await capture(Shelf(player: preview).details(tracks[1]), "details")
             let editor = SavedTitleEditor(player: preview, track: tracks[1], done: {})

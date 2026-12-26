@@ -223,6 +223,21 @@ private final class StreamOutput: ListenerOutput {
 
 @MainActor
 enum ListenerStreamTests {
+    // A fully local script drives the actual results and transport views.
+    // No sound or network request is possible through this output.
+    static func preview(paused: Bool) async throws -> ListenerPlayer {
+        let player = ListenerPlayer(output: StreamOutput())
+        let source = try StreamScript(1, holdPage: !paused)
+        await player.connect(source, label: "Demo")
+        guard player.phase == .results, let first = player.rows.first else { throw LocalError.format }
+        if paused {
+            await player.select(first)
+            player.pause()
+            guard player.phase == .paused else { throw LocalError.output }
+        }
+        return player
+    }
+
     private static func waitUntil(_ done: @MainActor () -> Bool) async throws {
         let stop = ContinuousClock.now.advanced(by: .seconds(3))
         while !done() {
