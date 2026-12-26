@@ -77,6 +77,7 @@ checkout on Apple Silicon, native developer tools, and a working default
 audio output. Install the Swift 6 toolchain and Rust standard libraries
 for `aarch64-apple-ios` and `aarch64-apple-ios-sim`. Full Xcode with the iOS SDK is required. The
 gate compiles both unsigned iOS apps and exercises the native shell on Mac.
+Two [synthetic test apps](docs/device-testing.md) also compile separately.
 Signing, simulator execution and hardware checks are separate. Use a consistent
 toolchain for the whole run. If standalone tools are selected on a Mac with
 a standard Xcode installation, run

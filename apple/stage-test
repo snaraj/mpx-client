@@ -1,0 +1,45 @@
+#!/bin/sh
+# Keep test entry points and generated Xcode state out of the normal app.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+usage() {
+    echo 'usage: apple/stage-test <short|background> <simulator|device>' >&2
+    exit 2
+}
+[ "$#" -eq 2 ] || usage
+case "$1" in
+    short) entry=Trial ;;
+    background) entry=BackgroundTrial ;;
+    *) usage ;;
+esac
+case "$2" in
+    simulator|device) ;;
+    *) usage ;;
+esac
+mkdir -p target
+root=$(mktemp -d "$PWD/target/mpx-test-$1.XXXXXXXX")
+proj=MPX.xcodeproj
+scheme=xcshareddata/xcschemes
+mkdir -p "$root/src" "$root/include" "$root/apple/Sources" "$root/apple/$proj/$scheme"
+cp Cargo.lock Cargo.toml "$root/"
+cp src/*.rs "$root/src/"
+cp include/mpx_client.h "$root/include/"
+cp apple/build apple/Info.plist "$root/apple/"
+cp "apple/$proj/project.pbxproj" "$root/apple/$proj/"
+cp "apple/$proj/$scheme/MPX.xcscheme" "$root/apple/$proj/$scheme/"
+for file in Interface Library Output Player; do
+    cp "apple/Sources/$file.swift" "$root/apple/Sources/"
+done
+cp "apple/Tests/Device/$entry.swift" "$root/apple/Sources/App.swift"
+# Do not reuse a developer's local bundle ID or silently append a second one.
+grep -Fxq 'PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-local' apple/Apple.xcconfig || {
+    echo 'Use a clean, unsigned source checkout to stage tests.' >&2
+    exit 1
+}
+sed "s/^PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-test-$1/" \
+    apple/Apple.xcconfig > "$root/apple/Apple.xcconfig"
+cd "$root"
+plutil -insert CFBundleDisplayName -string "MPX $1 test" apple/Info.plist
+apple/build "$2" >&2
+printf '%s\n' "$root"

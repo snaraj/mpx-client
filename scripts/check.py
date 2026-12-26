@@ -71,6 +71,32 @@ def cli(binary, renderer):
             == ("missing" if renderer else "output_unavailable"), "missing file")
 
 
+def device_test_apps():
+    source = Path("apple/Sources/App.swift").read_bytes()
+    project = Path("apple/MPX.xcodeproj/project.pbxproj").read_text()
+    require("Trial.swift" not in project, "test entry point in normal target")
+    for case, target, sdk, entry in [("short", "simulator", "iphonesimulator", "Trial"),
+                                     ("background", "device", "iphoneos", "BackgroundTrial")]:
+        result = subprocess.run(["apple/stage-test", case, target], capture_output=True,
+                                text=True, timeout=300)
+        if result.returncode:
+            for line in result.stderr.splitlines():
+                if "error:" in line:
+                    print(line)
+            raise SystemExit(f"FAIL: unsigned {case} test build")
+        root = Path(result.stdout.strip())
+        require(root.resolve().parent == Path("target").resolve(), "test build outside target")
+        require((root / "apple/Sources/App.swift").read_bytes() ==
+                Path(f"apple/Tests/Device/{entry}.swift").read_bytes(), "wrong test entry point")
+        app = root / "target/apple/derived/Build/Products" / ("Release-" + sdk) / "MPX.app"
+        require(output("plutil", "-extract", "CFBundleIdentifier", "raw", app / "Info.plist") ==
+                f"org.example.mpx-test-{case}", "test bundle identity")
+        require(output("lipo", "-archs", app / "MPX") == "arm64" and
+                not (app / "embedded.mobileprovision").exists(), "test target or profile")
+        print(f"Unsigned {case} {sdk} test app built separately", flush=True)
+    require(source == Path("apple/Sources/App.swift").read_bytes(), "normal entry point changed")
+
+
 def profiles():
     require(sys.platform == "darwin" and platform.machine() == "arm64", "requires Apple Silicon")
     for name, flags in [("controller", ["--no-default-features"]), ("player", [])]:
@@ -101,6 +127,7 @@ def profiles():
                 "app missing background audio")
         require(not (app / "embedded.mobileprovision").exists(), "unexpected profile")
         print("Unsigned", sdk, "executable", (app / "MPX").stat().st_size, "bytes", flush=True)
+    device_test_apps()
     subprocess.run(["sh", "scripts/apple-filter.sh", "--parity-only"], check=True)
     for locale in ("en_US", "tr_TR", "sv_SE", "ja_JP"):
         subprocess.run(["target/apple/filter", "--parity-only", "-AppleLocale", locale], check=True)
