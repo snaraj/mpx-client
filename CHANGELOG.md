@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Document public issue reporting and owner-only upstream writes. Development
+  builds and signing settings remain private.
 - Add an offline Rust library, controller-only profile and JSON CLI.
 - Read and seek PCM WAVE locally with an Apple Silicon host output adapter.
 - Check collision, reconnect, conflict, queue and range behavior against

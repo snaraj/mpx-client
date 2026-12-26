@@ -1,6 +1,6 @@
 # MPX Client
 
-A private local player and controller for MPX. Start with a PCM WAV on an
+A local player and controller for MPX. Start with a PCM WAV on an
 Apple Silicon Mac. No account, server, package registry, media import,
 network connection or configuration is needed.
 
@@ -65,6 +65,19 @@ grant was found for reuse. Keep future shared decoder work with its owner
 until a versioned interface, provenance, terms and parity vectors are agreed.
 Rust standard libraries and host OS frameworks retain their platform terms.
 No third-party runtime crates, bundled fonts or external artwork.
+
+## Reporting problems
+
+[Open an issue](https://github.com/snaraj/mpx-client/issues/new) with
+reproduction steps, expected behavior and the tested version. Use synthetic
+examples. Leave out personal music, logs containing identifiers, credentials,
+private paths and account or device details. The owner and designated agents
+manage branches and merges. Automated execution of contributions is disabled.
+See [the contribution contract](AGENTS.md) for review and testing requirements.
+
+For a sensitive security report, use
+[private reporting](https://github.com/snaraj/mpx-client/security/advisories/new).
+Keep sensitive details out of public issues.
 
 ## Verify
 
