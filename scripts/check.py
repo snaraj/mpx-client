@@ -1,0 +1,160 @@
+"""Local-only source and release-profile checks. Run only on trusted local changes."""
+from hashlib import sha256
+import json
+from contextlib import chdir
+from pathlib import Path
+import platform
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import tomllib
+
+
+def require(ok, detail):
+    if not ok:
+        raise SystemExit(f"FAIL: {detail}")
+
+
+def output(*cmd):
+    return subprocess.check_output(cmd, text=True).strip()
+
+
+def cargo(command, *args):
+    subprocess.run(["cargo", command, "--locked", "--offline", *args], check=True)
+
+
+def source():
+    subprocess.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
+    manifest = tomllib.loads(Path("Cargo.toml").read_text())
+    lock = tomllib.loads(Path("Cargo.lock").read_text())
+    package = manifest["package"]
+    require(package["publish"] is False and lock["package"] == [
+        {"name": "mpx-client", "version": package["version"]}], "dependency or identity change")
+    for flags in [[], ["--no-default-features"]]:
+        cargo("clippy", "--all-targets", *flags, "--", "-D", "warnings")
+        cargo("test", *flags)
+    print("PASS mpx/source", flush=True)
+
+
+def cli(binary, renderer):
+    def run(*args, status=0):
+        p = subprocess.run([binary, *args], capture_output=True, timeout=10)
+        require(p.returncode == status, f"exit {p.returncode}")
+        require(not (p.stdout if status else p.stderr), "unexpected output")
+        data = json.loads(p.stderr if status else p.stdout)
+        require(data["schema"] == 1, "CLI schema")
+        return data
+
+    info = run()
+    require(info == run("discover") == run("--help") and not info["network"], "discovery")
+    effects = {row["argv"][0]: row["effect"] for row in info["commands"]}
+    expected = {"discover": "read", "snapshot": "read"}
+    if renderer:
+        expected["play"] = "output"
+    require(effects == expected, "unexpected command profile")
+    state = run("snapshot", "--fixture")
+    a, b = state["libraries"]
+    require(state["source"] == "fixture" and a["server"] != b["server"]
+            and a | {"server": b["server"]} == b, "fixture scope")
+    reference = next(row["reply"]["result"] for row in
+                     map(json.loads, Path("fixtures/alpha6.jsonl").read_text().splitlines())
+                     if row["case"] == "paused_4")
+    for key in ("session", "queue", "occurrence", "position_ms", "position_seq", "playing", "rev", "track"):
+        require(a[key] == reference[key], f"fixture disagreement: {key}")
+    for args in [("play",), ("snapshot",), ("play", "--local", "bad", "extra")]:
+        require(run(*args, status=2)["error"] == "invalid_arguments", "implicit command")
+    error = run("play", "--local", "Cargo.toml", status=4 if renderer else 3)
+    require(error["error"] == ("invalid_wave" if renderer else "output_unavailable"), "format gate")
+    require(run("play", "--local", "missing-file", status=4 if renderer else 3)["error"]
+            == ("missing" if renderer else "output_unavailable"), "missing file")
+
+
+def profiles():
+    require(sys.platform == "darwin" and platform.machine() == "arm64", "requires Apple Silicon")
+    for name, flags in [("controller", ["--no-default-features"]), ("player", [])]:
+        path = Path("target", name)
+        cargo("build", "--release", "--bin", "mpx", "--target-dir", str(path), *flags)
+        binary = path / "release/mpx"
+        require(output("lipo", "-archs", binary) == "arm64", "native architecture")
+        cli(binary, name == "player")
+        linked = output("otool", "-L", binary)
+        require(("AudioToolbox.framework" in linked) == (name == "player"), "renderer linkage")
+        print(name, binary.stat().st_size, "bytes", flush=True)
+    print("PASS mpx/arm64", flush=True)
+
+
+def package():
+    # Two local CLI archives, each with an explicit, closed file list.
+    import tarfile
+    for name in ["controller", "player"]:
+        entries = {"mpx": Path("target", name, "release/mpx"), "README.md": Path("README.md"),
+                   "CHANGELOG.md": Path("CHANGELOG.md")}
+        for doc in map(Path, ["AGENTS.md", "docs/contract.md", "docs/renderer.md",
+                              "fixtures/alpha6.jsonl", "fixtures/listener-v1-proposal.jsonl"]):
+            entries[doc.as_posix()] = doc
+        archive = Path("target", f"{name}.tar")
+        with tarfile.open(archive, "w", format=tarfile.USTAR_FORMAT) as tar:
+            for dest, src in entries.items():
+                require(src.is_file() and not src.is_symlink(), dest)
+                info = tarfile.TarInfo(dest)
+                info.size = src.stat().st_size
+                info.mode = 0o755 if dest == "mpx" else 0o644
+                with src.open("rb") as handle:
+                    tar.addfile(info, handle)
+        with tarfile.open(archive, "r:") as tar:
+            require(tar.getnames() == list(entries), "package inventory")
+            for member in tar:
+                require(member.isfile() and member.mode == (0o755 if member.name == "mpx" else 0o644)
+                        and tar.extractfile(member).read() == entries[member.name].read_bytes(),
+                        "package mismatch")
+        print(name, "archive", archive.stat().st_size, sha256(archive.read_bytes()).hexdigest())
+    print("PASS mpx/manifests", flush=True)
+
+
+def playback():
+    result = output("cargo", "test", "--offline", "--locked", "--test", "renderer",
+                    "--", "--ignored", "--exact", "host_drain")
+    require("test host_drain ... ok" in result and "1 passed" in result, "no host drain")
+    print("PASS mpx/playback", flush=True)
+
+
+def contract():
+    subprocess.run([sys.executable, "-IB", "fixtures/verify.py"], check=True)
+    cargo("test", "--test", "contract", "--test", "topology")
+    print("PASS mpx/contract", flush=True)
+
+
+def verify():
+    require(not output("git", "status", "--porcelain"), "commit or isolate pending changes")
+    head = output("git", "rev-parse", "HEAD")
+    print("Verifying", head, flush=True)
+    with TemporaryDirectory(prefix="mpx-verify-") as root:
+        # Copy tracked regular files from the exact local commit. No siblings,
+        # untracked inputs, working tree filters, target caches, or Git links.
+        for item in output("git", "ls-tree", "-rz", head).rstrip("\0").split("\0"):
+            attrs, name = item.split("\t", 1)
+            mode, kind, oid = attrs.split()
+            require(mode in ("100644", "100755") and kind == "blob", "unexpected source type")
+            dest = Path(root, name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(subprocess.check_output(["git", "cat-file", "blob", oid]))
+            dest.chmod(int(mode, 8) & 0o777)
+        with chdir(root):
+            source()
+            contract()
+            profiles()
+            package()
+            playback()
+    require(output("git", "rev-parse", "HEAD") == head and not output("git", "status", "--porcelain"),
+            "checkout changed during verification")
+    print("All local gates passed at", head)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["check"]:
+        source()
+        contract()
+    elif sys.argv[1:] == ["verify"]:
+        verify()
+    else:
+        raise SystemExit("use check or verify")
