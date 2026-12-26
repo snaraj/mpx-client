@@ -93,6 +93,15 @@ final class Player {
         }
     }
 
+    // Queue numbers and occurrence IDs stay fixed. Refresh the displayed
+    // metadata without stopping output or selecting another occurrence.
+    func rename(_ track: Track, to draft: String) -> Bool {
+        guard catalog.rename(track, to: draft) else { return false }
+        refresh()
+        checkpoint()
+        return true
+    }
+
     func enqueue(_ track: Track, play: Bool = false) {
         guard let index = tracks.firstIndex(of: track) else { return }
         let id = mpx_enqueue(queue, UInt64(index + 1))

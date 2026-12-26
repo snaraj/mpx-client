@@ -223,13 +223,61 @@ private struct Transport: View {
 private enum ShelfSheet: Identifiable {
     case help
     case recording(Track)
+    case rename(Track)
 
-    enum ID: Hashable { case help, recording(UUID) }
+    enum ID: Hashable { case help, recording(UUID), rename(UUID) }
     var id: ID {
         switch self {
         case .help: .help
         case .recording(let track): .recording(track.id)
+        case .rename(let track): .rename(track.id)
         }
+    }
+}
+
+// The draft belongs to this presentation. Dismissing without Apply cannot
+// modify the library. A stale sheet cannot overwrite a newer title.
+struct SavedTitleEditor: View {
+    let player: Player
+    let track: Track
+    let done: () -> Void
+    @ViewState private var draft: String
+    @ViewState private var stale = false
+
+    init(player: Player, track: Track, done: @escaping () -> Void) {
+        self.player = player
+        self.track = track
+        self.done = done
+        _draft = ViewState(initialValue: track.title)
+    }
+
+    var body: some View {
+        let title = Track.localTitle(draft)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Rename this copy").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                Text("Only this saved copy and its queue entries change. The original file stays the same.")
+                TextField("Title on this device", text: $draft)
+                    .textFieldStyle(.plain).padding(12)
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityLabel("Title on this device")
+                if stale {
+                    Text("This copy changed. Cancel and reopen it to edit its current title.")
+                } else if title == nil {
+                    Text("Enter a title on one line, up to 512 UTF-8 bytes.").foregroundStyle(citrus)
+                }
+                Button("Apply title") {
+                    if player.rename(track, to: draft) { done() }
+                    else { stale = true }
+                }.buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(stale || title == nil || title == track.title)
+                Button("Cancel", action: done).keyboardShortcut(.cancelAction)
+                    .frame(minHeight: 44)
+            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+        }.background(ink).foregroundStyle(paper).tint(citrus).preferredColorScheme(.dark)
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 360)
+        #endif
     }
 }
 
@@ -251,6 +299,9 @@ struct OfflineHelp: View {
                     topic("Save a copy",
                           "Choose Save WAV offline. Pick files already on this device to avoid a cloud download. " +
                           "MPX leaves the originals unchanged.")
+                    topic("Rename a copy",
+                          "Open the recording details, choose Rename this copy, then Apply title. " +
+                          "Other copies and the original file keep their titles.")
                     topic("What fits",
                           "Use uncompressed PCM WAV, mono or stereo, 16 or 24 bit, 8–192 kHz. " +
                           "Select up to 32 files at once, 512 MiB each. " +
@@ -323,6 +374,7 @@ struct Shelf: View {
                 switch panel {
                 case .help: OfflineHelp()
                 case .recording(let track): details(track)
+                case .rename(let track): SavedTitleEditor(player: player, track: track) { sheet = nil }
                 }
             }
             .task {
@@ -494,6 +546,8 @@ struct Shelf: View {
                 Button("Done") { sheet = nil }.keyboardShortcut(.cancelAction)
                 Cover(track: track, library: player.library).frame(maxWidth: 280)
                 Text(track.title).font(.title.bold())
+                Button("Rename this copy") { sheet = .rename(track) }
+                    .buttonStyle(.bordered).controlSize(.large)
                 Text(track.format.summary)
                 Text("Saved on this device · \(clock(track.format.seconds))").foregroundStyle(paper.opacity(0.8))
                 related("Album", track.album, field: \.album)

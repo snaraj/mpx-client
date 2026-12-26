@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Rename one saved recording in Apple recording details. The queue and search
+  update without changing other copies, original files or embedded tags.
 - Cancel a pending native observer selection during the detail or first
   audio read without interrupting a newly selected source.
 - Keep a sequential decoder's source and grant attached to PCM delivery
