@@ -16,7 +16,8 @@ final class Player {
     let library: Library
     private let queue: UInt64
     private let output = Output()
-    private(set) var tracks: [Track] = []
+    private(set) var catalog = TrackCatalog()
+    var tracks: [Track] { catalog.tracks }
     private(set) var entries: [Entry] = []
     private(set) var current: Entry?
     private(set) var phase = Phase.ready
@@ -35,7 +36,7 @@ final class Player {
         queue = mpx_queue_create()
         guard queue != 0 else { throw LocalError.session }
         guard let saved else { return }
-        tracks = saved.tracks
+        catalog = TrackCatalog(saved.tracks)
         for (index, number) in saved.order.enumerated() {
             let id = mpx_enqueue(queue, number)
             guard id != 0 else { throw LocalError.session }
@@ -65,7 +66,7 @@ final class Player {
                 let track = try await Task.detached(priority: .utility) { [library] in
                     try library.copy(source, available: available)
                 }.value
-                tracks.append(track)
+                catalog.append(track)
                 checkpoint()
             } catch { failed += 1 }
         }

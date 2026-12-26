@@ -256,7 +256,7 @@ struct Shelf: View {
             } else if player.tracks.isEmpty {
                 hint("Your music, on this device.\nSave a local PCM WAV copy to listen offline.")
             } else {
-                let matches = player.tracks.filter { $0.matches(query) }
+                let matches = player.catalog.filter(query)
                 if matches.isEmpty { hint("No matches in this library.") }
                 ForEach(matches) { track in row(track) }
             }

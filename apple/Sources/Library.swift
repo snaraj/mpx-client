@@ -41,6 +41,74 @@ struct Track: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// Append-only, just like the local library. A row and its coarse search
+/// signature always travel together. Never persist or share the index.
+struct TrackCatalog: Sendable {
+    private(set) var tracks: [Track]
+    private typealias Mask = SIMD2<UInt64>
+    private var masks: [Mask]
+
+    init(_ tracks: [Track] = []) {
+        self.tracks = tracks
+        masks = tracks.map(Self.signature)
+    }
+
+    mutating func append(_ track: Track) {
+        tracks.append(track)
+        masks.append(Self.signature(track))
+    }
+
+    var indexBytes: Int { masks.capacity * MemoryLayout<Mask>.stride }
+
+    func filter(_ query: String) -> [Track] {
+        if query.isEmpty { return tracks }
+        let mask = Self.grams(query)
+        guard mask != .zero, mask != Mask(repeating: .max), Locale.current.language.languageCode?.identifier == "en" else {
+            return tracks.filter { $0.matches(query) }
+        }
+        var results: [Track] = []
+        for index in masks.indices where masks[index] & mask == mask {
+            let track = tracks[index]
+            if track.matches(query) { results.append(track) }
+        }
+        return results
+    }
+
+    private static func signature(_ track: Track) -> Mask {
+        grams(track.title) | grams(track.artist ?? "") | grams(track.album ?? "")
+    }
+
+    // In simple English ASCII text, a matching substring must include all
+    // three- and four-byte runs in the query folded to the same case.
+    // Hash collisions only add candidates. Other text sets every bit and
+    // always reaches Foundation.
+    private static func grams(_ text: String) -> Mask {
+        var gram: UInt32 = 0
+        var mask = Mask.zero
+        for byte in text.utf8 {
+            let lower: UInt8
+            switch byte {
+            case 65...90: lower = byte + 32
+            case 32, 48...57, 97...122: lower = byte
+            default: return Mask(repeating: .max)
+            }
+            gram = (gram << 8) | UInt32(lower)
+            if gram >= 0x1_0000 {
+                let triple = gram & 0x00ff_ffff
+                mask[0] |= 1 << bucket(triple)
+            }
+            if gram >= 0x100_0000 {
+                mask[1] |= 1 << bucket(gram)
+            }
+        }
+        return mask
+    }
+
+    private static func bucket(_ value: UInt32) -> UInt32 {
+        ((value ^ (value >> 13)) &* 0x85eb_ca6b) >> 26
+    }
+}
+
 struct Snapshot: Codable, Equatable, Sendable {
     let version: Int
     let tracks: [Track]
