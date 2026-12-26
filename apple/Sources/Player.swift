@@ -16,7 +16,14 @@ final class Player {
     private let writer: Library.Writer
     var library: Library { writer.library }
     private let queue: UInt64
-    private let output = Output()
+    private let output: any PlaybackOutput
+    private var request: UUID?
+    private var lastDisruption: ContinuousClock.Instant?
+    private var pauseReason: String?
+    var status: String { pauseReason ?? phase.rawValue }
+    #if os(iOS)
+    @ObservationIgnored private var bindings: AudioBindings?
+    #endif
     private(set) var catalog = TrackCatalog()
     var tracks: [Track] { catalog.tracks }
     private(set) var entries: [Entry] = []
@@ -31,17 +38,18 @@ final class Player {
     private var pending: Snapshot?
     private(set) var writing = false
 
-    static func open(_ library: Library) async throws -> Player {
+    static func open(_ library: Library, output: any PlaybackOutput = Output()) async throws -> Player {
         let (writer, saved) = try await Task.detached {
             let writer = try Library.Writer(library)
             return (writer, try library.restore())
         }.value
-        return try Player(writer: writer, saved: saved)
+        return try Player(writer: writer, saved: saved, output: output)
     }
 
-    private init(writer: Library.Writer, saved: Snapshot?) throws {
+    private init(writer: Library.Writer, saved: Snapshot?, output: any PlaybackOutput) throws {
         try saved?.validate()
         self.writer = writer
+        self.output = output
         queue = mpx_queue_create()
         guard queue != 0 else { throw LocalError.session }
         guard let saved else { return }
@@ -129,12 +137,15 @@ final class Player {
 
     private func start() {
         guard let track = current?.track else { return }
+        let token = UUID()
+        request = token
+        pauseReason = nil
         phase = .preparing
         route = nil
         if position >= track.format.seconds { position = 0 }
         checkpoint()
         output.play(path: library.file(track.id), format: track.format, seconds: position) { [weak self] event in
-            guard let self else { return }
+            guard let self, self.request == token else { return }
             switch event {
             case .started(let route):
                 self.phase = .playing
@@ -143,6 +154,7 @@ final class Player {
             case .ended:
                 self.next()
             case .failed:
+                self.request = nil
                 self.phase = .unavailable
                 self.notice = "Cannot play this copy. Check the file and audio output."
                 self.releaseSession()
@@ -154,7 +166,9 @@ final class Player {
     func next() {
         guard current != nil else { return }
         let resume = active
-        output.stop()
+        request = nil
+        pauseReason = nil
+        output.stop(discardGraph: false)
         route = nil
         position = 0
         let advanced = mpx_advance(queue)
@@ -167,13 +181,47 @@ final class Player {
         }
     }
 
-    func pause() {
+    enum AudioChange: Sendable {
+        case interruptionBegan, interruptionEnded, unplugged, noOutput, servicesLost, servicesReset
+    }
+
+    enum MediaCommand: Sendable { case play, pause, toggle, next, seek(Double) }
+
+    func apply(_ command: MediaCommand, receivedAt: ContinuousClock.Instant) {
+        // A lock-screen command already in flight when output was lost
+        // cannot resume or advance a freshly paused occurrence.
+        if let lastDisruption, receivedAt <= lastDisruption { return }
+        switch command {
+        case .play: if !active { toggle() }
+        case .pause: pause()
+        case .toggle: toggle()
+        case .next: next()
+        case .seek(let position): seek(position)
+        }
+    }
+
+    func receive(_ change: AudioChange) {
+        if change != .interruptionEnded { lastDisruption = .now }
+        switch change {
+        case .interruptionBegan: suspend("Paused · Interrupted")
+        case .interruptionEnded: break
+        case .unplugged: suspend("Paused · Output disconnected")
+        case .noOutput: suspend("Paused · No output available")
+        case .servicesLost, .servicesReset: suspend("Paused · Audio services changed", discardGraph: true)
+        }
+    }
+
+    func pause() { suspend(nil) }
+
+    private func suspend(_ reason: String?, discardGraph: Bool = false) {
         guard active else { return }
-        sample()
-        output.stop()
+        request = nil
+        if !discardGraph { sample() }
         phase = .paused
+        pauseReason = reason
         route = nil
-        releaseSession()
+        output.stop(discardGraph: discardGraph)
+        if !discardGraph { releaseSession() }
         checkpoint()
     }
 
@@ -232,30 +280,75 @@ final class Player {
 
     #if os(iOS)
     func installControls() {
-        let center = MPRemoteCommandCenter.shared()
-        center.playCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor in if let self, !self.active { self.toggle() } }
-            return .success
+        guard bindings == nil else { return }
+        let bindings = AudioBindings(player: self)
+        self.bindings = bindings
+        bindings.observe(AVAudioSession.interruptionNotification) { note in
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            return raw == AVAudioSession.InterruptionType.ended.rawValue
+                ? .interruptionEnded : .interruptionBegan
         }
-        center.pauseCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor in self?.pause() }
-            return .success
-        }
-        center.togglePlayPauseCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor in self?.toggle() }
-            return .success
-        }
-        center.nextTrackCommand.addTarget { @Sendable [weak self] _ in
-            Task { @MainActor in self?.next() }
-            return .success
-        }
-        center.changePlaybackPositionCommand.addTarget { @Sendable [weak self] event in
-            guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else {
-                return .commandFailed
+        bindings.observe(AVAudioSession.routeChangeNotification) { note in
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            if raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                return .unplugged
+            } else if raw == AVAudioSession.RouteChangeReason.noSuitableRouteForCategory.rawValue
+                        || AVAudioSession.sharedInstance().currentRoute.outputs.isEmpty {
+                return .noOutput
             }
-            Task { @MainActor in self?.seek(seconds) }
-            return .success
+            return nil
+        }
+        bindings.observe(AVAudioSession.mediaServicesWereLostNotification) { _ in .servicesLost }
+        bindings.observe(AVAudioSession.mediaServicesWereResetNotification) { _ in .servicesReset }
+
+        let center = MPRemoteCommandCenter.shared()
+        bindings.bind(center.playCommand) { _ in .play }
+        bindings.bind(center.pauseCommand) { _ in .pause }
+        bindings.bind(center.togglePlayPauseCommand) { _ in .toggle }
+        bindings.bind(center.nextTrackCommand) { _ in .next }
+        bindings.bind(center.changePlaybackPositionCommand) { event in
+            guard let seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime,
+                  seconds.isFinite else { return nil }
+            return .seek(seconds)
         }
     }
     #endif
 }
+
+#if os(iOS)
+// The player owns exactly one set of callbacks, independent of SwiftUI view
+// lifetime. Remove only these registrations when its session goes away.
+private final class AudioBindings {
+    private var observers: [NSObjectProtocol] = []
+    private var commands: [(MPRemoteCommand, Any)] = []
+
+    private weak var player: Player?
+
+    init(player: Player) { self.player = player }
+
+    func observe(_ name: Notification.Name, _ decode: @escaping @Sendable (Notification) -> Player.AudioChange?) {
+        let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
+            [weak player] note in
+            guard let change = decode(note) else { return }
+            MainActor.assumeIsolated { player?.receive(change) }
+        }
+        observers.append(token)
+    }
+
+    func bind(_ command: MPRemoteCommand,
+              _ decode: @escaping @Sendable (MPRemoteCommandEvent) -> Player.MediaCommand?) {
+        let token = command.addTarget { @Sendable [weak player] event in
+            let now = ContinuousClock.now
+            guard let player, let action = decode(event) else { return .commandFailed }
+            Task { @MainActor in player.apply(action, receivedAt: now) }
+            return .success
+        }
+        commands.append((command, token))
+    }
+
+    deinit {
+        for token in observers { NotificationCenter.default.removeObserver(token) }
+        for (command, token) in commands { command.removeTarget(token) }
+    }
+}
+#endif

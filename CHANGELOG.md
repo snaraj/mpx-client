@@ -12,3 +12,5 @@
   against 50 additional development exchanges. Remote pairing remains unavailable.
 - Filter English local shelf searches with an in-memory candidate index and
   retain localized matching for all results.
+- Pause the selected occurrence on iPhone interruptions, disconnected
+  output and media-services loss. Require explicit playback after recovery.

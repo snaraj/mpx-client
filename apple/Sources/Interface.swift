@@ -1,6 +1,5 @@
 import SwiftUI
 import UniformTypeIdentifiers
-import AVFoundation
 
 private let ink = Color(red: 0.07, green: 0.09, blue: 0.11)
 private let paper = Color(red: 1, green: 0.975, blue: 0.93)
@@ -113,7 +112,7 @@ private struct Transport: View {
                     Cover(track: entry.track, library: player.library).frame(width: 50, height: 50)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(entry.track.title).font(.headline).lineLimit(2)
-                        Text(player.phase.rawValue).font(.caption).foregroundStyle(citrus)
+                        Text(player.status).font(.caption).foregroundStyle(citrus)
                     }
                     Spacer()
                     (player.active ? Glyph.pause : .play).button(primary: true) { player.toggle() }
@@ -190,18 +189,6 @@ struct Shelf: View {
                 }
             }
             .onChange(of: scene) { if scene != .active { player.sample(); player.checkpoint() } }
-            #if os(iOS)
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
-                player.pause()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
-                if let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                   raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { player.pause() }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
-                player.pause()
-            }
-            #endif
     }
 
     private var header: some View {
@@ -243,7 +230,7 @@ struct Shelf: View {
                         } label: {
                             VStack(alignment: .leading) {
                                 Text("\(index + 1) · \(entry.track.title)").lineLimit(2)
-                                if player.current == entry { Text(player.phase.rawValue).font(.caption) }
+                                if player.current == entry { Text(player.status).font(.caption) }
                             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                         }.buttonStyle(.plain).foregroundStyle(player.current == entry ? citrus : paper)
                         Glyph.up.button { player.move(entry.id, to: index - 1) }.disabled(index == 0)

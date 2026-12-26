@@ -49,7 +49,14 @@ actor Decoder {
 }
 
 @MainActor
-final class Output {
+protocol PlaybackOutput: AnyObject {
+    var position: Double? { get }
+    func stop(discardGraph: Bool)
+    func play(path: URL, format: Format, seconds: Double, notify: @escaping (Output.Event) -> Void)
+}
+
+@MainActor
+final class Output: PlaybackOutput {
     enum Event { case started(String), ended, failed }
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
@@ -71,11 +78,15 @@ final class Output {
         return Double(cursor) / Double(rate)
     }
 
-    func stop() {
+    func stop(discardGraph: Bool = false) {
         id = UUID()
         event = nil
-        node?.stop()
-        engine?.stop()
+        // A media-services reset invalidates the old graph. Release its
+        // references without querying the clock or messaging invalid nodes.
+        if !discardGraph {
+            node?.stop()
+            engine?.stop()
+        }
         engine = nil
         node = nil
         reader = nil
@@ -102,7 +113,10 @@ final class Output {
                 #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback)
+                // Session changes may deliver a route notification inline.
+                guard id == token else { return }
                 try session.setActive(true)
+                guard id == token else { return }
                 #endif
                 // AVAudioPlayerNode raises an Objective-C exception if system
                 // audio components are unavailable (for example in a build sandbox).
@@ -149,6 +163,7 @@ final class Output {
                     guard engine.isRunning else { throw LocalError.output }
                 } else {
                     try engine.start()
+                    guard token == id else { return }
                     started = true
                     node.play()
                     let out = engine.outputNode.outputFormat(forBus: 0)
