@@ -13,7 +13,8 @@ final class Player {
     enum Phase: String { case ready = "Ready", preparing = "Preparing", playing = "Playing",
                         paused = "Paused", unavailable = "Unavailable", ended = "Queue finished" }
 
-    let library: Library
+    private let writer: Library.Writer
+    var library: Library { writer.library }
     private let queue: UInt64
     private let output = Output()
     private(set) var catalog = TrackCatalog()
@@ -30,9 +31,17 @@ final class Player {
     private var pending: Snapshot?
     private(set) var writing = false
 
-    init(library: Library, saved: Snapshot?) throws {
+    static func open(_ library: Library) async throws -> Player {
+        let (writer, saved) = try await Task.detached {
+            let writer = try Library.Writer(library)
+            return (writer, try library.restore())
+        }.value
+        return try Player(writer: writer, saved: saved)
+    }
+
+    private init(writer: Library.Writer, saved: Snapshot?) throws {
         try saved?.validate()
-        self.library = library
+        self.writer = writer
         queue = mpx_queue_create()
         guard queue != 0 else { throw LocalError.session }
         guard let saved else { return }
@@ -200,8 +209,8 @@ final class Player {
         Task {
             while let data = pending {
                 pending = nil
-                saveFailed = await Task.detached(priority: .utility) { [library] in
-                    do { try library.save(data); return false } catch { return true }
+                saveFailed = await Task.detached(priority: .utility) { [writer] in
+                    do { try writer.save(data); return false } catch { return true }
                 }.value
             }
             writing = false

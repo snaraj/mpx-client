@@ -8,3 +8,5 @@
   synthetic examples and the MPX Alpha 6 reference.
 - Add a SwiftUI local player and iPhone target with Rust PCM and queue adapters,
   device-local copies, searchable tags, duplicate playback and paused recovery.
+- Validate listener v1 capabilities, explicit takeover and conflict recovery
+  against 50 additional development exchanges. Remote pairing remains unavailable.

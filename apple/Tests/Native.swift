@@ -68,10 +68,11 @@ struct Native {
             return try library.copy(url, available: Library.quota)
         }
         let invalid = Snapshot(version: 1, tracks: items, order: [1, 6], index: 0, position: 0)
-        reject { try library.save(invalid) }
+        reject { try Library.Writer(library).save(invalid) }
         let valid = Snapshot(version: 1, tracks: items, order: [1, 1, 2], index: 1, position: 0.25)
-        try library.save(valid)
-        let player = try Player(library: library, saved: library.restore())
+        try Library.Writer(library).save(valid)
+        try await verifyExclusiveAccess(root)
+        let player = try await Player.open(library)
         precondition(player.phase == .paused && player.snapshot == valid)
         let current = player.entries[1].id
         player.move(current, to: 0)
@@ -104,14 +105,17 @@ struct Native {
             withUnsafeBytes(of: UInt32(demo.count - 8).littleEndian) { demo.replaceSubrange(4..<8, with: $0) }
             withUnsafeBytes(of: UInt32(demo.count - 44).littleEndian) { demo.replaceSubrange(40..<44, with: $0) }
             try demo.write(to: album)
+            let previewLibrary = Library(folder: root.appendingPathComponent("preview"))
+            try FileManager.default.createDirectory(at: previewLibrary.folder, withIntermediateDirectories: false)
             let tracks = try items.enumerated().map { index, item in
-                let libraryCopy = try library.copy(album, available: Library.quota)
+                let libraryCopy = try previewLibrary.copy(album, available: Library.quota)
                 return Track(id: libraryCopy.id, title: item.title, artist: index < 3 ? "Paper Glass" : "Ridge",
                       album: index < 3 ? "Inlet" : "Passing Through", format: libraryCopy.format,
                       bytes: libraryCopy.bytes)
             }
             let saved = Snapshot(version: 1, tracks: tracks, order: [1, 2, 2, 5, 3], index: 1, position: 42)
-            let preview = try Player(library: library, saved: saved)
+            try Library.Writer(previewLibrary).save(saved)
+            let preview = try await Player.open(previewLibrary)
             try await capture(Shelf(player: preview), "shelf")
             try await capture(Shelf(player: preview, showQueue: true), "queue")
             try await capture(Shelf(player: preview).details(tracks[1]), "details")
@@ -177,6 +181,30 @@ struct Native {
         costs.sort()
         print("1000 seeded queue edits/seeks with validation in \(start.duration(to: .now)).")
         print("Model operation µs, p50 \(costs[499]), p95 \(costs[949]), worst \(costs[999]).")
+    }
+
+    private static func verifyExclusiveAccess(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("shared")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let source = root.appendingPathComponent("Still Water.wav")
+        var first: Player? = try await Player.open(Library(folder: folder))
+        for importNumber in 0...2 {
+            do {
+                _ = try await Player.open(Library(folder: folder))
+                preconditionFailure("Second writer accepted")
+            } catch LocalError.busy {}
+            if importNumber < 2 {
+                await first!.add([source])
+                while first!.writing { await Task.yield() }
+                precondition(!first!.saveFailed)
+            }
+        }
+        let expected = first!.snapshot
+        precondition(expected.tracks.count == 2)
+        first = nil
+        let reopened = try await Player.open(Library(folder: folder))
+        precondition(reopened.snapshot == expected)
+        print("Single writer held across atomic saves. Independent reopen restored both copies.")
     }
 
     private static func capture<V: View>(_ view: V, _ name: String, _ width: CGFloat = 430,

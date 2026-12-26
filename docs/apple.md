@@ -41,6 +41,11 @@ channels separately from the source format. The OS may resample.
 Gapless transitions, acoustic onset, external DAC output and underrun counts
 are unqualified.
 
+An exclusive file lock covers restoration and all saves in a library. A
+second launch using the same folder reports that the library is busy. Exit
+the first player before reopening. The lock releases automatically when
+the writer exits. Leave the lock file in place.
+
 The latest successful atomic checkpoint contains the selected occurrence's
 index, playhead, ordering and local metadata. Reopening selects the same
 occurrence paused. The app checkpoints controls, scene changes and roughly

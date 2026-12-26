@@ -85,10 +85,22 @@ def profiles():
     subprocess.run(["apple/build", "mac"], check=True)
     require(output("lipo", "-archs", "target/apple/MPX") == "arm64", "native Mac shell")
     print("Native shell", Path("target/apple/MPX").stat().st_size, "bytes")
-    for triple in ["aarch64-apple-ios", "aarch64-apple-ios-sim"]:
-        cargo("build", "--lib", "--features", "apple", "--release", "--target", triple)
-        archive = Path("target", triple, "release/libmpx_client.a")
-        require(output("lipo", "-archs", archive) == "arm64", triple)
+    for target, sdk in [("simulator", "iphonesimulator"), ("device", "iphoneos")]:
+        result = subprocess.run(["apple/build", target], text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=300)
+        if result.returncode:
+            for line in result.stdout.splitlines():
+                if "error:" in line:
+                    print(line)
+            raise SystemExit(f"FAIL: unsigned {target} build, check Xcode and Rust targets")
+        app = Path("target/apple/derived/Build/Products", "Release-" + sdk, "MPX.app")
+        require(output("lipo", "-archs", app / "MPX") == "arm64", sdk)
+        require(output("plutil", "-extract", "DTPlatformName", "raw", app / "Info.plist") == sdk,
+                "wrong SDK")
+        require(output("plutil", "-extract", "UIBackgroundModes.0", "raw", app / "Info.plist") == "audio",
+                "app missing background audio")
+        require(not (app / "embedded.mobileprovision").exists(), "unexpected profile")
+        print("Unsigned", sdk, "executable", (app / "MPX").stat().st_size, "bytes", flush=True)
     print("PASS mpx/arm64", flush=True)
 
 
@@ -99,7 +111,8 @@ def package():
         entries = {"mpx": Path("target", name, "release/mpx"), "README.md": Path("README.md"),
                    "CHANGELOG.md": Path("CHANGELOG.md")}
         for doc in map(Path, ["AGENTS.md", "docs/contract.md", "docs/renderer.md", "docs/apple.md",
-                              "fixtures/alpha6.jsonl", "fixtures/listener-v1-proposal.jsonl"]):
+                              "fixtures/alpha6.jsonl", "fixtures/listener-v1-proposal.jsonl",
+                              "fixtures/listener-v1.jsonl"]):
             entries[doc.as_posix()] = doc
         archive = Path("target", f"{name}.tar")
         with tarfile.open(archive, "w", format=tarfile.USTAR_FORMAT) as tar:
@@ -139,7 +152,7 @@ def playback():
 
 def contract():
     subprocess.run([sys.executable, "-IB", "fixtures/verify.py"], check=True)
-    cargo("test", "--test", "contract", "--test", "topology")
+    cargo("test", "--test", "contract", "--test", "topology", "--test", "listener")
     print("PASS mpx/contract", flush=True)
 
 
