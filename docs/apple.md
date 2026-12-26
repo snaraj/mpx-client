@@ -174,3 +174,18 @@ item is selected, and its remove action stays disabled. Use
 `apple/build test --preview` for the seek state tests and compact queue
 rendering. Verify spoken labels, focus, gesture delivery and scrolling
 separately with VoiceOver on the intended device.
+
+### Checking shelf contrast
+
+With local synthetic copies present, check the empty search field on the
+dark shelf. Its prompt uses the light text color at 75% opacity. Confirm
+the field retains its accessible name, accepts a title, filters the visible
+rows and restores the full list when cleared. Test both standard and large
+text. Inspect text separately from the insertion cursor and selection color.
+
+Run the platform accessibility audit on a long shelf before and after a
+scroll, then on a short result set, recording details and the queue. Save
+the flagged label, frame and screenshot together. A lazy stack can expose
+a prefetched row outside the visible scroll area. Bring that row into view
+and check it again. Keep outstanding automated findings in the report
+even when the visible row passes inspection.

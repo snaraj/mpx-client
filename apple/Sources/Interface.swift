@@ -294,7 +294,8 @@ struct Shelf: View {
                 }
             }
             if !queue && !player.tracks.isEmpty {
-                TextField("Search titles, artists, albums", text: $query)
+                let hint = "Search titles, artists, albums"
+                TextField(hint, text: $query, prompt: Text(hint).foregroundStyle(paper.opacity(0.75)))
                     .textFieldStyle(.plain).padding(12).background(.white.opacity(0.08),
                                                                 in: RoundedRectangle(cornerRadius: 10))
             }
