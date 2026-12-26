@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Add a bounded Rust output adapter for signed integer PCM. Decoder
+  integration and playback of additional formats remain pending.
 - Feed an explicitly selected observer WAV to native Apple output in an
   isolated host. Keep stream state separate from the local shelf, and retire
   pending reads on stop or source change. Mobile enrollment remains open.
