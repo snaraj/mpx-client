@@ -26,3 +26,4 @@
   copy isolation and restoration of repeated entries in the offline test app.
 - Plan read-only playlist snapshots by server, library, ordered occurrences and
   prepared copy versions. Reject stale and incomplete observations.
+- Increase the contrast of the library search hint on the dark shelf.
