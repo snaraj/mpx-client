@@ -61,6 +61,14 @@ private final class TestOutput: PlaybackOutput {
 @main @MainActor
 struct Native {
     static func main() async throws {
+        if CommandLine.arguments.contains("--admission-only") {
+            do { try await ListenerStreamTests.outputAdmission() }
+            catch let failure as ListenerStreamTests.AdmissionFailure {
+                print("Output admission mismatch: \(failure)")
+                exit(42)
+            }
+            return
+        }
         try ListenerCatalogTests.run()
         try await ListenerWorker().run {
             try ListenerReceiptTests.run()
@@ -230,6 +238,7 @@ struct Native {
             print("Missing system audio rejected safely.")
         }
         if CommandLine.arguments.contains("--output") {
+            try await ListenerStreamTests.outputAdmission()
             // The three silent occurrences are A-B-A. Reorder to B-A-A,
             // start the second, pause in flight, seek and resume.
             player.move(player.entries[1].id, to: 0)
