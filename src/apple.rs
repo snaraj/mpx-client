@@ -100,6 +100,12 @@ pub extern "C" fn mpx_queue_destroy(q: u64) {
     QUEUES.close(q)
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn mpx_queue_without_copy(q: u64, track: u64, track_count: u64) -> u64 {
+    let candidate = QUEUES.with(q, |v| v.without_copy(Id::new(track)?, track_count));
+    // with() releases the table lock before we register the independent snapshot.
+    candidate.flatten().map_or(0, |queue| QUEUES.insert(queue))
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn mpx_count(q: u64) -> u64 {
     QUEUES.with(q, |v| v.entries().len() as u64).unwrap_or(0)
 }
@@ -122,6 +128,15 @@ pub extern "C" fn mpx_occurrence(q: u64, index: u64) -> u64 {
             )
         })
         .flatten()
+        .unwrap_or(0)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn mpx_track_at(q: u64, index: u64) -> u64 {
+    let Ok(index) = usize::try_from(index) else {
+        return 0;
+    };
+    QUEUES
+        .with(q, |v| v.entries().get(index).map_or(0, |e| e.track.get()))
         .unwrap_or(0)
 }
 #[unsafe(no_mangle)]

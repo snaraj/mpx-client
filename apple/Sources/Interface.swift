@@ -224,13 +224,15 @@ private enum ShelfSheet: Identifiable {
     case help
     case recording(Track)
     case rename(Track)
+    case removal(Track)
 
-    enum ID: Hashable { case help, recording(UUID), rename(UUID) }
+    enum ID: Hashable { case help, recording(UUID), rename(UUID), removal(UUID) }
     var id: ID {
         switch self {
         case .help: .help
         case .recording(let track): .recording(track.id)
         case .rename(let track): .rename(track.id)
+        case .removal(let track): .removal(track.id)
         }
     }
 }
@@ -281,6 +283,57 @@ struct SavedTitleEditor: View {
     }
 }
 
+struct RemoveCopyConfirmation: View {
+    let player: Player
+    let track: Track
+    let done: () -> Void
+    @ViewState private var failed = false
+    @ViewState private var submitted = false
+
+    var body: some View {
+        let count = player.entries.filter { $0.track.id == track.id }.count
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Remove this copy?").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                Text(track.title).font(.headline)
+                Text("This permanently removes the saved audio and artwork from this device. " +
+                     "The original file and other copies stay unchanged.")
+                if count != 0 {
+                    Text("Queue entries to remove: \(count)")
+                    if player.current?.track.id == track.id {
+                        Text("Your selection and position will also be cleared.")
+                    }
+                }
+                if failed {
+                    Text("Could not confirm this copy. Cancel and check the saved recording and available storage.")
+                } else if player.active {
+                    Text("Pause playback before removing a copy.")
+                } else if player.saveFailed {
+                    Text("Save the session before removing a copy.")
+                }
+                Button("Remove saved copy", role: .destructive) {
+                    guard !submitted else { return }
+                    submitted = true
+                    Task {
+                        if await player.removeCopy(track) || player.reopenRequired { done() }
+                        else {
+                            failed = true
+                            submitted = false
+                        }
+                    }
+                }.disabled(!player.canRemoveCopy || failed || submitted).controlSize(.large)
+                Button("Cancel") { if !submitted { done() } }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(submitted || player.removalBlocked).frame(minHeight: 44)
+            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+        }.interactiveDismissDisabled(submitted || player.removalBlocked)
+            .background(ink).foregroundStyle(paper).preferredColorScheme(.dark)
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 420)
+        #endif
+    }
+}
+
 struct OfflineHelp: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -302,6 +355,9 @@ struct OfflineHelp: View {
                     topic("Rename a copy",
                           "Open the recording details, choose Rename this copy, then Apply title. " +
                           "Other copies and the original file keep their titles.")
+                    topic("Remove a saved copy",
+                          "Pause playback, open the recording and choose Remove this copy. " +
+                          "Confirm to remove it and all its queue entries. Keep your original file.")
                     topic("What fits",
                           "Use uncompressed PCM WAV, mono or stereo, 16 or 24 bit, 8–192 kHz. " +
                           "Select up to 32 files at once, 512 MiB each. " +
@@ -364,6 +420,24 @@ struct Shelf: View {
                 }
             }
         }.foregroundStyle(paper).tint(citrus).background(ink.ignoresSafeArea()).preferredColorScheme(.dark)
+            .disabled(player.removalBlocked)
+            .overlay {
+                if player.reopenRequired {
+                    Text("Could not verify the saved session. Reopen MPX to check this library before making changes.")
+                        .padding().background(ink).foregroundStyle(paper)
+                } else if player.cleanupRequired {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            Text("Cleanup incomplete").font(.headline)
+                            Text("The queue and library were saved. Check storage and retry removal " +
+                                 "of the saved audio or artwork before making more changes.")
+                            Button("Retry cleanup") { Task { await player.retryRemoval() } }
+                        }.padding()
+                    }.background(ink).foregroundStyle(paper)
+                } else if player.removalBlocked {
+                    ProgressView("Removing copy…")
+                }
+            }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.wav], allowsMultipleSelection: true) { result in
                 switch result {
                 case .success(let urls): Task { await player.add(urls) }
@@ -375,6 +449,7 @@ struct Shelf: View {
                 case .help: OfflineHelp()
                 case .recording(let track): details(track)
                 case .rename(let track): SavedTitleEditor(player: player, track: track) { sheet = nil }
+                case .removal(let track): RemoveCopyConfirmation(player: player, track: track) { sheet = nil }
                 }
             }
             .task {
@@ -405,6 +480,7 @@ struct Shelf: View {
             }
             if player.saveFailed {
                 Text("Changes are in memory only. Free space to save this session.")
+                Button("Retry save") { player.checkpoint() }.disabled(player.writing)
             }
             if let notice = player.notice {
                 HStack {
@@ -552,6 +628,9 @@ struct Shelf: View {
                 Text("Saved on this device · \(clock(track.format.seconds))").foregroundStyle(paper.opacity(0.8))
                 related("Album", track.album, field: \.album)
                 related("Artist", track.artist, field: \.artist)
+                Divider()
+                Button("Remove this copy…", role: .destructive) { sheet = .removal(track) }
+                    .controlSize(.large)
             }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
         }.background(ink).foregroundStyle(paper).tint(citrus).preferredColorScheme(.dark)
         #if os(macOS)

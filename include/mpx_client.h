@@ -7,9 +7,18 @@
 // Use from the control or preparation thread. Only mpx_stream_* call back.
 uint64_t mpx_queue_create(void);
 void mpx_queue_destroy(uint64_t q);
+// Snapshot q without any occurrence of track. Use the original one-based
+// catalog numbers (1 <= track <= track_count <= 500). Higher track numbers
+// shift down by one. Retain occurrence IDs and clear a removed selection.
+// Returns 0 on error, otherwise a new handle to destroy independently.
+// q is unchanged. Serialize edits with the snapshot and any later swap.
+uint64_t mpx_queue_without_copy(uint64_t q, uint64_t track, uint64_t track_count);
 uint64_t mpx_enqueue(uint64_t q, uint64_t track);
 uint64_t mpx_count(uint64_t q);
 uint64_t mpx_occurrence(uint64_t q, uint64_t index);
+// One-based track at a zero-based queue index, or 0 on failure.
+// Serialize queue edits while pairing this with mpx_occurrence.
+uint64_t mpx_track_at(uint64_t q, uint64_t index);
 uint64_t mpx_track(uint64_t q, uint64_t occurrence);
 uint64_t mpx_current(uint64_t q);
 bool mpx_select(uint64_t q, uint64_t occurrence);

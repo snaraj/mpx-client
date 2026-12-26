@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 
 enum LocalError: Error {
-    case file, size, format, session, output, busy
+    case file, size, format, session, output, busy, uncertainCommit
 }
 
 struct Format: Codable, Equatable, Sendable {
@@ -76,8 +76,8 @@ struct Track: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// Rows keep their position for the lifetime of the library. Update a
-/// title and its search signature together. Never persist the index.
+/// Keep each row and search signature aligned across edits and removals.
+/// Never persist the index.
 struct TrackCatalog: Sendable {
     private(set) var tracks: [Track]
     private typealias Mask = SIMD2<UInt64>
@@ -101,6 +101,11 @@ struct TrackCatalog: Sendable {
         tracks[index] = updated
         masks[index] = Self.signature(updated)
         return true
+    }
+
+    mutating func remove(at index: Int) {
+        tracks.remove(at: index)
+        masks.remove(at: index)
     }
 
     var indexBytes: Int { masks.capacity * MemoryLayout<Mask>.stride }
@@ -154,6 +159,34 @@ struct TrackCatalog: Sendable {
     }
 }
 
+// The checkpoint never carries a path. Only a confirmed private copy and
+// its optional artwork can be removed. File numbers can be reused and a
+// mount's device number can change across restarts.
+struct PendingRemoval: Codable, Equatable, Sendable {
+    struct Identity: Codable, Equatable, Sendable {
+        let inode: UInt64
+        let birthSeconds, birthNanoseconds: Int
+        let modifiedSeconds, modifiedNanoseconds: Int
+        let bytes: Int64
+
+        var valid: Bool {
+            inode != 0 && birthSeconds > 0 && modifiedSeconds > 0 &&
+                (0..<1_000_000_000).contains(birthNanoseconds) &&
+                (0..<1_000_000_000).contains(modifiedNanoseconds)
+        }
+    }
+
+    let id: UUID
+    let wav: Identity
+    let art: Identity?
+
+    var valid: Bool {
+        guard wav.valid, (44...Library.maxBytes).contains(wav.bytes) else { return false }
+        guard let art else { return true }
+        return art.valid && art.inode != wav.inode && (1...2_097_152).contains(art.bytes)
+    }
+}
+
 struct Snapshot: Codable, Equatable, Sendable {
     let version: Int
     let tracks: [Track]
@@ -161,9 +194,16 @@ struct Snapshot: Codable, Equatable, Sendable {
     let order: [UInt64]
     let index: Int?
     let position: Double
+    var removal: PendingRemoval? = nil
 
     func validate() throws {
-        guard version == 1, tracks.count <= Library.maxTracks, order.count <= 500,
+        // A version 1 reader must reject unfinished cleanup rather than
+        // silently dropping its marker on the next normal checkpoint.
+        if let removal {
+            guard version == 2, removal.valid, !tracks.contains(where: { $0.id == removal.id })
+            else { throw LocalError.session }
+        } else if version != 1 { throw LocalError.session }
+        guard tracks.count <= Library.maxTracks, order.count <= 500,
               Set(tracks.map(\.id)).count == tracks.count,
               tracks.allSatisfy({ $0.format.valid && (44...Library.maxBytes).contains($0.bytes)
                   && !$0.title.isEmpty && [$0.title, $0.artist, $0.album].allSatisfy {
@@ -241,11 +281,20 @@ struct Library: Sendable {
     // The session is replaced atomically, so locking session.json would
     // lose exclusion at the first checkpoint. Keep this separate inode in
     // place across application launches. Closing the last writer releases it.
-    final class Writer: Sendable {
+    // flock excludes other writers. This lock serializes operations on
+    // the same writer, including ordinary asynchronous checkpoints.
+    final class Writer: @unchecked Sendable {
         private let descriptor: Int32
+        private let operation = NSLock()
+        private var cleanupPending: Bool
         let library: Library
 
-        init(_ library: Library) throws {
+        convenience init(_ library: Library) throws {
+            var saved: Snapshot?
+            try self.init(library, restoring: &saved)
+        }
+
+        init(_ library: Library, restoring saved: inout Snapshot?) throws {
             let path = library.folder.appendingPathComponent("writer.lock")
             let fd = open(path.path, O_RDWR | O_CREAT | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)
             guard fd >= 0 else { throw LocalError.session }
@@ -260,6 +309,13 @@ struct Library: Sendable {
                 close(fd)
                 throw busy ? LocalError.busy : LocalError.session
             }
+            do {
+                saved = try library.restore()
+                cleanupPending = saved?.removal != nil
+            } catch {
+                close(fd)
+                throw error
+            }
             descriptor = fd
             self.library = library
         }
@@ -267,10 +323,119 @@ struct Library: Sendable {
         deinit { close(descriptor) }
 
         func save(_ snapshot: Snapshot) throws {
+            try operation.withLock {
+                guard !cleanupPending, snapshot.version == 1 else { throw LocalError.session }
+                try write(snapshot)
+            }
+        }
+
+        private func write(_ snapshot: Snapshot) throws {
             try snapshot.validate()
             let data = try JSONEncoder().encode(snapshot)
             guard data.count <= Library.maxSnapshot else { throw LocalError.session }
             try data.write(to: library.state, options: .atomic)
+        }
+
+        // Check the proposed queue independently of the live player. Keep
+        // the index of this occurrence, even among identical saved copies.
+        func stageRemoval(before: Snapshot, after: Snapshot, track: Track) throws -> Snapshot {
+            try operation.withLock {
+                guard !cleanupPending, before.version == 1, after.version == 1,
+                      let index = before.tracks.firstIndex(of: track) else { throw LocalError.session }
+                try before.validate()
+                try after.validate()
+                let number = UInt64(index + 1)
+                let kept = before.order.indices.filter { before.order[$0] != number }
+                let selected = before.index.flatMap { kept.firstIndex(of: $0) }
+                let order = kept.map { before.order[$0] > number ? before.order[$0] - 1 : before.order[$0] }
+                guard after.tracks == before.tracks.filter({ $0.id != track.id }), after.order == order,
+                      after.index == selected, after.position == (selected == nil ? 0 : before.position)
+                else { throw LocalError.session }
+
+                let folder = try lockedFolder()
+                defer { close(folder) }
+                guard try library.restore() == before,
+                      let wav = try identity(folder, library.file(track.id)), wav.bytes == track.bytes
+                else { throw LocalError.session }
+                let art = try identity(folder, library.cover(track.id))
+                let removal = PendingRemoval(id: track.id, wav: wav, art: art)
+                let marked = Snapshot(version: 2, tracks: after.tracks, order: order, index: selected,
+                                      position: after.position, removal: removal)
+                do {
+                    try write(marked)
+                } catch {
+                    // Never resume normal writes on an indeterminate result.
+                    let disk = try? library.restore()
+                    cleanupPending = disk != before
+                    if disk == before { throw error }
+                    guard disk == marked else { throw LocalError.uncertainCommit }
+                }
+                cleanupPending = true
+                return marked
+            }
+        }
+
+        // Retry on startup or after a failed cleanup with the SAME persisted
+        // marker. A missing pinned file may have been unlinked before exit.
+        func finishRemoval(_ marked: Snapshot) throws -> Snapshot {
+            try operation.withLock {
+                guard cleanupPending, let removal = marked.removal else { throw LocalError.session }
+                try marked.validate()
+                let folder = try lockedFolder()
+                defer { close(folder) }
+                guard try library.restore() == marked else { throw LocalError.session }
+                let files = [(library.file(removal.id), Optional(removal.wav)),
+                             (library.cover(removal.id), removal.art)]
+                // Check both before touching either. Recheck each name at
+                // removal. Artwork absent at staging never gains authority.
+                for (path, pin) in files {
+                    if let actual = try identity(folder, path), actual != pin { throw LocalError.file }
+                }
+                for (path, pin) in files {
+                    guard let actual = try identity(folder, path) else { continue }
+                    guard actual == pin, unlinkat(folder, path.lastPathComponent, 0) == 0
+                    else { throw LocalError.file }
+                }
+                guard try library.restore() == marked else { throw LocalError.session }
+                let clean = Snapshot(version: 1, tracks: marked.tracks, order: marked.order,
+                                     index: marked.index, position: marked.position)
+                do {
+                    try write(clean)
+                } catch {
+                    guard (try? library.restore()) == clean else { throw error }
+                }
+                cleanupPending = false
+                return clean
+            }
+        }
+
+        // Anchor leaf operations to the app directory containing our writer
+        // lock. Cooperating processes must hold this lock for all changes.
+        private func lockedFolder() throws -> Int32 {
+            let fd = open(library.folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw LocalError.file }
+            var folder = stat(), held = stat(), named = stat()
+            guard fstat(fd, &folder) == 0, folder.st_uid == geteuid(), folder.st_mode & 0o022 == 0,
+                  fstat(descriptor, &held) == 0, held.st_nlink == 1,
+                  fstatat(fd, "writer.lock", &named, AT_SYMLINK_NOFOLLOW) == 0,
+                  held.st_dev == named.st_dev, held.st_ino == named.st_ino else {
+                close(fd)
+                throw LocalError.file
+            }
+            return fd
+        }
+
+        private func identity(_ folder: Int32, _ path: URL) throws -> PendingRemoval.Identity? {
+            var file = stat()
+            guard fstatat(folder, path.lastPathComponent, &file, AT_SYMLINK_NOFOLLOW) == 0 else {
+                if errno == ENOENT { return nil }
+                throw LocalError.file
+            }
+            guard file.st_mode & S_IFMT == S_IFREG, file.st_nlink == 1, file.st_uid == geteuid()
+            else { throw LocalError.file }
+            return PendingRemoval.Identity(inode: file.st_ino, birthSeconds: file.st_birthtimespec.tv_sec,
+                birthNanoseconds: file.st_birthtimespec.tv_nsec, modifiedSeconds: file.st_mtimespec.tv_sec,
+                modifiedNanoseconds: file.st_mtimespec.tv_nsec, bytes: file.st_size)
         }
     }
 
