@@ -1,0 +1,247 @@
+import AudioToolbox
+import Foundation
+import ImageIO
+
+enum LocalError: Error {
+    case file, size, format, session, output, busy
+}
+
+struct Format: Codable, Equatable, Sendable {
+    let frames: UInt64
+    let rate: UInt32
+    let channels: UInt16
+    let bits: UInt16
+
+    init(handle: UInt64) throws {
+        frames = mpx_wave_frames(handle)
+        rate = mpx_wave_rate(handle)
+        channels = mpx_wave_channels(handle)
+        bits = mpx_wave_bits(handle)
+        guard valid else { throw LocalError.format }
+    }
+
+    var valid: Bool {
+        frames > 0 && frames <= Library.maxBytes && (8000...192000).contains(rate)
+            && (1...2).contains(channels) && [16, 24].contains(bits)
+    }
+    var seconds: Double { Double(frames) / Double(rate) }
+    var summary: String { "\(bits)-bit PCM · \(rate) Hz · \(channels == 1 ? "Mono" : "Stereo")" }
+}
+
+struct Track: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    let title: String
+    let artist: String?
+    let album: String?
+    let format: Format
+    let bytes: Int64
+
+    func matches(_ text: String) -> Bool {
+        text.isEmpty || [title, artist, album].contains { $0?.localizedStandardContains(text) == true }
+    }
+}
+
+struct Snapshot: Codable, Equatable, Sendable {
+    let version: Int
+    let tracks: [Track]
+    // Track numbers are one-based. The selected index identifies one duplicate.
+    let order: [UInt64]
+    let index: Int?
+    let position: Double
+
+    func validate() throws {
+        guard version == 1, tracks.count <= Library.maxTracks, order.count <= 500,
+              Set(tracks.map(\.id)).count == tracks.count,
+              tracks.allSatisfy({ $0.format.valid && (44...Library.maxBytes).contains($0.bytes)
+                  && !$0.title.isEmpty && [$0.title, $0.artist, $0.album].allSatisfy {
+                      ($0?.utf8.count ?? 0) <= 512
+                  } }),
+              tracks.reduce(Int64(0), { $0 + $1.bytes }) <= Library.quota,
+              order.allSatisfy({ $0 > 0 && $0 <= tracks.count }),
+              position.isFinite, position >= 0 else { throw LocalError.session }
+        if let index {
+            guard order.indices.contains(index),
+                  position <= tracks[Int(order[index]) - 1].format.seconds else { throw LocalError.session }
+        } else if position != 0 { throw LocalError.session }
+    }
+}
+
+struct Library: Sendable {
+    static let maxTracks = 500
+    static let maxBytes: Int64 = 512 * 1024 * 1024
+    static let quota: Int64 = 2 * 1024 * 1024 * 1024
+    static let maxSnapshot = 2 * 1024 * 1024
+    let folder: URL
+
+    static func local() throws -> Library {
+        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                               appropriateFor: nil, create: true)
+        var folder = base.appendingPathComponent("MPX Local Player", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try folder.setResourceValues(flags)
+        return Library(folder: folder)
+    }
+
+    func file(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".wav") }
+    func cover(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".png") }
+    var state: URL { folder.appendingPathComponent("session.json") }
+
+    private func read(_ path: URL, limit: Int) throws -> Data? {
+        let descriptor = open(path.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        if descriptor == -1 && errno == ENOENT { return nil }
+        guard descriptor >= 0 else { throw LocalError.session }
+        let source = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? source.close() }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size <= limit,
+              let data = try source.read(upToCount: limit + 1),
+              data.count == info.st_size else { throw LocalError.session }
+        return data
+    }
+
+    func thumbnail(_ id: UUID) -> CGImage? {
+        guard let data = try? read(cover(id), limit: 2 * 1024 * 1024),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == "public.png",
+              validSize(source, maxSide: 384) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    private func validSize(_ source: CGImageSource, maxSide: Int) -> Bool {
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return false }
+        return (1...maxSide).contains(width) && (1...maxSide).contains(height)
+    }
+
+    func restore() throws -> Snapshot? {
+        guard let data = try read(state, limit: Self.maxSnapshot) else { return nil }
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        try snapshot.validate()
+        return snapshot
+    }
+
+    // The session is replaced atomically, so locking session.json would
+    // lose exclusion at the first checkpoint. Keep this separate inode in
+    // place across application launches. Closing the last writer releases it.
+    final class Writer: Sendable {
+        private let descriptor: Int32
+        let library: Library
+
+        init(_ library: Library) throws {
+            let path = library.folder.appendingPathComponent("writer.lock")
+            let fd = open(path.path, O_RDWR | O_CREAT | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw LocalError.session }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_nlink == 1, info.st_uid == geteuid() else {
+                close(fd)
+                throw LocalError.session
+            }
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+                let busy = errno == EWOULDBLOCK
+                close(fd)
+                throw busy ? LocalError.busy : LocalError.session
+            }
+            descriptor = fd
+            self.library = library
+        }
+
+        deinit { close(descriptor) }
+
+        func save(_ snapshot: Snapshot) throws {
+            try snapshot.validate()
+            let data = try JSONEncoder().encode(snapshot)
+            guard data.count <= Library.maxSnapshot else { throw LocalError.session }
+            try data.write(to: library.state, options: .atomic)
+        }
+    }
+
+    // Only the app-selected local file is read. Publish a unique private copy
+    // after bounded reads and a Rust probe. Never retain the source URL.
+    func copy(_ source: URL, available: Int64) throws -> Track {
+        guard source.isFileURL, !source.path.contains("\0"), source.host().map({ $0.isEmpty || $0 == "localhost" }) ?? true,
+              source.pathExtension.lowercased() == "wav" else { throw LocalError.file }
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let fd = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw LocalError.file }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? input.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw LocalError.file }
+        guard info.st_size >= 44, info.st_size <= min(Self.maxBytes, available) else { throw LocalError.size }
+        let id = UUID()
+        let path = file(id)
+        let out = open(path.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard out >= 0 else { throw LocalError.file }
+        let output = FileHandle(fileDescriptor: out, closeOnDealloc: true)
+        var keep = false
+        defer { if !keep { try? FileManager.default.removeItem(at: path) } }
+        var count = info.st_size
+        while count > 0 {
+            try Task.checkCancellation()
+            guard let data = try input.read(upToCount: Int(min(count, 65536))), !data.isEmpty
+                else { throw LocalError.file }
+            try output.write(contentsOf: data)
+            count -= Int64(data.count)
+        }
+        try output.close()
+        var end = stat()
+        guard fstat(fd, &end) == 0, end.st_size == info.st_size,
+              end.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec,
+              end.st_mtimespec.tv_nsec == info.st_mtimespec.tv_nsec else { throw LocalError.file }
+        let handle = mpx_wave_open(path.path)
+        guard handle != 0 else { throw LocalError.format }
+        defer { mpx_wave_close(handle) }
+        let format = try Format(handle: handle)
+        let audioBytes = Int64(format.frames) * Int64(format.channels) * Int64(format.bits / 8)
+        let tags = info.st_size - audioBytes <= 4_194_304 ? metadata(path, id: id) : [:]
+        keep = true
+        return Track(id: id, title: tags["title"] ?? cleaned(source.deletingPathExtension().lastPathComponent)
+                     ?? "Untitled recording", artist: tags["artist"], album: tags["album"],
+                     format: format, bytes: info.st_size)
+    }
+
+    private func cleaned(_ text: String) -> String? {
+        let value = String(text.unicodeScalars.prefix(120).filter { !CharacterSet.controlCharacters.contains($0) })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
+    // AudioToolbox only extracts optional display tags from a validated copy.
+    // Downsample artwork once. The original and its metadata stay untouched.
+    private func metadata(_ path: URL, id: UUID) -> [String: String] {
+        var audio: AudioFileID?
+        guard AudioFileOpenURL(path as CFURL, .readPermission, kAudioFileWAVEType, &audio) == noErr,
+              let audio else { return [:] }
+        defer { AudioFileClose(audio) }
+        var size = UInt32(MemoryLayout<CFDictionary?>.size)
+        var info: Unmanaged<CFDictionary>?
+        var result: [String: String] = [:]
+        if AudioFileGetProperty(audio, kAudioFilePropertyInfoDictionary, &size, &info) == noErr,
+           let tags = info?.takeRetainedValue() as? [String: Any] {
+            for key in ["title", "artist", "album"] {
+                if let value = tags[key] as? String { result[key] = cleaned(value) }
+            }
+        }
+        var art: Unmanaged<CFData>?
+        size = UInt32(MemoryLayout<CFData?>.size)
+        if AudioFileGetProperty(audio, kAudioFilePropertyAlbumArtwork, &size, &art) == noErr,
+           let data = art?.takeRetainedValue(), CFDataGetLength(data) <= 4_194_304,
+           let source = CGImageSourceCreateWithData(data, nil), validSize(source, maxSide: 4096),
+           let type = CGImageSourceGetType(source) as String?, ["public.jpeg", "public.png"].contains(type),
+           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 384,
+            kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary),
+           let destination = CGImageDestinationCreateWithURL(cover(id) as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(destination, image, nil)
+            CGImageDestinationFinalize(destination)
+        }
+        return result
+    }
+}
