@@ -92,9 +92,12 @@ struct Native {
         reject { _ = try library.copy(file, available: Library.quota) }
         try Data("{}".utf8).write(to: library.state)
         reject { _ = try library.restore() }
+        reject { _ = try Library.Writer(library) }
+        try FileManager.default.removeItem(at: library.state)
         let silent = wave(16, silent: true)
         try verifyAlbumImport(library, silent)
         try await verifyTitleEdits(root, silent)
+        try await verifyRemoval(root, silent)
         let items = try ["Still Water", "Quiet Roads", "Last Light", "Cloud Study", "Night Window"].map { name in
             let url = root.appendingPathComponent(name + ".wav")
             try silent.write(to: url)
@@ -158,6 +161,9 @@ struct Native {
             let editor = SavedTitleEditor(player: preview, track: tracks[1], done: {})
             try await capture(editor, "rename", 360, 480)
             try await capture(editor.dynamicTypeSize(.accessibility5), "rename-large", 360, 720)
+            let removal = RemoveCopyConfirmation(player: preview, track: tracks[1], done: {})
+            try await capture(removal, "remove", 360, 520)
+            try await capture(removal.environment(\.font, .system(size: 26)), "remove-26", 360, 800)
             try await capture(OfflineHelp(), "help", 320, 570)
             try await capture(Shelf(player: preview), "compact", 320, 570)
             try await capture(Shelf(player: preview).dynamicTypeSize(.accessibility2), "accessible", 320, 570)
@@ -448,6 +454,206 @@ struct Native {
             precondition(bytes == silent)
         }
         print("Title edits preserve both WAV copies, duplicate selection, search, playback and checkpoint retry.")
+    }
+
+    private static func verifyRemoval(_ root: URL, _ silent: Data) async throws {
+        let files = FileManager.default
+        let source = root.appendingPathComponent("Remove test.wav")
+        try silent.write(to: source)
+        func fresh() throws -> Library {
+            let library = Library(folder: root.appendingPathComponent(UUID().uuidString))
+            try files.createDirectory(at: library.folder, withIntermediateDirectories: false,
+                                      attributes: [.posixPermissions: 0o700])
+            return library
+        }
+        func wait(_ player: Player) async {
+            while player.writing { await Task.yield() }
+            precondition(!player.saveFailed)
+        }
+        func exact(_ url: URL, _ data: Data) throws {
+            let actual = try Data(contentsOf: url)
+            precondition(actual == data)
+        }
+        func attempt(_ player: Player, _ track: Track, _ expected: Bool) async {
+            let result = await player.removeCopy(track)
+            precondition(result == expected)
+        }
+
+        let library = try fresh()
+        let fileB: URL
+        let artB: URL
+        let expected: Snapshot
+        do {
+            let output = TestOutput()
+            let player = try await Player.open(library, output: output)
+            await player.add([source, source, source])
+            let original = player.tracks[0], b = player.tracks[1], c = player.tracks[2]
+            fileB = library.file(b.id)
+            artB = library.cover(b.id)
+            try Data([1]).write(to: library.cover(original.id))
+            try Data([2]).write(to: artB)
+            precondition(player.rename(original, to: "Violet River"))
+            await wait(player)
+            await attempt(player, original, false)
+            let a = player.tracks[0]
+            for track in [a, b, a, c, b, a] { player.enqueue(track) }
+            precondition(player.writing)
+            await attempt(player, a, false)
+            let ids = player.entries.map(\.id)
+            player.select(ids[4])
+            await wait(player)
+            await attempt(player, a, false)
+            player.pause()
+            player.seek(0.25)
+            await wait(player)
+            let prior = player.snapshot
+            let backup = library.folder.appendingPathComponent("backup")
+            try files.moveItem(at: library.state, to: backup)
+            try files.createDirectory(at: library.state, withIntermediateDirectories: false)
+            await attempt(player, a, false)
+            precondition(player.snapshot == prior && !player.removalBlocked)
+            try exact(library.file(a.id), silent)
+            try exact(library.cover(a.id), Data([1]))
+            try files.removeItem(at: library.state)
+            try files.moveItem(at: backup, to: library.state)
+
+            // The old checkpoint remains readable while a new atomic
+            // replacement cannot be created in this private test folder.
+            do {
+                precondition(chmod(library.folder.path, 0o500) == 0)
+                defer { precondition(chmod(library.folder.path, 0o700) == 0) }
+                let old = try library.restore()
+                precondition(old == prior)
+                await attempt(player, a, false)
+                let disk = try library.restore()
+                precondition(disk == prior && player.snapshot == prior && player.canRemoveCopy)
+                try exact(library.file(a.id), silent)
+                try exact(library.cover(a.id), Data([1]))
+            }
+            let oldCommand = ContinuousClock.now
+            await attempt(player, a, true)
+            expected = Snapshot(version: 1, tracks: [b, c], order: [1, 2, 1], index: 2, position: 0.25)
+            precondition(!player.removalBlocked && player.current?.id == ids[4])
+            precondition(player.phase == .paused && player.entries.map(\.id) == [ids[1], ids[3], ids[4]])
+            precondition(player.catalog.filter("Violet").isEmpty && player.catalog.filter("Remove") == [b, c])
+            player.apply(.play, receivedAt: oldCommand)
+            player.select(ids[0])
+            output.callbacks[0](.ended)
+            precondition(player.snapshot == expected && !player.active && output.starts.count == 1)
+            precondition(!files.fileExists(atPath: library.file(a.id).path))
+            precondition(!files.fileExists(atPath: library.cover(a.id).path))
+            player.enqueue(b)
+            let newID = player.entries.last!.id
+            precondition(newID > ids.max()!)
+            player.remove(newID)
+            await wait(player)
+        }
+        try exact(source, silent)
+        try exact(fileB, silent)
+        try exact(artB, Data([2]))
+        do {
+            let player = try await Player.open(library, output: TestOutput())
+            precondition(player.snapshot == expected)
+            await attempt(player, expected.tracks[0], true)
+            precondition(player.current == nil && player.position == 0 && player.phase == .ready)
+            precondition(player.entries.map(\.number) == [1])
+            let c = player.tracks[0]
+            player.remove(player.entries[0].id)
+            await wait(player)
+            await attempt(player, c, true)
+            precondition(player.tracks.isEmpty && player.entries.isEmpty)
+            await player.add([source])
+            await wait(player)
+            precondition(player.tracks.count == 1 && player.tracks[0].id != c.id)
+        }
+
+        // Crash after the marked checkpoint, after either leaf or just
+        // before clearing the marker. Only the named private files can go.
+        for cut in 0..<4 {
+            let store = try fresh()
+            let a = try store.copy(source, available: Library.quota)
+            let b = try store.copy(source, available: Library.quota)
+            let wav = store.file(a.id), art = store.cover(a.id)
+            try Data([1]).write(to: art)
+            let before = Snapshot(version: 1, tracks: [a, b], order: [1, 2, 1], index: 1, position: 0.25)
+            let after = Snapshot(version: 1, tracks: [b], order: [1], index: 0, position: 0.25)
+            do {
+                let writer = try Library.Writer(store)
+                try writer.save(before)
+                let invalid = Snapshot(version: 1, tracks: [b], order: [1], index: 0, position: 0)
+                reject { _ = try writer.stageRemoval(before: before, after: invalid, track: a) }
+                let marked = try writer.stageRemoval(before: before, after: after, track: a)
+                precondition(marked.version == 2 && marked.removal?.id == a.id)
+                reject { try writer.save(before) }
+                var corrupt = Snapshot(version: 2, tracks: [a], order: [], index: nil, position: 0)
+                corrupt.removal = marked.removal
+                reject { try corrupt.validate() }
+            }
+            if cut & 1 != 0 { try files.removeItem(at: wav) }
+            if cut & 2 != 0 { try files.removeItem(at: art) }
+            if cut == 3 {
+                let writer = try Library.Writer(store)
+                guard let marked = try store.restore() else { throw LocalError.session }
+                precondition(chmod(store.folder.path, 0o500) == 0)
+                defer { precondition(chmod(store.folder.path, 0o700) == 0) }
+                do {
+                    _ = try writer.finishRemoval(marked)
+                    preconditionFailure("Cleared marker despite failed write")
+                } catch let error as CocoaError {
+                    precondition(error.code == .fileWriteNoPermission)
+                }
+                let disk = try store.restore()
+                precondition(disk == marked)
+                reject { try writer.save(after) }
+            }
+            let player = try await Player.open(store, output: TestOutput())
+            let disk = try store.restore()
+            precondition(!player.removalBlocked && player.snapshot == after && disk == after)
+            precondition(!files.fileExists(atPath: wav.path) && !files.fileExists(atPath: art.path))
+            try exact(store.file(b.id), silent)
+        }
+
+        for kind in 0..<6 {
+            let store = try fresh()
+            let a = try store.copy(source, available: Library.quota)
+            let wav = store.file(a.id), art = store.cover(a.id)
+            let kept = store.folder.appendingPathComponent("kept")
+            if kind != 4 { try Data([1]).write(to: art) }
+            let before = Snapshot(version: 1, tracks: [a], order: [1], index: 0, position: 0.25)
+            let after = Snapshot(version: 1, tracks: [], order: [], index: nil, position: 0)
+            let marked: Snapshot
+            do {
+                let writer = try Library.Writer(store)
+                try writer.save(before)
+                marked = try writer.stageRemoval(before: before, after: after, track: a)
+            }
+            let affected = kind == 5 ? wav : art
+            if kind != 4 { try files.moveItem(at: affected, to: kept) }
+            switch kind {
+            case 0: try files.createSymbolicLink(at: art, withDestinationURL: source)
+            case 1: try files.linkItem(at: source, to: art)
+            case 2: try files.createDirectory(at: art, withIntermediateDirectories: false)
+            case 5: try silent.write(to: wav, options: .withoutOverwriting)
+            default: try Data([9]).write(to: art)
+            }
+            let player = try await Player.open(store, output: TestOutput())
+            precondition(player.cleanupRequired && player.removalBlocked)
+            player.checkpoint()
+            await player.add([source])
+            await player.retryRemoval()
+            let saved = try store.restore()
+            precondition(saved == marked && player.cleanupRequired && player.tracks.isEmpty && !player.writing)
+            try exact(wav, silent)
+            try exact(source, silent)
+            if kind >= 3 && kind != 5 { try exact(art, Data([9])) }
+            try files.removeItem(at: affected)
+            if kind != 4 { try files.moveItem(at: kept, to: affected) }
+            await player.retryRemoval()
+            let disk = try store.restore()
+            precondition(disk == after && !player.removalBlocked && !files.fileExists(atPath: wav.path))
+        }
+        try exact(source, silent)
+        print("Saved copy removal preserves the selected duplicate and recovers four interruptions and six changed leaves.")
     }
 
     private static func verifyAudioChanges(_ root: URL, _ saved: Snapshot) async throws {

@@ -1,8 +1,9 @@
 # Local shelf search
 
 The shelf still uses `localizedStandardContains` on title, artist and album.
-An append-only catalog stores two 64-bit masks per row to skip impossible
-matches. Restoring a session rebuilds the masks. They never go to disk.
+The catalog stores two 64-bit masks per row to skip impossible matches.
+Renaming a copy replaces its mask. Removing it shifts the remaining rows
+and masks together. Restoring a session rebuilds the masks in memory.
 The masks hold fingerprints of contiguous runs of three and four lowercased
 ASCII bytes. A substring must contain every run from the query. Matching
 bits alone never admit a row. The original predicate checks every candidate,

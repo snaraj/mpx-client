@@ -51,6 +51,10 @@ static void check_queue(void) {
     assert(!mpx_select(q[1], a) && !mpx_wave_seek(q[0], 0));
     assert(!mpx_occurrence(q[0], UINT64_MAX) && !mpx_move(q[0], a, UINT64_MAX));
     assert(mpx_select(q[0], b) && mpx_move(q[0], b, 0));
+    assert(mpx_track_at(q[0], 0) == 77 && !mpx_track_at(q[1], 0));
+    assert(!mpx_track_at(q[0], 2) && !mpx_track_at(q[0], UINT64_MAX));
+    assert(!mpx_queue_without_copy(q[0], 77, 77)); // All handles in use.
+    assert(mpx_current(q[0]) == b && mpx_count(q[0]) == 2);
     assert(mpx_occurrence(q[0], 0) == b && mpx_track(q[0], b) == 77);
     assert(!mpx_remove(q[0], b));
     assert(mpx_advance(q[0]) && mpx_current(q[0]) == a);
@@ -60,6 +64,45 @@ static void check_queue(void) {
     uint64_t next = mpx_queue_create();
     assert(next && next != q[0] && !mpx_enqueue(q[0], 99));
     mpx_queue_destroy(next);
+}
+
+static void check_copy_removal(void) {
+    uint64_t q = mpx_queue_create();
+    assert(q && !mpx_queue_without_copy(0, 1, 1));
+    assert(!mpx_queue_without_copy(q, 0, 1));
+    assert(!mpx_queue_without_copy(q, 1, 0));
+    assert(!mpx_queue_without_copy(q, 1, 501));
+    assert(!mpx_queue_without_copy(q, UINT64_MAX, 500));
+    assert(!mpx_queue_without_copy(q, 2, 1));
+    uint64_t a = mpx_enqueue(q, 3);
+    uint64_t b = mpx_enqueue(q, 2);
+    uint64_t c = mpx_enqueue(q, 3);
+    uint64_t d = mpx_enqueue(q, 1);
+    uint64_t e = mpx_enqueue(q, 2);
+    assert(a && b && c && d && e && mpx_select(q, c));
+    assert(!mpx_queue_without_copy(q, 1, 2)); // Existing copy 3 outside catalog.
+    uint64_t kept = mpx_queue_without_copy(q, 2, 3);
+    uint64_t cleared = mpx_queue_without_copy(q, 3, 3);
+    assert(kept && cleared && kept != cleared && kept != q && cleared != q);
+    assert(mpx_count(kept) == 3 && mpx_current(kept) == c);
+    assert(mpx_occurrence(kept, 0) == a && mpx_occurrence(kept, 1) == c);
+    assert(mpx_occurrence(kept, 2) == d && mpx_track(kept, d) == 1);
+    assert(mpx_track_at(kept, 0) == 2 && mpx_track_at(kept, 1) == 2);
+    assert(mpx_track_at(kept, 2) == 1 && !mpx_track_at(kept, 3));
+    assert(mpx_track(kept, a) == 2 && mpx_track(kept, c) == 2);
+    assert(!mpx_select(kept, b) && !mpx_select(kept, e));
+    assert(mpx_enqueue(kept, 1) == e + 1);
+    assert(!mpx_current(cleared) && mpx_count(cleared) == 3);
+    assert(!mpx_track(cleared, c) && mpx_track(cleared, b) == 2);
+    mpx_queue_destroy(cleared);
+    assert(!mpx_queue_without_copy(cleared, 1, 2));
+    assert(mpx_current(q) == c && mpx_count(q) == 5);
+    assert(mpx_track(q, c) == 3 && mpx_track(q, e) == 2);
+    mpx_queue_destroy(q);
+    assert(!mpx_track_at(q, 0) && mpx_track_at(kept, 2) == 1);
+    assert(!mpx_queue_without_copy(q, 2, 3));
+    assert(mpx_advance(kept) && mpx_current(kept) == d);
+    mpx_queue_destroy(kept);
 }
 
 // 200 ms of synthetic stereo PCM24 at 192 kHz, split across two ranges.
@@ -152,6 +195,7 @@ static void check_stream(void) {
 int main(void) {
     check_pcm();
     check_queue();
+    check_copy_removal();
     check_stream();
     static const unsigned char sample[] = {
         'R','I','F','F',40,0,0,0,'W','A','V','E','f','m','t',' ',
@@ -168,6 +212,7 @@ int main(void) {
     assert(wave && mpx_wave_frames(wave) == 2 && mpx_wave_rate(wave) == 8000);
     assert(mpx_wave_bits(wave) == 16 && mpx_wave_channels(wave) == 1);
     assert(!mpx_enqueue(wave, 99) && !mpx_wave_seek(wave, 3));
+    assert(!mpx_queue_without_copy(wave, 1, 1));
     unsigned char data[6] = {1,1,1,1,1,1};
     assert(mpx_wave_read(wave, NULL, 1) == -1);
     assert(mpx_wave_read(wave, data, 1) == -1);

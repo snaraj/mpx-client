@@ -40,6 +40,24 @@ original files and embedded tags stay unchanged. The next successful
 checkpoint saves the edit. If saving fails, the library reports the change
 as in memory only. Free space and allow a new checkpoint before quitting.
 
+To remove one saved recording, pause playback and wait for changes to
+finish saving. Open its details and choose **Remove this copy…**. Check
+the title and the number of queue entries. **Cancel** keeps everything.
+**Remove saved copy** permanently removes this private WAV, its local
+artwork and all its queue entries. Keep the original if you might want
+to import it again. Other copies retain their own titles and positions.
+Removing the selected copy clears playback without starting another song.
+
+MPX saves the reduced session before removing the files. While cleanup
+is pending, the session uses a temporary version 2 record that earlier
+players cannot open. Reopen with this version to finish. If **Cleanup
+incomplete** appears, check available storage and choose **Retry cleanup**.
+MPX refuses to remove a changed file and holds further changes until
+cleanup succeeds. Keep the app and its data intact if the message persists.
+Finish cleanup before switching to an older build. Ordinary saved sessions
+continue to use version 1. Recovery covers app interruption. It has not
+been qualified against sudden power loss.
+
 When AudioToolbox omits the album on import, MPX asks it for one WAVE
 `LIST` payload of at most 64 KiB. A single `INFO` product name (`IPRD`)
 can supply the album. This fallback accepts up to 120 printable ASCII
@@ -78,8 +96,9 @@ The latest successful atomic checkpoint contains the selected occurrence's
 index, playhead, ordering and local metadata. Reopening selects the same
 occurrence paused. The app checkpoints controls, scene changes and roughly
 every five seconds during playback. An abrupt kill can lose recent edits.
-A damaged session is left untouched. Storage recovery, deletion, verified
-snapshots and recovery of copies orphaned by a failed write remain open.
+A damaged session is left untouched. Verified backups and recovery of
+copies orphaned by a failed import remain open. Reverting to an older
+player cannot recover a recording you removed.
 Do not remove the app if it holds the only copy of anything.
 
 ## Read-only stream qualification

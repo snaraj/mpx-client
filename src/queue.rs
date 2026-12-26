@@ -71,4 +71,35 @@ impl Queue {
         self.entries.remove(index);
         true
     }
+
+    /// Snapshot a one-based local catalog queue after removing one saved copy.
+    /// Keep every retained occurrence ID and never reuse an ID from this queue.
+    pub fn without_copy(&self, track: NonZeroU64, track_count: u64) -> Option<Self> {
+        if !(1..=500).contains(&track_count) || track.get() > track_count {
+            return None;
+        }
+        let mut entries = Vec::with_capacity(self.entries.len());
+        let mut selected = self.selected;
+        for &entry in &self.entries {
+            if entry.track.get() > track_count {
+                return None;
+            }
+            if entry.track == track {
+                if selected == Some(entry.occurrence) {
+                    selected = None;
+                }
+                continue;
+            }
+            let number = entry.track.get() - u64::from(entry.track > track);
+            entries.push(Entry {
+                track: NonZeroU64::new(number)?,
+                ..entry
+            });
+        }
+        Some(Self {
+            entries,
+            selected,
+            last: self.last,
+        })
+    }
 }

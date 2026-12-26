@@ -8,6 +8,12 @@ struct Entry: Identifiable, Equatable {
     let track: Track
 }
 
+private final class LocalQueue {
+    let value: UInt64
+    init(_ value: UInt64) { self.value = value }
+    deinit { mpx_queue_destroy(value) }
+}
+
 @MainActor @Observable
 final class Player {
     enum Phase: String { case ready = "Ready", preparing = "Preparing", playing = "Playing",
@@ -15,7 +21,8 @@ final class Player {
 
     private let writer: Library.Writer
     var library: Library { writer.library }
-    private let queue: UInt64
+    @ObservationIgnored private var handle: LocalQueue
+    private var queue: UInt64 { handle.value }
     private let output: any PlaybackOutput
     private enum OutputRequest: Equatable { case idle, active(UUID), stopping }
     private var request = OutputRequest.idle
@@ -41,8 +48,12 @@ final class Player {
 
     static func open(_ library: Library, output: any PlaybackOutput = Output()) async throws -> Player {
         let (writer, saved) = try await Task.detached {
-            let writer = try Library.Writer(library)
-            return (writer, try library.restore())
+            var saved: Snapshot?
+            let writer = try Library.Writer(library, restoring: &saved)
+            if let marked = saved, marked.removal != nil {
+                if let clean = try? writer.finishRemoval(marked) { saved = clean }
+            }
+            return (writer, saved)
         }.value
         return try Player(writer: writer, saved: saved, output: output)
     }
@@ -51,9 +62,10 @@ final class Player {
         try saved?.validate()
         self.writer = writer
         self.output = output
-        queue = mpx_queue_create()
+        handle = LocalQueue(mpx_queue_create())
         guard queue != 0 else { throw LocalError.session }
         guard let saved else { return }
+        if saved.removal != nil { removal = .retry(saved) }
         catalog = TrackCatalog(saved.tracks)
         for (index, number) in saved.order.enumerated() {
             let id = mpx_enqueue(queue, number)
@@ -67,10 +79,91 @@ final class Player {
         }
     }
 
-    deinit { mpx_queue_destroy(queue) }
+    // A copy removal reserves the player across both asynchronous writes.
+    // The old queue stays live until the new session has committed. Keep
+    // the durable cleanup record through any later failure.
+    private enum Removal {
+        case idle, committing, retry(Snapshot), uncertain
+    }
+    private var removal = Removal.idle
+    var removalBlocked: Bool {
+        if case .idle = removal { return false }
+        return true
+    }
+    var reopenRequired: Bool {
+        if case .uncertain = removal { return true }
+        return false
+    }
+    var cleanupRequired: Bool {
+        if case .retry = removal { return true }
+        return false
+    }
+
+    var canRemoveCopy: Bool {
+        !removalBlocked && !active && !importing && !writing && pending == nil && !saveFailed
+    }
+
+    func removeCopy(_ track: Track) async -> Bool {
+        guard canRemoveCopy, let index = tracks.firstIndex(of: track) else { return false }
+        let raw = mpx_queue_without_copy(queue, UInt64(index + 1), UInt64(tracks.count))
+        guard raw != 0 else { return false }
+        let reduced = LocalQueue(raw)
+        let before = snapshot
+        var remaining = tracks
+        remaining.remove(at: index)
+        let order = (0..<mpx_count(raw)).map { mpx_track_at(raw, $0) }
+        let selected = mpx_current(raw)
+        let newIndex = (0..<mpx_count(raw)).first { mpx_occurrence(raw, $0) == selected }
+        let after = Snapshot(version: 1, tracks: remaining, order: order,
+                             index: newIndex.map { Int($0) }, position: selected == 0 ? 0 : position)
+        removal = .committing
+        defer { lastDisruption = .now }
+        let marked: Snapshot
+        do {
+            marked = try await Task.detached(priority: .utility) { [writer] in
+                try writer.stageRemoval(before: before, after: after, track: track)
+            }.value
+        } catch LocalError.uncertainCommit {
+            removal = .uncertain
+            return false
+        } catch {
+            removal = .idle
+            return false
+        }
+        catalog.remove(at: index)
+        handle = reduced
+        refresh()
+        if current == nil {
+            position = 0
+            phase = .ready
+            pauseReason = nil
+            route = nil
+        }
+        publish()
+        await cleanUp(marked)
+        return true
+    }
+
+    func retryRemoval() async {
+        guard case .retry(let marked) = removal else { return }
+        removal = .committing
+        await cleanUp(marked)
+        lastDisruption = .now
+    }
+
+    private func cleanUp(_ marked: Snapshot) async {
+        do {
+            _ = try await Task.detached(priority: .utility) { [writer] in
+                try writer.finishRemoval(marked)
+            }.value
+            removal = .idle
+        } catch {
+            removal = .retry(marked)
+        }
+    }
 
     func add(_ urls: [URL]) async {
-        guard !importing, !urls.isEmpty else { return }
+        guard !removalBlocked, !importing, !urls.isEmpty else { return }
         guard urls.count <= 32, tracks.count + urls.count <= Library.maxTracks else {
             notice = "Choose up to 32 files at a time. This build holds up to 500 recordings."
             return
@@ -96,14 +189,14 @@ final class Player {
     // Queue numbers and occurrence IDs stay fixed. Refresh the displayed
     // metadata without stopping output or selecting another occurrence.
     func rename(_ track: Track, to draft: String) -> Bool {
-        guard catalog.rename(track, to: draft) else { return false }
+        guard !removalBlocked, catalog.rename(track, to: draft) else { return false }
         refresh()
         checkpoint()
         return true
     }
 
     func enqueue(_ track: Track, play: Bool = false) {
-        guard let index = tracks.firstIndex(of: track) else { return }
+        guard !removalBlocked, let index = tracks.firstIndex(of: track) else { return }
         let id = mpx_enqueue(queue, UInt64(index + 1))
         guard id > 0 else { notice = "Queue full. Remove an item first."; return }
         refresh()
@@ -125,7 +218,7 @@ final class Player {
     }
 
     func select(_ id: UInt64) {
-        guard entries.contains(where: { $0.id == id }), retireForTransition(),
+        guard !removalBlocked, entries.contains(where: { $0.id == id }), retireForTransition(),
               mpx_select(queue, id) else { return }
         refresh()
         position = 0
@@ -133,13 +226,13 @@ final class Player {
     }
 
     func move(_ id: UInt64, to index: Int) {
-        guard entries.indices.contains(index), mpx_move(queue, id, UInt64(index)) else { return }
+        guard !removalBlocked, entries.indices.contains(index), mpx_move(queue, id, UInt64(index)) else { return }
         refresh()
         checkpoint()
     }
 
     func remove(_ id: UInt64) {
-        guard mpx_remove(queue, id) else { return }
+        guard !removalBlocked, mpx_remove(queue, id) else { return }
         refresh()
         checkpoint()
     }
@@ -147,7 +240,7 @@ final class Player {
     private func refresh() {
         entries = (0..<mpx_count(queue)).map { index in
             let id = mpx_occurrence(queue, index)
-            let number = mpx_track(queue, id)
+            let number = mpx_track_at(queue, index)
             return Entry(id: id, number: number, track: tracks[Int(number) - 1])
         }
         let id = mpx_current(queue)
@@ -155,6 +248,7 @@ final class Player {
     }
 
     func toggle() {
+        guard !removalBlocked else { return }
         if active { pause() }
         else if current != nil { start() }
         else if let first = entries.first { select(first.id) }
@@ -190,7 +284,7 @@ final class Player {
     }
 
     func next() {
-        guard current != nil, retireForTransition() else { return }
+        guard !removalBlocked, current != nil, retireForTransition() else { return }
         let resume = active
         pauseReason = nil
         route = nil
@@ -212,6 +306,7 @@ final class Player {
     enum MediaCommand: Sendable { case play, pause, toggle, next, seek(Double) }
 
     func apply(_ command: MediaCommand, receivedAt: ContinuousClock.Instant) {
+        guard !removalBlocked else { return }
         // A lock-screen command already in flight when output was lost
         // cannot resume or advance a freshly paused occurrence.
         if let lastDisruption, receivedAt <= lastDisruption { return }
@@ -257,7 +352,7 @@ final class Player {
     }
 
     func seek(_ seconds: Double) {
-        guard let track = current?.track, seconds.isFinite else { return }
+        guard !removalBlocked, let track = current?.track, seconds.isFinite else { return }
         let target = min(max(0, seconds), track.format.seconds)
         if active && target == track.format.seconds { next(); return }
         guard retireForTransition() else { return }
@@ -276,6 +371,7 @@ final class Player {
 
     // Coalesce rapid edits to at most one write in flight and one successor.
     func checkpoint() {
+        guard !removalBlocked else { return }
         publish()
         pending = snapshot
         guard !writing else { return }
