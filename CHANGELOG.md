@@ -10,3 +10,5 @@
   device-local copies, searchable tags, duplicate playback and paused recovery.
 - Validate listener v1 capabilities, explicit takeover and conflict recovery
   against 50 additional development exchanges. Remote pairing remains unavailable.
+- Filter English local shelf searches with an in-memory candidate index and
+  retain localized matching for all results.

@@ -67,13 +67,21 @@ No third-party runtime crates, bundled fonts or external artwork.
 
 ## Verify
 
+See [shelf search measurements](docs/search.md) for filter timing at up to one
+million synthetic album rows. The test isolates filtering from rendering.
+The first native store is capped at 500 imported recordings.
+
 Use a trusted checkout with Rustfmt, Clippy, Make, Git and Python 3.11+.
 `make check` runs silent checks. `make verify` requires a clean committed
 checkout on Apple Silicon, native developer tools, and a working default
 audio output. Install the Swift 6 toolchain and Rust standard libraries
 for `aarch64-apple-ios` and `aarch64-apple-ios-sim`. Full Xcode with the iOS SDK is required. The
 gate compiles both unsigned iOS apps and exercises the native shell on Mac.
-Signing, simulator execution and hardware checks are separate. It reconstructs the local commit in a fresh temporary directory
+Signing, simulator execution and hardware checks are separate. Use a consistent
+toolchain for the whole run. If standalone tools are selected on a Mac with
+a standard Xcode installation, run
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer make verify`.
+The gate reconstructs the local commit in a fresh temporary directory
 and plays two quiet, synthetic test signals. It does not publish anything.
 
 | Required status | Evidence |

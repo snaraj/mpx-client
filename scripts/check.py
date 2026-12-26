@@ -101,6 +101,9 @@ def profiles():
                 "app missing background audio")
         require(not (app / "embedded.mobileprovision").exists(), "unexpected profile")
         print("Unsigned", sdk, "executable", (app / "MPX").stat().st_size, "bytes", flush=True)
+    subprocess.run(["sh", "scripts/apple-filter.sh", "--parity-only"], check=True)
+    for locale in ("en_US", "tr_TR", "sv_SE", "ja_JP"):
+        subprocess.run(["target/apple/filter", "--parity-only", "-AppleLocale", locale], check=True)
     print("PASS mpx/arm64", flush=True)
 
 
@@ -110,7 +113,7 @@ def package():
     for name in ["controller", "player"]:
         entries = {"mpx": Path("target", name, "release/mpx"), "README.md": Path("README.md"),
                    "CHANGELOG.md": Path("CHANGELOG.md")}
-        for doc in map(Path, ["AGENTS.md", "docs/contract.md", "docs/renderer.md", "docs/apple.md",
+        for doc in map(Path, ["AGENTS.md", "docs/contract.md", "docs/renderer.md", "docs/apple.md", "docs/search.md",
                               "fixtures/alpha6.jsonl", "fixtures/listener-v1-proposal.jsonl",
                               "fixtures/listener-v1.jsonl"]):
             entries[doc.as_posix()] = doc
