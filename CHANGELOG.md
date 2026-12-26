@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Add a foreground Android player with private PCM16 WAV copies, search,
+  separate queue entries and paused session recovery.
 - Add local WAV selection, album and artist browsing, search and a queue
   with separate repeated entries to a standalone browser player.
 - Add offline copy and playback help to Library and Queue on Apple devices.

@@ -1,0 +1,176 @@
+package org.example.mpxlocal;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.UUID;
+
+// Local UI state only. Object identity distinguishes repeated rows during a
+// session. The saved selected index distinguishes them after process death.
+final class Shelf {
+    static final int LIMIT = 500;
+    static final long MAX_FILE = 512L << 20;
+    static final long QUOTA = 2L << 30;
+    static final int MAX_SESSION = 2 << 20;
+
+    static final class Track {
+        final UUID id;
+        final String title, artist, album;
+        final long bytes;
+        final int rate, channels, duration;
+
+        Track(UUID id, String title, String artist, String album, long bytes,
+              int rate, int channels, int duration) throws IOException {
+            if (title.isEmpty() || !title.equals(clean(title)) || !artist.equals(clean(artist))
+                    || !album.equals(clean(album)) || bytes < 44 || bytes > MAX_FILE
+                    || rate < 8000 || rate > 192000 || channels < 1 || channels > 2
+                    || duration < 1 || duration > 36_000_000) throw new IOException();
+            this.id = id;
+            this.title = title;
+            this.artist = artist;
+            this.album = album;
+            this.bytes = bytes;
+            this.rate = rate;
+            this.channels = channels;
+            this.duration = duration;
+        }
+
+        File file(File root) { return new File(root, id + ".wav"); }
+
+        boolean matches(String lower) {
+            return title.toLowerCase(Locale.ROOT).contains(lower)
+                || artist.toLowerCase(Locale.ROOT).contains(lower)
+                || album.toLowerCase(Locale.ROOT).contains(lower);
+        }
+    }
+
+    static String clean(String raw) {
+        if (raw == null) return "";
+        StringBuilder value = new StringBuilder();
+        for (int i = 0; i < raw.length() && i < 256 && value.length() < 120;) {
+            int cp = raw.codePointAt(i);
+            i += Character.charCount(cp);
+            if (value.length() + Character.charCount(cp) > 120) break;
+            int type = Character.getType(cp);
+            if (!Character.isISOControl(cp) && type != Character.FORMAT
+                    && type != Character.SURROGATE && type != Character.LINE_SEPARATOR
+                    && type != Character.PARAGRAPH_SEPARATOR) value.appendCodePoint(cp);
+        }
+        return value.toString().trim();
+    }
+
+    static final class Entry {
+        final Track track;
+        private Entry(Track track) { this.track = track; }
+    }
+
+    final ArrayList<Track> tracks = new ArrayList<>();
+    final ArrayList<Entry> entries = new ArrayList<>();
+    Entry selected;
+    int position;
+
+    Shelf snapshot() {
+        Shelf copy = new Shelf();
+        copy.tracks.addAll(tracks);
+        copy.entries.addAll(entries);
+        copy.selected = selected;
+        copy.position = position;
+        return copy;
+    }
+
+    Entry append(Track track) {
+        if (entries.size() >= LIMIT || !tracks.contains(track)) return null;
+        Entry entry = new Entry(track);
+        entries.add(entry);
+        return entry;
+    }
+
+    boolean select(Entry entry) {
+        if (!entries.contains(entry)) return false;
+        selected = entry;
+        position = 0;
+        return true;
+    }
+
+    boolean advance() {
+        int next = entries.indexOf(selected) + 1;
+        selected = next > 0 && next < entries.size() ? entries.get(next) : null;
+        position = 0;
+        return selected != null;
+    }
+
+    boolean move(Entry entry, int to) {
+        if (to < 0 || to >= entries.size() || !entries.remove(entry)) return false;
+        entries.add(to, entry);
+        return true;
+    }
+
+    boolean remove(Entry entry) {
+        return selected != entry && entries.remove(entry);
+    }
+
+    // Internal, bounded, versioned app checkpoint. No path or provider URI is stored.
+    void write(OutputStream stream) throws IOException {
+        DataOutputStream out = new DataOutputStream(stream);
+        out.writeInt(0x4d505801);
+        out.writeInt(tracks.size());
+        for (Track t : tracks) {
+            out.writeLong(t.id.getMostSignificantBits());
+            out.writeLong(t.id.getLeastSignificantBits());
+            out.writeUTF(t.title);
+            out.writeUTF(t.artist);
+            out.writeUTF(t.album);
+            out.writeLong(t.bytes);
+            out.writeInt(t.rate);
+            out.writeInt(t.channels);
+            out.writeInt(t.duration);
+        }
+        out.writeInt(entries.size());
+        for (Entry entry : entries) out.writeInt(tracks.indexOf(entry.track));
+        out.writeInt(entries.indexOf(selected));
+        out.writeInt(position);
+        out.flush();
+    }
+
+    static Shelf read(InputStream stream, File root) throws IOException {
+        DataInputStream in = new DataInputStream(stream);
+        if (in.readInt() != 0x4d505801) throw new IOException();
+        Shelf shelf = new Shelf();
+        int count = in.readInt();
+        if (count < 0 || count > LIMIT) throw new IOException();
+        HashSet<UUID> ids = new HashSet<>();
+        long remaining = QUOTA;
+        for (int i = 0; i < count; i++) {
+            UUID id = new UUID(in.readLong(), in.readLong());
+            Track track = new Track(id, in.readUTF(), in.readUTF(), in.readUTF(),
+                    in.readLong(), in.readInt(), in.readInt(), in.readInt());
+            File file = track.file(root);
+            remaining -= track.bytes;
+            if (remaining < 0 || !ids.add(id) || !file.isFile() || file.length() != track.bytes
+                    || !file.getCanonicalFile().equals(file)) throw new IOException();
+            shelf.tracks.add(track);
+        }
+        int rows = in.readInt();
+        if (rows < 0 || rows > LIMIT) throw new IOException();
+        for (int i = 0; i < rows; i++) {
+            int index = in.readInt();
+            if (index < 0 || index >= count) throw new IOException();
+            shelf.append(shelf.tracks.get(index));
+        }
+        int index = in.readInt();
+        int time = in.readInt();
+        if (index < -1 || index >= rows || time < 0 || in.read() != -1) throw new IOException();
+        if (index >= 0) {
+            shelf.selected = shelf.entries.get(index);
+            if (time >= shelf.selected.track.duration) throw new IOException();
+        } else if (time != 0) throw new IOException();
+        shelf.position = time;
+        return shelf;
+    }
+}

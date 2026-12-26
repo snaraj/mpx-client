@@ -50,7 +50,8 @@ object goes to standard output on success or standard error on failure.
 | Desktop browser | [Offline WAV player](browser/README.md) with browser decoding and a tab-local queue |
 | Other Rust hosts | Headless source profile, no system output adapter qualified |
 | iPhone and iPad | iPhone SwiftUI target in development. See [device checks](docs/apple.md). iPad remains planned |
-| Android, Linux, Windows, appliances and small controllers | Planned platform work. No package or device qualification |
+| Android | [Native local player](android/README.md) in development. Foreground PCM16 WAV playback and private copies |
+| Linux, Windows, appliances and small controllers | Planned platform work. No package or device qualification |
 | MPX v0.3.0-alpha.6 | [Offline reference](docs/contract.md) with 55 observed server exchanges |
 | Listener v1 development build | 50 recorded local exchanges. Typed capabilities, state, seek and ownership transfer tested in memory |
 | MPX v0.4.0-alpha.7 | [Offline playlist plans](docs/contract.md#offline-playlist-planning) checked against 25 local listener exchanges |

@@ -1,0 +1,31 @@
+"""Portable checks. No SDK, emulator, audio session or device access."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from xml.etree import ElementTree
+
+base = Path(__file__).resolve().parent
+tests = base / "tests"
+jdk = Path(os.environ["JAVA_HOME"]) / "bin"
+manifest = ElementTree.parse(base / "AndroidManifest.xml").getroot()
+application = manifest.find("application")
+android = "{http://schemas.android.com/apk/res/android}"
+if ([item.tag for item in manifest] != ["uses-sdk", "application"]
+        or [item.tag for item in application] != ["activity"]
+        or application.get(android + "allowBackup") != "false"
+        or application.get(android + "usesCleartextTraffic") != "false"):
+    raise SystemExit("Expected one activity, no permissions, backup disabled and cleartext disabled.")
+with tempfile.TemporaryDirectory() as temp:
+    work = Path(temp)
+    oracle = work / "oracle"
+    subprocess.run(["rustc", "--edition", "2024", "-Dwarnings", tests / "oracle.rs",
+                    "-o", oracle], check=True)
+    subprocess.run([jdk / "javac", "--release", "8", "-proc:none", "-Xlint:all,-options",
+                    "-Werror", "-d", work, base / "src/Shelf.java", base / "src/WavCopy.java",
+                    base / "src/DisplayTags.java", tests / "ShelfChecks.java"], check=True)
+    source = work / "synthetic"
+    subprocess.run(["python3", "-IB", tests / "fixtures.py", source], check=True)
+    reference = subprocess.check_output([oracle])
+    subprocess.run([jdk / "java", "-cp", work, "org.example.mpxlocal.ShelfChecks", source],
+                   input=reference, check=True)
