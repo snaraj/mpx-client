@@ -62,9 +62,15 @@ private final class TestOutput: PlaybackOutput {
 struct Native {
     static func main() async throws {
         try verifySeekInput()
+        WaveSeriesTests.run()
+        print(try LocalChecks.run())
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        let transfer = root.appendingPathComponent("transfer")
+        try FileManager.default.createDirectory(at: transfer, withIntermediateDirectories: false)
+        print(try TransferChecks.begin(in: transfer))
+        print(try TransferChecks.finish(in: transfer))
         let library = Library(folder: root)
         let file = root.appendingPathComponent("Still Water.wav")
         for bits: UInt16 in [16, 24] {
