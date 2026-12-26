@@ -11,7 +11,8 @@ record separate, local observations from a later Rust build.
 | [Seven proposed listener scenarios](../fixtures/listener-v1-proposal.jsonl) | Proposed listener protocol 1 | Scope and denial expectations, with selected behaviors simulated locally |
 | [50 local listener v1 exchanges](../fixtures/listener-v1.jsonl) | [Development source](https://github.com/snaraj/mpx/commit/1fed9e6ee8f1b8703b13fadfae2c39dd03eaf256) | Pinned transcript, typed controller transitions and request matching |
 
-Alpha 6 is the only released reference tested here. No released listener
+The MPX team also matched the same 50 listener rows on Alpha 7.
+The client checks that transcript offline. No released listener
 connection is qualified. The operator channel stays outside the client.
 `MPX1` identifies binary audio framing only. Earlier server compatibility,
 authenticated access and a live pair of devices require separate evidence.
@@ -98,3 +99,24 @@ authority, including retried media reads. A revoked or expired grant must
 return no new bytes and leave other grants usable. Bind pending reads to the
 active connection, server and library before accepting any frame. Live
 authorization, playlist permissions and remote streaming remain unverified.
+
+## Native observer fixture
+
+Run `sh scripts/apple-observer.sh` with Xcode. The separate
+[observer tests](../apple/Tests/Observer) compile for the iOS SDK and
+run on the Mac. The app and CLI do not include these test sources.
+The fixture exercises exactly two listener v1 requests in order. It
+requires observer capabilities for the synthetic demo library with
+no controller, then a snapshot of numbered session 2. Only the
+[agreed observer scopes](https://github.com/snaraj/mpx/issues/37#issuecomment-8081443765)
+are accepted. The test checks the same observations as the Rust
+session controller, without acquiring a grant or issuing controls.
+
+Use one collector per exchange. Its 64 KiB limit includes the final LF.
+Each input must belong to that request. Abandon partial bytes on
+cancellation or early EOF. Reject a second frame in a chunk, malformed
+JSON, unrecognized fields, duplicate fields, incomplete cursor groups,
+or denials. A valid line with EOF does not authorize another request
+on the closed connection. The two-step probe has no retries, persistence
+or networking. The check cannot prove authentication, physical playback,
+a complete media transfer or handoff.

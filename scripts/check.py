@@ -149,6 +149,7 @@ def profiles():
         require(not (app / "embedded.mobileprovision").exists(), "unexpected profile")
         print("Unsigned", sdk, "executable", (app / "MPX").stat().st_size, "bytes", flush=True)
     device_test_apps()
+    subprocess.run(["sh", "scripts/apple-observer.sh"], check=True, timeout=180)
     subprocess.run(["sh", "scripts/apple-filter.sh", "--parity-only"], check=True)
     for locale in ("en_US", "tr_TR", "sv_SE", "ja_JP"):
         subprocess.run(["target/apple/filter", "--parity-only", "-AppleLocale", locale], check=True)
