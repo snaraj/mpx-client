@@ -2,6 +2,7 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Let independent Apple WAV readers progress during a slow read or seek.
 - Keep scrolling text clear of the iPhone status bar at accessibility sizes.
 - Add a foreground Android player with private PCM16 WAV copies, search,
   separate queue entries and paused session recovery.

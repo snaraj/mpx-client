@@ -17,6 +17,9 @@ bool mpx_move(uint64_t q, uint64_t occurrence, uint64_t to_index);
 bool mpx_remove(uint64_t q, uint64_t occurrence);
 bool mpx_advance(uint64_t q);
 
+// Wave operations serialize on each handle independently. Close waits for
+// any operation using the reader. After close, stale handles fail. Close
+// cannot interrupt a read already in progress.
 // Supply a valid NUL-terminated filesystem path for this call only.
 uint64_t mpx_wave_open(const char *path);
 void mpx_wave_close(uint64_t w);
