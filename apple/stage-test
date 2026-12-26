@@ -36,8 +36,10 @@ scheme=xcshareddata/xcschemes
 mkdir -p "$root/src" "$root/include" "$root/apple/Sources" "$root/apple/$proj/$scheme"
 cp Cargo.lock Cargo.toml "$root/"
 cp src/*.rs "$root/src/"
-mkdir "$root/src/apple"
-cp src/apple/*.rs "$root/src/apple/"
+for module in apple stream; do
+    mkdir "$root/src/$module"
+    cp "src/$module/"*.rs "$root/src/$module/"
+done
 cp include/mpx_client.h "$root/include/"
 cp apple/build apple/Info.plist "$root/apple/"
 cp "apple/$proj/project.pbxproj" "$root/apple/$proj/"
