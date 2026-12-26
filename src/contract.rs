@@ -4,6 +4,8 @@
 
 use std::rc::Rc;
 
+pub(crate) const MPX1_HEADER_LEN: usize = 8;
+
 pub(crate) fn identifier(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
@@ -95,7 +97,7 @@ impl AudioRange<'_> {
     }
 
     /// Derive the wire header and trailer offset from the outstanding request.
-    pub(crate) fn layout(self) -> Result<([u8; 8], usize), ReadError> {
+    pub(crate) fn layout(self) -> Result<([u8; MPX1_HEADER_LEN], usize), ReadError> {
         self.validate()?;
         let len = u64::from(self.count).min(self.size - self.offset) as u32;
         let mut header = *b"\0MPX\0\0\0\0";

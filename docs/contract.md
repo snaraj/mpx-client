@@ -169,10 +169,48 @@ bytes so even a 100 ms block at 192 kHz stereo PCM24 (115,200 bytes)
 fits a single exchange. Both readers clip at EOF. An empty buffer or EOF
 dispatches nothing.
 
+### Sequential decoder input
+
+For decoders that consume tiny fragments, `RangeReader::sequential` takes
+the prepared detail, channel, expected Wave or Flac format and an absolute
+monotonic grant deadline. It keeps the existing size bound of 1 through
+2³² + 7 bytes for either format. The format selects the exact MPX1 MIME
+check. It does not enable a FLAC decoder. The default WAV and native Apple
+paths still request only the bytes they need.
+
+A refill takes the larger of 32 KiB and the requested length, capped at
+64 KiB and clipped at the prepared end. It uses the existing response
+buffer (up to 65,536 payload bytes plus 520 framing bytes). No background
+fetch or second payload allocation is needed. A short read can end at the
+current range boundary. The position counts bytes delivered. Every
+successful seek discards the remainder, even within that range.
+After a completed read at most 32,767 unused bytes remain. Repeated seeks
+can waste that amount repeatedly. Cancellation during an exchange can
+discard its entire payload.
+
+An outer `BufReader` could serve old bytes without visiting the grant
+check. Keep buffering inside the reader instead. A buffered hit checks
+local source identity and the same retirement and deadline gate as a
+fresh reply, immediately before copying. Bind the deadline conservatively
+to the negotiated lifetime. The host must retire on suspension, replacement,
+expiry or revocation and flush pending decoder and output buffers. Create
+a fresh reader even if the new generation uses identical IDs. The deadline
+alone cannot detect remote revocation or time spent asleep on all platforms.
+
+Run `cargo test --locked --offline --test decoder_reads` and
+`cargo run --release --locked --offline --example decoder_reads`.
+The example compares 40 alternating pairs per read size after a warm-up.
+It reports first delivery, drain through EOF, calls and payload bytes for
+an in-memory fixture. It also counts the requests for WAV open and the first
+100 ms of PCM separately. These are local measurements without a network,
+device output or FLAC decoding.
+
+### Channel responsibilities
+
 The adapter must authenticate the peer, maintain the channel binding,
 bound I/O time and return exactly one isolated MPX1 response on the
 original request. The reader checks request identity, source, framing
-and the canonical WAV trailer. A separate channel check must verify
+and the canonical trailer for the selected format. A separate channel check must verify
 the payload for that range before the reader copies anything. A digest
 field alone cannot do this. There is no production verifier here.
 

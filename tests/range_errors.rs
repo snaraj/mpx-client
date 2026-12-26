@@ -1,10 +1,12 @@
 #![cfg(feature = "renderer")]
 
+use mpx_client::contract::AudioFormat;
 use mpx_client::playlist::{Prepared, Source};
 use mpx_client::stream::{Channel, RangeReader, Request};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 const DETAIL: Prepared<'static> = Prepared {
     source: Source {
@@ -122,21 +124,26 @@ fn a_bad_reply_is_terminal_and_leaves_the_destination_untouched() {
         Mode::WrongDigest,
         Mode::Corrupted,
     ] {
-        let calls = AtomicUsize::new(0);
-        let (mut reader, _) = RangeReader::new(
-            DETAIL,
-            Peer {
+        for sequential in [false, true] {
+            let calls = AtomicUsize::new(0);
+            let peer = Peer {
                 calls: &calls,
                 mode,
-            },
-        )
-        .unwrap();
-        let mut bytes = [42; 16];
-        assert!(reader.read_exact(&mut bytes).is_err(), "{mode:?}");
-        assert!(reader.read(&mut bytes).is_err());
-        assert!(reader.rewind().is_err());
-        assert_eq!(calls.load(Ordering::Relaxed), 1, "{mode:?}");
-        assert_eq!(bytes, [42; 16], "{mode:?}");
+            };
+            let (mut reader, _) = if sequential {
+                let end = Instant::now() + Duration::from_secs(60);
+                RangeReader::sequential(DETAIL, peer, AudioFormat::Wave, end)
+            } else {
+                RangeReader::new(DETAIL, peer)
+            }
+            .unwrap();
+            let mut bytes = [42; 16];
+            assert!(reader.read_exact(&mut bytes).is_err(), "{mode:?}");
+            assert!(reader.read(&mut bytes).is_err());
+            assert!(reader.rewind().is_err());
+            assert_eq!(calls.load(Ordering::Relaxed), 1, "{mode:?}");
+            assert_eq!(bytes, [42; 16], "{mode:?}");
+        }
     }
 }
 
@@ -170,6 +177,8 @@ fn seek_and_eof_do_not_dispatch_reads() {
         },
     ] {
         assert!(RangeReader::new(detail, peer()).is_err());
+        let end = Instant::now() + Duration::from_secs(60);
+        assert!(RangeReader::sequential(detail, peer(), AudioFormat::Wave, end).is_err());
     }
     let (mut reader, stop) = RangeReader::new(DETAIL, peer()).unwrap();
     assert_eq!(reader.read(&mut []).unwrap(), 0);

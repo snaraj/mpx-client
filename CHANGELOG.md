@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Reuse one verified range for small sequential Rust reads until seek,
+  retirement or expiry. Keep ordinary WAV requests exact.
 - Assemble fragmented observer replies in bounded Rust buffers and reject
   incomplete or surplus bytes before media validation.
 - Add a bounded Rust output adapter for signed integer PCM. Decoder
