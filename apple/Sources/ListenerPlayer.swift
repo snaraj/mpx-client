@@ -85,19 +85,24 @@ final class ListenerPlayer {
     }
 
     func select(_ row: ListenerRow) async {
-        guard phase == .results, let catalog, row.playable,
+        guard !Task.isCancelled, phase == .results, let catalog, let source = channel, row.playable,
               rows.contains(where: { $0.id == row.id }) else { return }
         let key = generation
         phase = .preparing
         page = nil
         self.catalog = nil
         do {
-            let recording = try await ListenerWorker().run { try catalog.prepare(row) }
+            // Both exchanges can block. Capture only the admitted grant so
+            // a delayed cancellation cannot disconnect a replacement source.
+            let stream = try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                let recording = try await ListenerWorker().run { try catalog.prepare(row) }
+                guard generation == key, recording.active else { throw LocalError.file }
+                try Task.checkCancellation()
+                return try await recording.open()
+            } onCancel: { source.cancel() }
             guard generation == key else { return }
-            guard recording.active, !Task.isCancelled else { stop(.failed); return }
-            let stream = try await recording.open()
-            guard generation == key else { return }
-            guard recording.active, !Task.isCancelled else { stop(.failed); return }
+            guard stream.recording.active, !Task.isCancelled else { stop(.failed); return }
             self.stream = stream
             play()
         } catch {
