@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Browse native observer results beyond the first 32 matches and return to
+  earlier pages. Restart once when the library changes during a search.
 - Reuse one verified range for small sequential Rust reads until seek,
   retirement or expiry. Keep ordinary WAV requests exact.
 - Assemble fragmented observer replies in bounded Rust buffers and reject

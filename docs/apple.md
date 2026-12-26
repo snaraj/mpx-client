@@ -78,11 +78,18 @@ Do not remove the app if it holds the only copy of anything.
 ## Read-only stream qualification
 
 A host with an authorized [observer](contract.md#native-observer) can present
-the separate listener shelf. Search one library, select a supported recording
-and play, pause or seek in ten-second steps. Closing the shelf or losing
-access retires this foreground session. The local library and queue stay
-separate. The standard launch still opens the offline shelf. Neither the
-observer test adapter nor a server address is bundled into the app.
+the separate listener shelf. Search one library and browse up to 32 matches
+at a time. **Next** appears only if more matches exist. **Previous** goes
+back up to 64 pages. **First** returns to the start of longer searches.
+While editing a search, submit it or choose **Restore search** to keep
+paging through the current results. A library change can restart the
+search once. Select the source again if a second change ends the session.
+
+Select a supported recording and play, pause or seek in ten-second steps.
+Closing the shelf or losing access retires this foreground session. The
+local library and queue stay separate. The standard launch still opens the
+offline shelf. Neither the observer test adapter nor a server address is
+bundled into the app.
 
 Run `sh scripts/apple-pcm.sh --raw` on a Mac to compare the original
 Swift scalar loop with the Rust conversion through its C interface.
