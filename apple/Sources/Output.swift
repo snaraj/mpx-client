@@ -57,11 +57,8 @@ actor Decoder {
               let buffer = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: UInt32(count)),
               let output = buffer.floatChannelData else { throw LocalError.format }
         buffer.frameLength = UInt32(count)
-        let converted = bytes.withUnsafeBufferPointer {
-            mpx_pcm_planar($0.baseAddress, UInt32(count * channels * width), format.bits, UInt32(count),
-                           output[0], channels == 2 ? output[1] : nil)
-        }
-        guard converted else { throw LocalError.format }
+        guard mpx_pcm_planar(bytes, UInt32(count * channels * width), format.bits, UInt32(count),
+                             output[0], channels == 2 ? output[1] : nil) else { throw LocalError.format }
         return buffer
     }
 }
