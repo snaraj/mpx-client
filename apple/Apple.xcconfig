@@ -14,3 +14,5 @@ SWIFT_OBJC_BRIDGING_HEADER = $(SRCROOT)/../include/mpx_client.h
 LIBRARY_SEARCH_PATHS[sdk=iphoneos*] = "$(SRCROOT)/../target/aarch64-apple-ios/release"
 LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*] = "$(SRCROOT)/../target/aarch64-apple-ios-sim/release"
 OTHER_LDFLAGS = $(inherited) -lmpx_client -framework Security -framework CoreFoundation
+
+ALWAYS_SEARCH_USER_PATHS = NO

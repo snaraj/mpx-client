@@ -3,7 +3,7 @@ import Foundation
 import ImageIO
 
 enum LocalError: Error {
-    case file, size, format, session, output
+    case file, size, format, session, output, busy
 }
 
 struct Format: Codable, Equatable, Sendable {
@@ -125,11 +125,40 @@ struct Library: Sendable {
         return snapshot
     }
 
-    func save(_ snapshot: Snapshot) throws {
-        try snapshot.validate()
-        let data = try JSONEncoder().encode(snapshot)
-        guard data.count <= Self.maxSnapshot else { throw LocalError.session }
-        try data.write(to: state, options: .atomic)
+    // The session is replaced atomically, so locking session.json would
+    // lose exclusion at the first checkpoint. Keep this separate inode in
+    // place across application launches. Closing the last writer releases it.
+    final class Writer: Sendable {
+        private let descriptor: Int32
+        let library: Library
+
+        init(_ library: Library) throws {
+            let path = library.folder.appendingPathComponent("writer.lock")
+            let fd = open(path.path, O_RDWR | O_CREAT | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { throw LocalError.session }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_nlink == 1, info.st_uid == geteuid() else {
+                close(fd)
+                throw LocalError.session
+            }
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+                let busy = errno == EWOULDBLOCK
+                close(fd)
+                throw busy ? LocalError.busy : LocalError.session
+            }
+            descriptor = fd
+            self.library = library
+        }
+
+        deinit { close(descriptor) }
+
+        func save(_ snapshot: Snapshot) throws {
+            try snapshot.validate()
+            let data = try JSONEncoder().encode(snapshot)
+            guard data.count <= Library.maxSnapshot else { throw LocalError.session }
+            try data.write(to: library.state, options: .atomic)
+        }
     }
 
     // Only the app-selected local file is read. Publish a unique private copy

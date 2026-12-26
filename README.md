@@ -70,15 +70,15 @@ Use a trusted checkout with Rustfmt, Clippy, Make, Git and Python 3.11+.
 `make check` runs silent checks. `make verify` requires a clean committed
 checkout on Apple Silicon, native developer tools, and a working default
 audio output. Install the Swift 6 toolchain and Rust standard libraries
-for `aarch64-apple-ios` and `aarch64-apple-ios-sim`. The gate builds both
-Rust archives and exercises the native shell on Mac. Full iOS builds,
-signing, simulator and hardware checks are separate. It reconstructs the local commit in a fresh temporary directory
+for `aarch64-apple-ios` and `aarch64-apple-ios-sim`. Full Xcode with the iOS SDK is required. The
+gate compiles both unsigned iOS apps and exercises the native shell on Mac.
+Signing, simulator execution and hardware checks are separate. It reconstructs the local commit in a fresh temporary directory
 and plays two quiet, synthetic test signals. It does not publish anything.
 
 | Required status | Evidence |
 | --- | --- |
 | mpx/source | Locked offline builds, dependency check, formatting, lint, tests with and without renderer |
-| mpx/arm64 | Native release binaries, Apple Rust archives, linked audio boundary and CLI behavior |
+| mpx/arm64 | Native release binaries, unsigned iPhone and simulator apps, linked audio boundary and CLI behavior |
 | mpx/playback | PCM, C bridge, AudioQueue drains and two native silent occurrences across controls |
 | mpx/manifests | CLI archive inventory, bytes and modes, Apple project and audio background declaration |
 | mpx/contract | Pinned observed and proposed examples, topology tests and binary range conformance |
