@@ -70,7 +70,7 @@ struct ListenerProbe: Sendable {
 
     private struct Reference: Decodable {
         let value: String?
-        init(from decoder: Decoder) throws {
+        init(from decoder: Swift.Decoder) throws {
             let field = try decoder.singleValueContainer()
             value = field.decodeNil() ? nil : try field.decode(String.self)
         }
