@@ -6,6 +6,36 @@
 #include <string.h>
 #include <unistd.h>
 
+static void check_pcm(void) {
+    _Alignas(4) static const uint8_t mono[] = {0xaa, 0,128, 0,0, 255,127};
+    _Alignas(4) static const uint8_t stereo[] = {
+        0xaa, 0,0,128, 255,255,127, 255,255,255, 1,0,0, 0,0,0, 0,0,192
+    };
+    float left[] = {2,2,2,2,2};
+    float right[] = {2,2,2,2,2};
+    assert(!mpx_pcm_planar(NULL, 6, 16, 3, left + 1, NULL));
+    assert(!mpx_pcm_planar(mono + 1, 6, 16, 3, NULL, NULL));
+    assert(!mpx_pcm_planar(mono + 1, 6, 16, 0, left + 1, NULL));
+    assert(!mpx_pcm_planar(stereo + 1, 18, 20, 3, left + 1, right + 1));
+    assert(!mpx_pcm_planar(stereo + 1, 17, 24, 3, left + 1, right + 1));
+    assert(!mpx_pcm_planar(stereo + 1, 18, 24, 3, left + 1, NULL));
+    for (int i = 0; i < 5; ++i) assert(left[i] == 2 && right[i] == 2);
+    assert(mpx_pcm_planar(mono + 1, 6, 16, 3, left + 1, NULL));
+    assert(left[1] == -1 && left[2] == 0 && left[3] == 32767.0f / 32768.0f);
+    assert(mpx_pcm_planar(stereo + 1, 18, 24, 3, left + 1, right + 1));
+    assert(left[1] == -1 && left[2] == -1.0f / 8388608.0f && left[3] == 0);
+    assert(right[1] == 8388607.0f / 8388608.0f && right[2] == 1.0f / 8388608.0f && right[3] == -0.5f);
+    assert(left[0] == 2 && left[4] == 2 && right[0] == 2 && right[4] == 2);
+
+    static const uint8_t silence[115201] = {0};
+    static float a[19201], b[19201];
+    a[19200] = b[19200] = 2;
+    assert(!mpx_pcm_planar(silence, 38402, 16, 19201, a, NULL));
+    assert(!mpx_pcm_planar(silence, 115201, 24, 19200, a, b));
+    assert(mpx_pcm_planar(silence, 115200, 24, 19200, a, b));
+    assert(a[19200] == 2 && b[19200] == 2);
+}
+
 static void check_queue(void) {
     uint64_t q[32];
     for (size_t i = 0; i < 32; ++i) {
@@ -32,8 +62,97 @@ static void check_queue(void) {
     mpx_queue_destroy(next);
 }
 
+// 200 ms of synthetic stereo PCM24 at 192 kHz, split across two ranges.
+enum { PCM = 230400, LENGTH = PCM + 44 };
+static const char track[] = "00000000000000000000000000000042";
+static const char digest[] = "ad24457dac4dab79e338ad402b77021883be0ceb9904079b59c6d243bc9bc197";
+static uint8_t recording[LENGTH] = {
+    'R','I','F','F',0x24,0x84,3,0,'W','A','V','E','f','m','t',' ',
+    16,0,0,0,1,0,2,0,0,0xee,2,0,0,0x94,0x11,0,6,0,24,0,
+    'd','a','t','a',0,0x84,3,0
+};
+enum failure { NONE, RETIRED, TRUNCATED, WRONG_OFFSET, OVERSIZED };
+struct observer {
+    unsigned calls;
+    unsigned fail_on;
+    enum failure failure;
+    uint64_t offset;
+};
+
+static int32_t exchange(void *context, uint64_t offset, uint32_t count,
+                        uint8_t *frame, uint32_t capacity) {
+    struct observer *observer = context;
+    assert(count && count <= 131072 && offset <= LENGTH - count);
+    assert(capacity == 8 + count + 512);
+    observer->offset = offset;
+    enum failure failure = ++observer->calls == observer->fail_on ? observer->failure : NONE;
+    if (failure == RETIRED) return -1;
+    if (failure == OVERSIZED) return (int32_t)capacity + 1;
+    memcpy(frame, "\0MPX", 4);
+    for (unsigned i = 0; i < 4; ++i) frame[7-i] = (uint8_t)(count >> (8*i));
+    memcpy(frame + 8, recording + offset, count);
+    int n = snprintf((char *)frame + 8 + count, 512,
+        "{\"ok\":true,\"result\":{\"mime\":\"audio/wav\",\"offset\":%llu,"
+        "\"sha256\":\"%s\",\"size\":%d,\"track\":\"%s\"}}\n",
+        (unsigned long long)offset + (failure == WRONG_OFFSET), digest, LENGTH, track);
+    assert(n > 0 && n < 512);
+    return (int32_t)(8 + count) + n - (failure == TRUNCATED);
+}
+
+static void check_stream(void) {
+    for (size_t i = 0; i < PCM; ++i) recording[44+i] = (uint8_t)(i % 251);
+    struct observer observer = {0};
+    mpx_wave_layout layout;
+    assert(!mpx_stream_probe(0, "east", track, digest, LENGTH, &observer, exchange, &layout));
+    assert(!mpx_stream_probe(1, NULL, track, digest, LENGTH, &observer, exchange, &layout));
+    assert(!mpx_stream_probe(1, "east", "bad", digest, LENGTH, &observer, exchange, &layout));
+    assert(!mpx_stream_probe(1, "east", track, digest, LENGTH, &observer, NULL, &layout));
+    assert(observer.calls == 0);
+    observer = (struct observer){.fail_on = 1, .failure = RETIRED};
+    assert(!mpx_stream_probe(1, "east", track, digest, LENGTH, &observer, exchange, &layout));
+    assert(observer.calls == 1 && !layout.frames);
+    observer = (struct observer){0};
+    assert(mpx_stream_probe(1, "east", track, digest, LENGTH, &observer, exchange, &layout));
+    assert(observer.calls == 1 && observer.offset == 0 && layout.data_start == 44);
+    assert(layout.frames == 38400 && layout.rate == 192000 && layout.channels == 2 && layout.bits == 24);
+
+    static uint8_t output[PCM];
+    assert(mpx_stream_read(1, "east", track, digest, LENGTH, &observer, exchange, &layout,
+                           0, output, PCM) == 38400);
+    assert(observer.calls == 3 && observer.offset == 44 + 131072 && !memcmp(output, recording + 44, PCM));
+    assert(mpx_stream_read(1, "east", track, digest, LENGTH, &observer, exchange, &layout,
+                           38399, output, 13) == 1);
+    assert(observer.calls == 4 && observer.offset == LENGTH - 6 && !memcmp(output, recording + LENGTH - 6, 6));
+    assert(mpx_stream_read(1, "east", track, digest, LENGTH, &observer, exchange, &layout,
+                           38400, output, 6) == 0);
+    assert(mpx_stream_read(1, "east", track, digest, LENGTH, &observer, exchange, &layout,
+                           UINT64_MAX, output, 6) == -1);
+    assert(mpx_stream_read(2, "east", track, digest, LENGTH, &observer, exchange, &layout,
+                           0, output, 6) == -1);
+    assert(mpx_stream_read(1, "west", track, digest, LENGTH, &observer, exchange, &layout,
+                           0, output, 6) == -1);
+    mpx_wave_layout invalid = layout;
+    invalid.frames = UINT64_MAX;
+    assert(mpx_stream_read(1, "east", track, digest, LENGTH, &observer, exchange, &invalid,
+                           0, output, 6) == -1);
+    assert(observer.calls == 4);
+    assert(mpx_stream_read(1, "east", track, digest, LENGTH, &observer, exchange, &layout,
+                           0, output, PCM/2) == 19200);
+    assert(observer.calls == 5 && observer.offset == 44);
+    for (int fault = RETIRED; fault <= OVERSIZED; ++fault) {
+        memset(output, 0xff, PCM);
+        observer = (struct observer){.fail_on = 2, .failure = (enum failure)fault};
+        assert(mpx_stream_read(1, "east", track, digest, LENGTH, &observer, exchange, &layout,
+                               0, output, PCM) == -1);
+        assert(observer.calls == 2);
+        for (size_t i = 0; i < PCM; ++i) assert(!output[i]);
+    }
+}
+
 int main(void) {
+    check_pcm();
     check_queue();
+    check_stream();
     static const unsigned char sample[] = {
         'R','I','F','F',40,0,0,0,'W','A','V','E','f','m','t',' ',
         16,0,0,0,1,0,1,0,0x40,0x1f,0,0,0x80,0x3e,0,0,2,0,16,0,

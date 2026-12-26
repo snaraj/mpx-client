@@ -6,6 +6,8 @@ pub mod listener;
 pub mod playlist;
 pub mod queue;
 #[cfg(feature = "renderer")]
+pub mod pcm;
+#[cfg(feature = "renderer")]
 pub mod renderer;
 #[cfg(feature = "renderer")]
 pub mod stream;

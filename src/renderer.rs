@@ -14,6 +14,12 @@ impl Format {
         usize::from(self.channels) * usize::from(self.bits / 8)
     }
 
+    fn supported(self) -> bool {
+        matches!(self.channels, 1 | 2)
+            && (8000..=192000).contains(&self.sample_rate)
+            && matches!(self.bits, 16 | 24)
+    }
+
     fn parse(bytes: [u8; 16]) -> io::Result<Self> {
         let word = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
         let dword = |i| u32::from(word(i)) | (u32::from(word(i + 2)) << 16);
@@ -23,9 +29,7 @@ impl Format {
             bits: word(14),
         };
         if word(0) != 1
-            || !matches!(format.channels, 1 | 2)
-            || !(8000..=192000).contains(&format.sample_rate)
-            || !matches!(format.bits, 16 | 24)
+            || !format.supported()
             || usize::from(word(12)) != format.frame_bytes()
             || dword(8) != format.sample_rate * u32::from(word(12))
         {
@@ -63,18 +67,23 @@ impl<R: Read + Seek> Wave<R> {
             return Err(invalid());
         }
         let (mut format, mut data) = (None, None);
-        let mut offset = 12;
+        let mut offset = 12_u64;
+        let mut skip = 0;
         // Bound both the number of seeks and the bytes read, including trailing metadata.
         for _ in 0..256 {
             if offset == length {
                 break;
             }
             let mut chunk = [0; 8];
-            source.seek(SeekFrom::Start(offset))?;
+            // Preserve buffered header bytes across short padded chunks.
+            if skip != 0 {
+                source.seek_relative(skip)?;
+            }
             source.read_exact(&mut chunk)?;
             let bytes = size(&chunk);
             let start = offset + 8;
-            offset = start + bytes + (bytes & 1);
+            skip = (bytes + (bytes & 1)) as i64;
+            offset = start + skip as u64;
             if offset > length {
                 return Err(invalid());
             }
@@ -85,6 +94,7 @@ impl<R: Read + Seek> Wave<R> {
                     }
                     let mut raw = [0; 16];
                     source.read_exact(&mut raw)?;
+                    skip = 0;
                     format = Some(Format::parse(raw)?);
                 }
                 b"data" if data.is_some() => return Err(invalid()),
@@ -114,6 +124,42 @@ impl<R: Read + Seek> Wave<R> {
 
     pub fn frames(&self) -> u64 {
         self.frames
+    }
+
+    #[cfg(all(feature = "apple", target_vendor = "apple"))]
+    pub(crate) fn data_start(&self) -> u64 {
+        self.data_start
+    }
+
+    /// Reattach a fresh scoped reader to the same immutable, probed WAV.
+    /// The caller checks the binding. Recheck bounds before any arithmetic.
+    #[cfg(all(feature = "apple", target_vendor = "apple"))]
+    pub(crate) fn resume(
+        mut source: R,
+        format: Format,
+        data_start: u64,
+        frames: u64,
+        frame: u64,
+    ) -> io::Result<Self> {
+        let length = source.seek(SeekFrom::End(0))?;
+        if !format.supported()
+            || !(44..=u64::from(u32::MAX) + 8).contains(&length)
+            || !(20..length).contains(&data_start)
+            || !data_start.is_multiple_of(2)
+            || frames == 0
+            || frames > (length - data_start) / format.frame_bytes() as u64
+        {
+            return Err(invalid());
+        }
+        let mut wave = Self {
+            source,
+            format,
+            data_start,
+            frames,
+            next: None,
+        };
+        wave.seek_frame(frame)?;
+        Ok(wave)
     }
 
     /// Absolute frame offset. Seeking to the end is valid.
