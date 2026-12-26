@@ -2,6 +2,7 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Keep scrolling text clear of the iPhone status bar at accessibility sizes.
 - Add a foreground Android player with private PCM16 WAV copies, search,
   separate queue entries and paused session recovery.
 - Add local WAV selection, album and artist browsing, search and a queue
