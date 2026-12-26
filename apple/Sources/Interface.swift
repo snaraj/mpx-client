@@ -149,7 +149,7 @@ private struct SeekBar: View {
 
     private func apply(_ action: SeekInput.Action) {
         let format = entry.track.format
-        let last = Double(format.frames - 1) / Double(format.rate)
+        let last = format.lastFrameSeconds
         if let target = input.target(action, occurrence: entry.id, current: player.current?.id,
                                      position: player.position, lastFrame: last) {
             player.seek(target)
@@ -360,8 +360,11 @@ struct Shelf: View {
 
     private var picker: some View {
         Button(player.importing ? "Saving…" : "Save WAV offline") { picking = true }
-            .buttonStyle(.plain).font(.headline).padding(.horizontal, 16).frame(minHeight: 46)
-            .foregroundStyle(ink).background(citrus, in: Capsule()).disabled(player.importing)
+            .buttonStyle(.plain).font(.headline).multilineTextAlignment(.center)
+            .padding(.horizontal, 16).padding(.vertical, dynamicType.isAccessibilitySize ? 10 : 0)
+            .frame(minHeight: 46).foregroundStyle(ink)
+            .background(citrus, in: RoundedRectangle(cornerRadius: dynamicType.isAccessibilitySize ? 16 : 23))
+            .disabled(player.importing)
             .keyboardShortcut("o").help("Save personal copies of selected files. Originals stay unchanged.")
     }
 

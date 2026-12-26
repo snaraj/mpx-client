@@ -61,7 +61,7 @@ private final class TestOutput: PlaybackOutput {
 @main @MainActor
 struct Native {
     static func main() async throws {
-        verifySeekInput()
+        try verifySeekInput()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -215,7 +215,7 @@ struct Native {
         print("Model operation µs, p50 \(costs[499]), p95 \(costs[949]), worst \(costs[999]).")
     }
 
-    private static func verifySeekInput() {
+    private static func verifySeekInput() throws {
         var input = SeekInput()
         // Two queue occurrences of the same track use different IDs.
         let first: UInt64 = 71, repeatID: UInt64 = 72
@@ -238,6 +238,15 @@ struct Native {
         precondition(seek(.value(19), for: repeatID, current: repeatID) == nil)
         precondition(seek(.end, for: first, current: repeatID) == nil)
         precondition(seek(.end, for: repeatID, current: repeatID) == 19)
+        for (rate, frames) in [(48000, 480000), (44100, 33 * 44100), (48000, 1), (192000, 2)] {
+            let data = Data("{\"frames\":\(frames),\"rate\":\(rate),\"channels\":2,\"bits\":16}".utf8)
+            let format = try JSONDecoder().decode(Format.self, from: data)
+            let end = input.target(.forward, occurrence: first, current: first,
+                                   position: max(0, format.seconds - 10), lastFrame: format.lastFrameSeconds)!
+            precondition(end >= 0 && end < format.seconds)
+            precondition(format.startFrame(at: end) == UInt64(frames - 1))
+            precondition(format.startFrame(at: 0) == 0)
+        }
         print("Direct seek, ten-second steps, single drag commit and duplicate occurrence cancellation passed.")
     }
 
