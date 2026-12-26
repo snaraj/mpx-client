@@ -20,3 +20,5 @@
   background measurements without adding a test mode to the player.
 - Check native observer replies and bounded framing against the listener v1
   transcript in an offline Apple test target.
+- Add ten-second accessibility adjustments to the playback slider, ignore
+  stale seeks after track changes and identify repeated queue items by position.

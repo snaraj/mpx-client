@@ -105,7 +105,7 @@ final class Output: PlaybackOutput {
         event = notify
         rate = format.rate
         frames = format.frames
-        let first = min(UInt64(max(0, seconds) * Double(rate)), frames - 1)
+        let first = format.startFrame(at: seconds)
         start = first
         sent = start
         Task { [self] in

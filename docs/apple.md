@@ -159,3 +159,18 @@ deliberate stress inputs outside the current local store's 500-item cap.
 For a free local development install, Apple currently specifies seven days
 per personal-team profile. See [Apple's device limits and renewal steps](https://developer.apple.com/help/account/basics/about-your-developer-account).
 Keep the project private. Do not sign up for a paid program or cloud builds.
+
+### Seeking and repeated tracks
+
+Drag the slider to preview a position. Releasing it commits one seek.
+Changing the selected occurrence cancels its old drag, including when
+two consecutive items point to the same copy. A direct slider update
+can also seek without a drag. The adjustable accessibility action steps
+ten seconds and stops at the first or last frame of the current item.
+
+The queue names each action with the item position, queue size and title.
+At accessibility text sizes the title and move buttons stack. The current
+item is selected, and its remove action stays disabled. Use
+`apple/build test --preview` for the seek state tests and compact queue
+rendering. Verify spoken labels, focus, gesture delivery and scrolling
+separately with VoiceOver on the intended device.

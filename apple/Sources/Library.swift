@@ -25,6 +25,18 @@ struct Format: Codable, Equatable, Sendable {
             && (1...2).contains(channels) && [16, 24].contains(bits)
     }
     var seconds: Double { Double(frames) / Double(rate) }
+    func startFrame(at seconds: Double) -> UInt64 {
+        min(UInt64(max(0, seconds) * Double(rate)), frames - 1)
+    }
+
+    // Division can round the last frame just below its boundary. Keep
+    // ordinary seek truncation and advance only that rounded-down bound.
+    var lastFrameSeconds: Double {
+        let frame = Double(frames - 1)
+        let time = frame / Double(rate)
+        return time * Double(rate) < frame ? time.nextUp : time
+    }
+
     var summary: String { "\(bits)-bit PCM · \(rate) Hz · \(channels == 1 ? "Mono" : "Stereo")" }
 }
 
