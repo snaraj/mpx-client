@@ -8,6 +8,9 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+mod decode;
+pub use decode::{DecodeSession, PendingDrain};
+
 const LIMIT: usize = 65_536;
 const OVERHEAD: usize = MPX1_HEADER_LEN + 512;
 const REFILL: usize = 32 * 1024;
@@ -54,6 +57,12 @@ impl Retire {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .retired = true;
+    }
+
+    /// Check this local generation and its deadline at an output boundary.
+    /// A successful check does not reserve time or confirm remote authority.
+    pub fn check(&self) -> io::Result<()> {
+        self.active().map(drop)
     }
 
     fn active(&self) -> io::Result<std::sync::MutexGuard<'_, Lifetime>> {
@@ -279,7 +288,7 @@ mod tests {
             writeln!(
                 trailer,
                 r#"{{"ok":true,"result":{{"mime":"audio/wav","offset":{},"sha256":"{}","size":{},"track":"{}"}}}}"#,
-                request.offset, DETAIL.sha256, DETAIL.bytes, DETAIL.track
+                request.offset, request.detail.sha256, request.detail.bytes, request.detail.track
             )?;
             Ok((request, len - trailer.len()))
         }
@@ -309,6 +318,41 @@ mod tests {
         assert!(stop.0.lock().unwrap().retired);
         assert!(reader.stream_position().is_err());
         assert!(reader.rewind().is_err());
+    }
+
+    #[test]
+    fn expiry_after_input_blocks_new_output_and_completion() {
+        for before_output in [true, false] {
+            let end = Instant::now() + std::time::Duration::from_secs(60);
+            let detail = Prepared { bytes: 4, ..DETAIL };
+            let (session, stop) =
+                DecodeSession::new(detail, CheckScratch, AudioFormat::Wave, end).unwrap();
+            let mut calls = 0;
+            let result = session.run(
+                1,
+                16,
+                None,
+                |input, output| {
+                    let mut pcm = [0; 4];
+                    input.read_exact(&mut pcm)?;
+                    if !before_output {
+                        output.write_all(&pcm)?;
+                    }
+                    stop.0.lock().unwrap().deadline = Some(Instant::now());
+                    if before_output {
+                        output.write_all(&pcm)?;
+                    }
+                    Ok(2)
+                },
+                |_| {
+                    calls += 1;
+                    Ok(())
+                },
+            );
+            assert_eq!(result.err().unwrap().kind(), ErrorKind::BrokenPipe);
+            assert_eq!(calls, usize::from(!before_output));
+            assert!(stop.check().is_err());
+        }
     }
 
     #[test]

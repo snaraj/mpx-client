@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Keep a sequential decoder's source and grant attached to PCM delivery
+  and the final drain. Reject incomplete reads and inconsistent frame counts.
 - Browse native observer results beyond the first 32 matches and return to
   earlier pages. Restart once when the library changes during a search.
 - Reuse one verified range for small sequential Rust reads until seek,

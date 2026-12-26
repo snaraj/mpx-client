@@ -85,3 +85,45 @@ fresh sinks per batch. The steady measurement averages 1,024 writes on a
 primed sink. Each path uses the same hot input and minimal consumer. Report
 these as call overhead and logical throughput. They exclude decoding,
 device output, allocation at construction and time to audible playback.
+
+### Decoding a prepared stream
+
+For a connected decoder worker, `stream::DecodeSession` ties the
+[sequential input](contract.md#sequential-decoder-input) and the PCM
+consumer to a single grant. The host supplies the channel and decoder.
+This interface adds no codec, endpoint or change to the WAV player.
+
+1. Call `DecodeSession::new` with one prepared copy, its authorized channel,
+   expected media format and a conservative absolute deadline. Keep the
+   returned retirement handle. Wire disconnect, suspension, source changes,
+   cancellation and revocation to `retire()`. Wake blocked I/O separately.
+2. Call `run` once with the expected channels, sample depth and optional
+   frame total. The decoder receives a nonseekable input and a PCM writer.
+   Verify actual format and rate before writing, propagate errors, parse
+   through EOF and return the number of frames per channel. The adapter
+   checks that the decoder read the prepared length. Bytes still held in
+   the range reader do not count. The decoder itself must validate any
+   bytes it read ahead.
+3. A block can reach the consumer only after input starts and the source,
+   deadline and retirement checks pass. The consumer runs without a grant
+   lock. A block already admitted can finish during cancellation. Check
+   the active generation again before scheduling audio. The retirement
+   handle's `check()` reads the local flag and deadline only.
+4. Successful completion requires complete input delivery, whole PCM frames,
+   matching counts and a final source and grant check. Keep the returned
+   `PendingDrain` until hardware finishes. Its `check()` rechecks the source
+   and local grant and returns the number of frames delivered to the
+   consumer. Call it on the worker, outside the audio callback. Drop it
+   after the final drain to retire the generation. Discard queued audio
+   on any error or retirement. A fresh attempt needs a fresh channel.
+
+Run `cargo test --locked --offline --lib --test decoder_reads` and
+`cargo run --release --locked --offline --example decoder_reads -- --delivery`.
+The second command compares direct range reads and a standalone sink with
+the guarded session over the same 256 KiB synthetic WAV. It copies PCM in
+32 KiB batches after a fixed 44-byte header. For each input fragment and
+output block size there is one warm-up pair and 40 alternating pairs.
+Each row gives times in nanoseconds from setup through the first consumer
+copy and through completion. Two ranges arrive before that first copy.
+The comparison retains test output for a subsequent byte check. These
+times exclude networking, codec work, rendering and physical playback.

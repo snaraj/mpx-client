@@ -16,9 +16,10 @@ fn main() {
 #[cfg(feature = "renderer")]
 mod bench {
     use mpx_client::contract::AudioFormat;
+    use mpx_client::frame_sink::{Cancel, FrameSink};
     use mpx_client::playlist::{Prepared, Source};
     use mpx_client::renderer::Wave;
-    use mpx_client::stream::{Channel, RangeReader, Request};
+    use mpx_client::stream::{Channel, DecodeSession, RangeReader, Request};
     use std::cell::Cell;
     use std::io::{self, Read, Write};
     use std::num::NonZeroU64;
@@ -140,8 +141,88 @@ mod bench {
         eprintln!("WAV open + 100 ms sequential={sequential} ranges={ranges} bytes={bytes}");
     }
 
+    // Synthetic pass-through for this fixed WAV only. Both paths use the same
+    // input checks, input fragments, output blocks and exact byte comparison.
+    fn delivery(wav: &[u8], read: usize, write: usize, guarded: bool) -> (u128, u128, usize) {
+        let counts = Cell::new((0, 0));
+        let channel = Fixture {
+            wav,
+            counts: &counts,
+        };
+        let expected = ((SIZE - 44) / 4) as u64;
+        let mut rendered = Vec::with_capacity(SIZE - 44);
+        let mut calls = 0;
+        let mut first = None;
+        let mut scratch = [0; 32_768];
+        let copy = |input: &mut dyn Read, output: &mut dyn Write| {
+            input.read_exact(&mut [0; 44])?;
+            let mut left = SIZE - 44;
+            while left > 0 {
+                let n = left.min(scratch.len());
+                for chunk in scratch[..n].chunks_mut(read) {
+                    input.read_exact(chunk)?;
+                }
+                for block in scratch[..n].chunks(write) {
+                    output.write_all(block)?;
+                }
+                left -= n;
+            }
+            Ok(expected)
+        };
+        let start = Instant::now();
+        let consume = |block: &[u8]| {
+            rendered.extend_from_slice(block);
+            calls += 1;
+            first.get_or_insert_with(|| start.elapsed().as_nanos());
+            Ok(())
+        };
+        let frames = if guarded {
+            let end = Instant::now() + Duration::from_secs(60);
+            let (session, _stop) =
+                DecodeSession::new(DETAIL, channel, AudioFormat::Wave, end).unwrap();
+            let drain = session.run(2, 16, Some(expected), copy, consume).unwrap();
+            drain.check().unwrap()
+        } else {
+            let mut reader = input(channel, true);
+            let mut sink =
+                FrameSink::new(2, 16, Some(expected), Cancel::default(), consume).unwrap();
+            let mut copy = copy;
+            assert_eq!(copy(&mut reader, &mut sink).unwrap(), expected);
+            sink.finish(Ok(())).unwrap()
+        };
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(frames, expected);
+        assert_eq!(counts.get(), (8, SIZE));
+        assert_eq!(calls, (SIZE - 44).div_ceil(write));
+        assert_eq!(rendered, &wav[44..]);
+        (first.unwrap(), elapsed, calls)
+    }
+
+    fn compare_delivery(wav: &[u8]) {
+        println!("read,write,pair,order,guarded,callbacks,first_ns,total_ns");
+        for read in [17, 32_768] {
+            for write in [4, 512, 16_384] {
+                for pair in 0..=40 {
+                    for order in 0..2 {
+                        let guarded = (order + pair) % 2 == 0;
+                        let (first, total, calls) = delivery(wav, read, write, guarded);
+                        if pair > 0 {
+                            println!(
+                                "{read},{write},{pair},{order},{guarded},{calls},{first},{total}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn run() {
         let wav = wave();
+        if std::env::args().nth(1).as_deref() == Some("--delivery") {
+            compare_delivery(&wav);
+            return;
+        }
         header(&wav, false);
         header(&wav, true);
         wave_start(&wav, false);
