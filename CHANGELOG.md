@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Rebuild a paused queue from a bounded Rust playlist record, preserving
+  the selected repeat and frame. Native storage integration remains open.
 - Remove one saved Apple recording and its queue entries after confirmation.
   Resume interrupted cleanup without starting playback or changing other copies.
 - Rename one saved recording in Apple recording details. The queue and search
