@@ -87,6 +87,7 @@ struct Native {
         try Data("{}".utf8).write(to: library.state)
         reject { _ = try library.restore() }
         let silent = wave(16, silent: true)
+        try verifyAlbumImport(library, silent)
         let items = try ["Still Water", "Quiet Roads", "Last Light", "Cloud Study", "Night Window"].map { name in
             let url = root.appendingPathComponent(name + ".wav")
             try silent.write(to: url)
@@ -208,6 +209,58 @@ struct Native {
         costs.sort()
         print("1000 seeded queue edits/seeks with validation in \(start.duration(to: .now)).")
         print("Model operation µs, p50 \(costs[499]), p95 \(costs[949]), worst \(costs[999]).")
+    }
+
+    private static func verifyAlbumImport(_ library: Library, _ pcm: Data) throws {
+        func chunk(_ name: String, _ bytes: [UInt8]) -> [UInt8] {
+            var result = Array(name.utf8)
+            withUnsafeBytes(of: UInt32(bytes.count).littleEndian) { result += $0 }
+            result += bytes
+            if !bytes.count.isMultiple(of: 2) { result.append(0) }
+            return result
+        }
+        let info = Array("INFO".utf8)
+        let title = chunk("INAM", Array("Synthetic name\0".utf8))
+        let artist = chunk("IART", Array("Paper Glass\0".utf8))
+        let album = chunk("IPRD", Array("Inlet\0".utf8))
+        let complete = info + title + artist + album
+        let file = library.folder.appendingPathComponent("tagged.wav")
+        var input = pcm
+        input.insert(contentsOf: chunk("LIST", complete), at: 36)
+        withUnsafeBytes(of: UInt32(input.count - 8).littleEndian) { input.replaceSubrange(4..<8, with: $0) }
+        try input.write(to: file)
+        let track = try library.copy(file, available: Library.quota)
+        let copy = try Data(contentsOf: library.file(track.id))
+        let original = try Data(contentsOf: file)
+        precondition(copy == input && original == input && track.format.frames == 4000)
+        precondition(track.title == "Synthetic name" && track.artist == "Paper Glass")
+        precondition(track.album == "Inlet" && track.matches("inlet"), "Missing LIST/INFO album")
+
+        // A second LIST is ambiguous even if the first one looks valid.
+        input.insert(contentsOf: chunk("LIST", complete), at: 36)
+        withUnsafeBytes(of: UInt32(input.count - 8).littleEndian) { input.replaceSubrange(4..<8, with: $0) }
+        try input.write(to: file)
+        var audio: AudioFileID?
+        guard AudioFileOpenURL(file as CFURL, .readPermission, kAudioFileWAVEType, &audio) == noErr,
+              let audio else { throw LocalError.file }
+        defer { AudioFileClose(audio) }
+        precondition(WaveAlbum.read(audio) == nil)
+
+        for end in 0..<complete.count {
+            precondition(WaveAlbum.parse(Array(complete.prefix(end))) == nil)
+        }
+        let odd = info + chunk("IPRD", Array("Blue\0".utf8))
+        precondition(WaveAlbum.parse(odd) == "Blue")
+        for bad in [Array(odd.dropLast()), Array(odd.dropLast()) + [1], Array("adtl".utf8) + album,
+                    complete + album, complete + [1], info + chunk("IPRD", [0xff, 0]),
+                    info + chunk("IPRD", [65, 0, 66, 0]), info + chunk("IPRD", [65]),
+                    info + chunk("IPRD", [0]), info + chunk("IPRD", []),
+                    info + Array("IPRD".utf8) + [255, 255, 255, 255],
+                    info + chunk("IPRD", Array(repeating: 65, count: 121) + [0]),
+                    complete + Array(repeating: 0, count: 65_536)] {
+            precondition(WaveAlbum.parse(bad) == nil)
+        }
+        print("WAVE album import, source preservation, truncation, ambiguity and tag bounds passed.")
     }
 
     private static func verifyAudioChanges(_ root: URL, _ saved: Snapshot) async throws {

@@ -14,3 +14,5 @@
   retain localized matching for all results.
 - Pause the selected occurrence on iPhone interruptions, disconnected
   output and media-services loss. Require explicit playback after recovery.
+- Recover a missing album name on local WAVE import from an unambiguous
+  LIST/INFO product tag, preserving native album metadata when available.

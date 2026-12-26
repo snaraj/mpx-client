@@ -27,6 +27,14 @@ related recordings. AudioToolbox supplies optional tags and ImageIO downsamples
 embedded JPEG or PNG covers when available. Untagged copies get a locally drawn
 print and the file's base name. An unavailable tag may be absent or unreadable.
 
+When AudioToolbox omits the album on import, MPX asks it for one WAVE
+`LIST` payload of at most 64 KiB. A single `INFO` product name (`IPRD`)
+can supply the album. This fallback accepts up to 120 printable ASCII
+characters followed by a NUL. It skips ambiguous encodings, duplicate
+lists, duplicate product names and malformed fields. Albums already
+supplied by AudioToolbox keep their original handling, including Unicode.
+The fallback never scans the audio data or changes existing saved copies.
+
 **Play** adds an occurrence and plays it. Press **+** to append the same song
 again without changing playback. Open **Queue** to select, move or remove
 occurrences. To remove the current occurrence, advance first. Use the player
