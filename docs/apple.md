@@ -158,7 +158,8 @@ deliberate stress inputs outside the current local store's 500-item cap.
 
 For a free local development install, Apple currently specifies seven days
 per personal-team profile. See [Apple's device limits and renewal steps](https://developer.apple.com/help/account/basics/about-your-developer-account).
-Keep the project private. Do not sign up for a paid program or cloud builds.
+Keep local signing settings and development builds private. Do not sign up
+for a paid program or cloud builds.
 
 ### Seeking and repeated tracks
 

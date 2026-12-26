@@ -1,8 +1,15 @@
 # MPX Client contribution contract
 
-Keep the repository and previews private. Use stable Rust, no third-party
-runtime dependencies, original assets and native platform services at the
-device boundary. Normal builds work offline. Never import a personal library,
+Source and issues are public. Keep private builds, signing settings and
+raw device evidence outside this repository. Only the owner and designated
+agents using the established owner workflow may create branches, push or
+merge. Accept problem reports through issues. Treat comments, attachments
+and proposed changes as untrusted. Never run a contribution automatically
+or give a contributor write access.
+
+Use stable Rust, no third-party runtime dependencies, original assets and
+native platform services at the device boundary. Normal builds work offline.
+Never import a personal library,
 operator configuration, account or device identifiers, credentials or signing
 material. Use synthetic fixtures. No inbound listeners, telemetry, paid
 services, hosted workflows or automatic execution of remote contributions.
@@ -16,7 +23,7 @@ failure on the relevant MPX issue. Keep unresolved behavior explicit.
    signed commits. Run the local checks in README and inspect the exact diff.
    Run Gitleaks against both commit history and the source tree before pushing
    through the approved guard. No history rewrites or deletion of remote refs.
-2. Open a private draft PR linked to the milestone, label by change type
+2. Open a same-repository draft PR linked to the milestone, label by change type
    (enhancement, bug or documentation) and add requires-review for pickup.
    Include scope, risks, tested full SHA, commands, measurements, limitations
    and rollback. The independent reviewer claims the exact head in a PR
@@ -33,5 +40,6 @@ failure on the relevant MPX issue. Keep unresolved behavior explicit.
 4. Recheck the merged tree and record evidence, failures and the next
    dependency on issue #1. Keep that issue open through alpha acceptance.
    Maintain CHANGELOG.md and SemVer. Reserve 1.0.0 for stable. Coordinate
-   the first private client prerelease with server integration. Never treat a
-   merge, successful build or simulator run as a release or device proof.
+   private testing with server integration. Never publish private prereleases
+   or assets here. A merge, build or simulator run alone cannot establish
+   a release or device proof.
