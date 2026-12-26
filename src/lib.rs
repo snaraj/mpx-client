@@ -4,6 +4,7 @@ pub mod contract;
 pub mod fixture;
 #[cfg(feature = "renderer")]
 pub mod frame_sink;
+pub mod framing;
 pub mod listener;
 #[cfg(feature = "renderer")]
 pub mod pcm;

@@ -47,8 +47,9 @@ build never downloads fixtures or opens another working tree.
 - **Ranges.** In `short_eof`, offset 64 and count 8 on a 66-byte copy return
   two bytes. The Rust simulation checks the magic, big-endian length, exact
   payload boundary and canonical trailer, including MIME, track, offset,
-  size and digest field. Counts must be 1 through 1,048,576. A truncated
-  frame permits one fresh read. Cancellation, retired requests, changed
+  size and digest field. Counts must be 1 through 1,048,576. Only the
+  isolated Alpha 6 simulation retries a truncated frame. The streaming
+  reader retires on truncation. Cancellation, retired requests, changed
   versions, extra bytes and unknown capabilities release no payload.
   An altered payload can still have a valid trailer. Verify the full digest
   before publishing any saved copy.
@@ -89,6 +90,35 @@ observing and D using a fresh engine. Python verifies the pinned transcript
 including zero bytes on denials. Rust compares emitted requests to its
 canonical JSON and exercises the corresponding decoded state transitions.
 These tests have no wire parser, remote authentication or active connection.
+
+## Fragmented observer replies
+
+Use a fresh [Rust framer](../src/framing.rs) for a single outstanding
+request. Supply caller-owned scratch and an expected reply kind before
+the first read. Probe lines are bounded at 65,536 bytes and catalog or
+detail lines at 1 MiB including LF. For audio, derive the eight header
+bytes from the submitted range. Reserve room for that header, the exact
+expected payload and a trailer up to 512 bytes including LF. The framer
+checks only newly received header and line bytes for framing. Binary
+audio can contain any byte.
+
+Feed one nonempty chunk at a time, at most `remaining()` bytes. Only
+the slice returned on completion can proceed to validation. Never
+publish the scratch, which can contain incomplete or older data. Check
+the reply schema and binding. For audio, validate the full trailer and
+independently verify the range before decoding. A line terminator alone
+proves neither valid JSON nor authorized content.
+
+An error, cancellation or EOF retires the attempt, even if the last
+bytes arrive with EOF. A denial in place of an MPX1 response fails the
+header check. Reject extra bytes in the same chunk. The channel must
+still enforce the deadline and generation, retire on closure or error,
+and reject unsolicited bytes between requests. This offline helper
+opens no connection and supplies no automatic retry.
+
+Run `cargo test --locked --offline --test framing --test stream` for
+split, limit and reader isolation checks. Compare the framing cost to
+plain copies with `cargo run --release --locked --offline --example framing`.
 
 ## Listener work still open
 

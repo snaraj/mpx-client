@@ -1,5 +1,7 @@
 #![cfg(feature = "renderer")]
 
+use mpx_client::contract::{AudioFormat, AudioRange};
+use mpx_client::framing::{Framer, Reply};
 use mpx_client::playlist::{Prepared, Source};
 use mpx_client::renderer::Wave;
 use mpx_client::stream::{Channel, RangeReader, Request};
@@ -40,6 +42,12 @@ struct Fixture {
     wav: Vec<u8>,
     trace: Arc<Mutex<Trace>>,
     hold: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    change: Option<Change>,
+}
+
+enum Change {
+    Payload,
+    Trailer,
 }
 
 impl Fixture {
@@ -63,6 +71,7 @@ impl Fixture {
             wav,
             trace: Arc::default(),
             hold: None,
+            change: None,
         }
     }
 }
@@ -84,15 +93,35 @@ impl Channel<'static> for Fixture {
         self.trace.lock().unwrap().requests.push((offset, count));
         let start = offset as usize;
         let end = 8 + count as usize;
-        frame[..4].copy_from_slice(b"\0MPX");
-        frame[4..8].copy_from_slice(&count.to_be_bytes());
-        frame[8..end].copy_from_slice(&self.wav[start..start + count as usize]);
+        let mut wire = b"\0MPX".to_vec();
+        wire.extend(count.to_be_bytes());
+        wire.extend_from_slice(&self.wav[start..start + count as usize]);
         let trailer = format!(
             "{{\"ok\":true,\"result\":{{\"mime\":\"audio/wav\",\"offset\":{offset},\"sha256\":\"{}\",\"size\":{},\"track\":\"{}\"}}}}\n",
             d.sha256, d.bytes, d.track
         );
-        let written = end + trailer.len();
-        frame[end..written].copy_from_slice(trailer.as_bytes());
+        wire.extend_from_slice(trailer.as_bytes());
+        match self.change {
+            Some(Change::Payload) => wire[8] ^= 1,
+            Some(Change::Trailer) => wire[end + 2] = b'x',
+            None => {}
+        }
+        let range = AudioRange {
+            format: AudioFormat::Wave,
+            track: d.track,
+            sha256: d.sha256,
+            size: d.bytes,
+            offset,
+            count,
+        };
+        let mut framer = Framer::new(Reply::Audio(range), frame).unwrap();
+        let mut written = 0;
+        for chunk in wire.chunks(31) {
+            if let Some(reply) = framer.push(chunk, false).unwrap() {
+                written = reply.len();
+            }
+        }
+        assert_eq!(written, wire.len());
         if offset == PCM + BLOCK as u64
             && let Some((ready, release)) = self.hold.take()
         {
@@ -106,6 +135,23 @@ impl Channel<'static> for Fixture {
         self.trace.lock().unwrap().verified += 1;
         let start = request.offset as usize;
         request.detail == self.detail && payload == &self.wav[start..start + request.count as usize]
+    }
+}
+
+#[test]
+fn complete_framing_still_requires_metadata_and_independent_byte_checks() {
+    for (change, checks) in [(Change::Trailer, 0), (Change::Payload, 1)] {
+        let mut channel = Fixture::new(FIRST);
+        channel.change = Some(change);
+        let trace = channel.trace.clone();
+        let (mut reader, _) = RangeReader::new(FIRST, channel).unwrap();
+        let mut output = [0xaa; 64];
+        assert!(reader.read_exact(&mut output).is_err());
+        assert!(reader.read_exact(&mut output).is_err());
+        assert_eq!(output, [0xaa; 64]);
+        let trace = trace.lock().unwrap();
+        assert_eq!(trace.requests.len(), 1);
+        assert_eq!(trace.verified, checks);
     }
 }
 
