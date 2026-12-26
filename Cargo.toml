@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.90"
 publish = false
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mpx_local_flac)"] }
+
 [features]
 default = ["renderer"]
 renderer = []

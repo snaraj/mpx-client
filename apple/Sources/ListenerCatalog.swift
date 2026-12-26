@@ -313,8 +313,12 @@ fileprivate struct CatalogItem: Sendable {
     let bits: UInt64?
 
     var playable: Bool {
-        mime == "audio/wav" && (44...4_294_967_303).contains(bytes) &&
-            (8_000...192_000).contains(rate) && (1...2).contains(channels) &&
+        guard (8_000...192_000).contains(rate), (1...2).contains(channels) else { return false }
+        if mime == "audio/flac" {
+            return codec == "flac" && channels == 2 && (bits == 16 || bits == 24) &&
+                (43...4_294_967_303).contains(bytes) && mpx_stream_flac_available()
+        }
+        return mime == "audio/wav" && (44...4_294_967_303).contains(bytes) &&
             ((bits == 16 && codec == "pcm_s16le") || (bits == 24 && codec == "pcm_s24le"))
     }
 

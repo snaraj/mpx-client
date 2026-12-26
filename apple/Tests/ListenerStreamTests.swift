@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 
 // Recorded synthetic observer metadata. The range fixture is generated
@@ -11,6 +12,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
     private let track: String
     private let digest: String
     private let media: Data
+    private let mime: String
     private let lock = NSLock()
     private var live = true
     private var retired: (@Sendable () -> Void)?
@@ -27,8 +29,34 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
     var active: Bool { lock.withLock { live } }
     var offsets: [UInt64] { lock.withLock { trace } }
 
+    // Twelve fixed 4096-sample FLAC blocks of stereo silence. Verbatim
+    // subframes force multiple 32 KiB exchanges. Per-frame tuples contain
+    // header CRC-8 and big-endian CRC-16, computed independently with
+    // polynomials 0x07 and 0x8005, then checked by zero-remainder division.
+    private static func verbatimBlocks(_ bits: Int) -> Data {
+        let checks: [(UInt8, UInt8, UInt8)] = bits == 16 ? [
+            (194, 32, 233), (197, 230, 44), (204, 45, 102), (203, 235, 163),
+            (222, 59, 247), (217, 253, 50), (208, 54, 120), (215, 240, 189),
+            (250, 22, 213), (253, 208, 16), (244, 27, 90), (243, 221, 159)
+        ] : [
+            (150, 127, 1), (145, 100, 31), (152, 73, 61), (159, 82, 35),
+            (138, 19, 121), (141, 8, 103), (132, 37, 69), (131, 62, 91),
+            (174, 167, 241), (169, 188, 239), (160, 145, 205), (167, 138, 211)
+        ]
+        let silence = Data([2]) + Data(count: 4096 * (bits / 8))
+        var frames = Data()
+        for (index, crc) in checks.enumerated() {
+            frames += Data([255, 248, 201, bits == 16 ? 24 : 28, UInt8(index), crc.0])
+            frames += silence
+            frames += silence
+            frames += Data([crc.1, crc.2])
+        }
+        return frames
+    }
+
     init(_ server: UInt64, hold: Int? = nil, fail: Int? = nil, holdPage: Bool = false,
-         holdDetail: Bool = false, delayRetiredReply: Bool = false) throws {
+         holdDetail: Bool = false, delayRetiredReply: Bool = false, flac: Int? = nil,
+         truncated: Bool = false, longFlac: Bool = false) throws {
         self.holdDetail = holdDetail
         self.delayRetiredReply = delayRetiredReply
         self.holdPage = holdPage
@@ -45,9 +73,41 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
         let envelope = try JSONSerialization.jsonObject(with: detail) as! [String: Any]
         let copy = envelope["result"] as! [String: Any]
         track = copy["id"] as! String
-        digest = copy["sha256"] as! String
         var script = try [response("playlist", 1), response("listener", 6)]
         let search = try response("playlist", 3)
+        if let bits = flac {
+            // 44.1 kHz, stereo, fixed 4096-frame blocks, known total.
+            precondition(bits == 16 || bits == 24)
+            var file = Data("fLaC".utf8)
+            file += Data([128, 0, 0, 34, 16, 0, 16, 0, 0, 0, 0, 0, 0, 0, 10, 196])
+            file += bits == 16 ? Data([66, 240]) : Data([67, 112])
+            file += Data([0, 0, longFlac ? 192 : 16, 0]) + Data(count: 16)
+            if longFlac {
+                file += Self.verbatimBlocks(bits)
+            } else {
+                // One fixed block, two constant subframes and precomputed CRCs.
+                file += bits == 16 ? Data([255, 248, 201, 24, 0, 194, 0, 0, 0, 0, 0, 0, 184, 238])
+                    : Data([255, 248, 201, 28, 0, 150, 0, 0, 0, 0, 0, 0, 0, 0, 160, 235])
+            }
+            if truncated { file.removeLast() }
+            media = file
+            digest = SHA256.hash(data: file).map { String(format: "%02x", $0) }.joined()
+            mime = "audio/flac"
+            var entry = copy
+            entry["audio"] = ["codec": "flac", "bits": bits, "channels": 2, "sample_rate": 44100] as [String: Any]
+            entry["mime"] = mime
+            entry["size"] = file.count
+            entry["sha256"] = digest
+            let prepared = try JSONSerialization.data(withJSONObject: ["ok": true, "result": entry])
+            entry["tags"] = nil
+            entry["catalog_generation"] = String(repeating: "d", count: 64)
+            let result: [String: Any] = ["items": [entry], "next": NSNull()]
+            let page = try JSONSerialization.data(withJSONObject: ["ok": true, "result": result])
+            replies = script + [page + Data([10]), prepared + Data([10])]
+            return
+        }
+        digest = copy["sha256"] as! String
+        mime = "audio/wav"
         if holdPage {
             typealias Fields = [String: Any]
             let root = try JSONSerialization.jsonObject(with: search) as! Fields
@@ -128,7 +188,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
         var frame = Data([0, 77, 80, 88])
         withUnsafeBytes(of: UInt32(count).bigEndian) { frame.append(contentsOf: $0) }
         frame += media[offset..<(offset + count)]
-        let trailer = #"{"ok":true,"result":{"mime":"audio/wav","offset":\#(offset),"sha256":"\#(digest)","size":705644,"track":"\#(track)"}}"#
+        let trailer = #"{"ok":true,"result":{"mime":"\#(mime)","offset":\#(offset),"sha256":"\#(digest)","size":\#(media.count),"track":"\#(track)"}}"#
         frame.append(contentsOf: (trailer + "\n").utf8)
         if fail == number { frame.removeLast() }
         return frame
@@ -234,7 +294,238 @@ enum ListenerStreamTests {
         print("PASS cancelled selection, detail and first range, stop, delayed replacement and fresh selection")
     }
 
+    private static func flacBlocks() async throws {
+        var layout = mpx_flac_layout()
+        layout.channels = 2
+        layout.bits = 24
+        layout.rate = 8000
+        layout.frames = 0
+        do { _ = try Format(flac: layout); preconditionFailure() } catch LocalError.format { }
+        layout.frames = 1 << 36
+        do { _ = try Format(flac: layout); preconditionFailure() } catch LocalError.format { }
+        layout.frames = 1703
+        let format = try Format(flac: layout)
+        let blocks = FlacBlocks()
+        let first = blocks.attempt
+        let source = (0..<(1703 * 6)).map { UInt8(truncatingIfNeeded: $0) }
+        let produce: @Sendable (FlacBlocks.Sink) -> Bool = { sink in
+            source.withUnsafeBufferPointer { bytes in
+                // Start halfway through a source callback, then split across
+                // a 100 ms block and issue a short final block.
+                sink.write(frame: 100, bytes: bytes.baseAddress! + 600, count: 797) &&
+                    sink.write(frame: 897, bytes: bytes.baseAddress! + 5382, count: 806)
+            }
+        }
+        var combined = [UInt8]()
+        for frame: UInt64 in [100, 900, 1700] {
+            let chunk = try await blocks.read(format, frame: frame, attempt: first,
+                                              failed: { preconditionFailure() }, decode: produce)
+            precondition(chunk.count == (frame == 1700 ? 18 : 4800))
+            combined += chunk
+        }
+        precondition(combined.elementsEqual(source.dropFirst(600)))
+        blocks.invalidate()
+
+        // Hold the final data until the decoder accepts EOF, including
+        // when the final quantum is exactly 100 ms.
+        for mode in 0...3 {
+            let attempt = blocks.attempt
+            let failed = DispatchSemaphore(value: 0)
+            do {
+                _ = try await blocks.read(format, frame: 903, attempt: attempt, failed: { failed.signal() }) { sink in
+                    source.withUnsafeBufferPointer { bytes in
+                        switch mode {
+                        case 0: return sink.write(frame: 904, bytes: bytes.baseAddress!, count: 799)
+                        case 1: return sink.write(frame: 903, bytes: bytes.baseAddress!, count: 801)
+                        case 2: return sink.write(frame: 903, bytes: bytes.baseAddress!, count: 799)
+                        default:
+                            precondition(sink.write(frame: 903, bytes: bytes.baseAddress!, count: 800))
+                            return false
+                        }
+                    }
+                }
+                preconditionFailure("Released invalid final block")
+            } catch is CancellationError { }
+            try await waitUntil { failed.wait(timeout: .now()) == .success }
+        }
+
+        // Simulate one blocked range. A burst of seeks must replace the
+        // pending decode without running obsolete work or retiring the grant.
+        let entered = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        let key = blocks.attempt
+        let pending = Task {
+            try await blocks.read(format, frame: 0, attempt: key, failed: { preconditionFailure() }) { sink in
+                entered.signal()
+                precondition(resume.wait(timeout: .now() + 5) == .success)
+                return produce(sink)
+            }
+        }
+        try await waitUntil { entered.wait(timeout: .now()) == .success }
+        blocks.invalidate()
+        do { _ = try await pending.value; preconditionFailure() } catch is CancellationError { }
+        for _ in 1...100 {
+            let stale = blocks.attempt
+            let cancelled = Task {
+                try await blocks.read(format, frame: 1, attempt: stale,
+                                      failed: { preconditionFailure() }) { _ in preconditionFailure() }
+            }
+            await Task.yield()
+            blocks.invalidate()
+            do { _ = try await cancelled.value; preconditionFailure() } catch is CancellationError { }
+        }
+        resume.signal()
+        let current = blocks.attempt
+        let prefix = try await blocks.read(format, frame: 100, attempt: current,
+                                          failed: { preconditionFailure() }, decode: produce)
+        precondition(prefix.elementsEqual(source[600..<5400]))
+        // Cancel without demanding the pending second block. Confirm that the
+        // suspended producer was released by starting a new tail-only decode.
+        blocks.invalidate()
+        let last = try await blocks.read(format, frame: 1702, attempt: blocks.attempt,
+                                         failed: { preconditionFailure() }) { sink in
+            source.withUnsafeBufferPointer { sink.write(frame: 1702, bytes: $0.baseAddress!, count: 1) }
+        }
+        precondition(last.elementsEqual(source.prefix(6)))
+        print("PASS FLAC block framing, terminal EOF, cancellation, 100 seeks and fresh tail")
+    }
+
+    private static func silentBlock(_ decoder: Decoder) async throws -> Int {
+        let block = try await decoder.next()
+        let count = Int(block.frameLength)
+        precondition(block.format.channelCount == 2 && block.format.sampleRate == 44100)
+        for channel in 0...1 {
+            let plane = UnsafeBufferPointer(start: block.floatChannelData![channel], count: count)
+            precondition(plane.allSatisfy { $0 == 0 })
+        }
+        return count
+    }
+
+    // Exercise the real MPX1 reader, FLAC decoder and planar conversion.
+    // StreamOutput observes retirement only. No output hardware is involved.
+    private static func progressiveFlac() async throws {
+        for bits in [16, 24] {
+            // Five complete FLAC blocks fit in three or four ranges. Hold
+            // the next range needed by the fifth 100 ms PCM buffer. The
+            // first exchange was a separate metadata probe at offset zero.
+            let held = bits == 16 ? 5 : 6
+            for malformed in [false, true] {
+                let channel = try StreamScript(10, hold: held, fail: malformed ? held : nil,
+                                               flac: bits, longFlac: true)
+                let output = StreamOutput()
+                let player = ListenerPlayer(output: output)
+                await player.connect(channel, label: "Synthetic")
+                await player.select(player.rows[0])
+                guard let stream = player.stream else { throw LocalError.format }
+                precondition(stream.format.frames == 49152 && stream.format.bits == bits)
+                let size = bits == 16 ? 196770 : 295074
+                precondition(stream.recording.bytes == size)
+                let offsets = [UInt64(0)] + stride(from: 0, to: size, by: 32768).map { UInt64($0) }
+                let decoder = Decoder(stream: stream, start: 0)
+                var delivered = 0
+                for _ in 0..<4 {
+                    let count = try await silentBlock(decoder)
+                    precondition(count == 4410)
+                    delivered += count
+                }
+                let pending = Task { try await silentBlock(decoder) }
+                try await waitUntil { channel.offsets.count == held }
+                precondition(held < offsets.count && channel.offsets.elementsEqual(offsets.prefix(held)))
+                precondition(delivered == 17640 && channel.active)
+                channel.release.signal()
+                if malformed {
+                    do { _ = try await pending.value; preconditionFailure("Accepted incomplete MPX1 trailer") }
+                    catch { }
+                    try await waitUntil { player.phase == .failed }
+                    precondition(!channel.active && channel.offsets.count == held && output.stops == 1)
+                    precondition(!player.connected && player.stream == nil)
+                } else {
+                    let fifth = try await pending.value
+                    precondition(fifth == 4410)
+                    delivered += fifth
+                    while delivered < 49152 {
+                        let count = try await silentBlock(decoder)
+                        precondition(count == min(4410, 49152 - delivered))
+                        delivered += count
+                    }
+                    precondition(delivered == 49152 && channel.active && channel.offsets == offsets)
+                }
+                player.stop()
+            }
+        }
+        print("PASS progressive FLAC 16/24, four PCM buffers before tail, full decode and malformed-range retirement")
+    }
+
+    private static func flacIntegration() async throws {
+        for bits in [16, 24] {
+            for truncated in [false, true] {
+                let channel = try StreamScript(7, flac: bits, truncated: truncated)
+                let player = ListenerPlayer(output: StreamOutput())
+                await player.connect(channel, label: "Synthetic")
+                let row = player.rows[0]
+                await player.select(row)
+                if !mpx_stream_flac_available() {
+                    precondition(!row.playable && player.phase == .results && channel.requestCount == 3)
+                    player.stop()
+                    continue
+                }
+                guard let stream = player.stream else { throw LocalError.format }
+                precondition(stream.format.frames == 4096 && stream.format.bits == bits)
+                let decoder = Decoder(stream: stream, start: 0)
+                if truncated {
+                    do { _ = try await decoder.next(); preconditionFailure("Truncated FLAC accepted") } catch { }
+                    try await waitUntil { player.phase == .failed }
+                    precondition(!channel.active)
+                } else {
+                    let block = try await decoder.next()
+                    precondition(block.frameLength == 4096)
+                    for channel in 0...1 {
+                        let plane = UnsafeBufferPointer(start: block.floatChannelData![channel], count: 4096)
+                        precondition(plane.allSatisfy { $0 == 0 })
+                    }
+                    player.pause()
+                    player.seek(stream.format.lastFrameSeconds, selection: row.id)
+                    player.play()
+                    let last = try await Decoder(stream: stream, start: 4095).next()
+                    precondition(last.frameLength == 1 && last.floatChannelData![1][0] == 0)
+                    precondition(channel.offsets == [0, 0, 0])
+                }
+                player.stop()
+            }
+        }
+        if mpx_stream_flac_available() {
+            try await progressiveFlac()
+            for malformed in [false, true] {
+                let channel = try StreamScript(9, hold: 2, fail: malformed ? 2 : nil, flac: 16)
+                let player = ListenerPlayer(output: StreamOutput())
+                await player.connect(channel, label: "Replacement")
+                await player.select(player.rows[0])
+                guard let stream = player.stream else { throw LocalError.format }
+                let decode = Decoder(stream: stream, start: 0)
+                let pending = Task { try await decode.next().frameLength }
+                try await waitUntil { channel.offsets.count == 2 }
+                player.pause()
+                let fresh = Decoder(stream: stream, start: 4095)
+                channel.release.signal()
+                do { _ = try await pending.value; preconditionFailure("Stale output") } catch { }
+                if malformed {
+                    do { _ = try await fresh.next(); preconditionFailure("Reused failed channel") } catch { }
+                    try await waitUntil { player.phase == .failed }
+                    precondition(!channel.active && channel.offsets.count == 2)
+                } else {
+                    let last = try await fresh.next()
+                    precondition(last.frameLength == 1 && channel.active && channel.offsets.count == 3)
+                }
+                player.stop()
+            }
+        }
+        print(mpx_stream_flac_available() ? "PASS synthetic FLAC decode, seek and truncation" :
+                  "PASS unavailable FLAC refused before preparation")
+    }
+
     static func run() async throws {
+        try await flacBlocks()
+        try await flacIntegration()
         try await selectionCancellation()
         let output = StreamOutput()
         let player = ListenerPlayer(output: output)

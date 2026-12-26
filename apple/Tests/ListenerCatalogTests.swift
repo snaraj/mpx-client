@@ -207,7 +207,12 @@ enum ListenerCatalogTests {
         let all = try session.search("")
         precondition(empty.isEmpty && all.count == 32)
         let rows = try session.search("")
-        precondition(rows.count == 3 && rows[0].playable && !rows[1].playable && !rows[2].playable)
+        precondition(rows.count == 3 && rows[0].playable && !rows[1].playable)
+        precondition(rows[2].playable == mpx_stream_flac_available())
+        if !mpx_stream_flac_available() {
+            do { _ = try session.prepare(rows[2]); preconditionFailure() }
+            catch ListenerCatalogError.unsupported { }
+        }
         precondition(rows[2].title == "Untitled recording")
         do { _ = try session.prepare(rows[1]); preconditionFailure() }
         catch ListenerCatalogError.unsupported { }

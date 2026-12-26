@@ -250,11 +250,13 @@ retired grants never trigger a restart. Neither test-only profile in
 
 Selection compares the prepared detail with the original copy, version,
 format, length and any digest present in the search. Rendering requires
-a full digest and an independently parsed WAV layout with matching parameters.
+a full digest and a matching, independently parsed layout. The default
+build plays WAV. An optional [Apple FLAC adapter](apple.md#listener-audio-formats)
+also checks the format and known frame count on every decode.
 
 The [stream bridge](../src/apple/stream.rs) borrows a synchronous callback
 for the duration of each decoder operation. It holds no Swift pointer
-between calls. A 64-byte buffered probe covers ordinary 44-byte headers
+between calls. For WAV, a 64-byte probe covers ordinary 44-byte headers
 and a small padded chunk. Larger layouts use further bounded reads.
 Recheck the complete binding and data bounds before absolute frame reads.
 The first buffer is never saved as a complete recording. The native host
@@ -262,6 +264,12 @@ owns the channel generation, checks it on both sides of a request and
 stops scheduled output on retirement. A seek invalidates the previous
 attempt and any pending replacement. Allow at most one request in flight
 and one pending read. Drop an obsolete reply even on a successful exchange.
+For FLAC, reject a failed exchange or malformed response even after a
+seek. Validate a successful obsolete reply before discarding the result.
+Check the live attempt even while skipping decoded frames on a seek.
+The synchronous PCM callback borrows at most 16 KiB through return.
+Success requires exact frame counts and full input consumption. The
+host checks the grant again when queuing output and during final drain.
 
 For Mac qualification only, a manually injected child adapter checks
 each range against known synthetic bytes. Its test host must verify the

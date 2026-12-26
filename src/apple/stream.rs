@@ -1,5 +1,7 @@
 //! A callback is borrowed for one operation, never retained in a handle.
 //! Keep only the probed layout and its immutable selection in the caller.
+mod flac;
+
 use crate::playlist::{Prepared, Source};
 use crate::renderer::{Format, Wave};
 use crate::stream::{Channel, RangeReader, Request};
@@ -61,11 +63,11 @@ impl Binding {
 
     // SAFETY: callback and context must stay valid until the reader drops,
     // honoring the authenticated single-flight exchange contract in C.
-    unsafe fn reader(
+    unsafe fn observer(
         &self,
         context: *mut c_void,
         exchange: Option<Exchange>,
-    ) -> Option<RangeReader<'_, Observer<'_>>> {
+    ) -> Option<Observer<'_>> {
         fn text(field: &[u8]) -> Option<&str> {
             Some(std::str::from_utf8(field).ok()?.trim_end_matches('\0'))
         }
@@ -88,14 +90,24 @@ impl Binding {
             sha256: text(&self.sha256)?,
             bytes: self.bytes,
         };
-        let channel = Observer {
+        Some(Observer {
             detail,
             context,
             exchange: exchange?,
-        };
+        })
+    }
+
+    // SAFETY: same single-flight callback and context contract as observer().
+    unsafe fn reader(
+        &self,
+        context: *mut c_void,
+        exchange: Option<Exchange>,
+    ) -> Option<RangeReader<'_, Observer<'_>>> {
+        // SAFETY: callback and context remain valid until reader drop.
+        let channel = unsafe { self.observer(context, exchange) }?;
         // Each reader lives only for this call. The native observer owns
         // retirement across calls and must interrupt a pending exchange.
-        RangeReader::new(detail, channel)
+        RangeReader::new(channel.detail, channel)
             .ok()
             .map(|(reader, _)| reader)
     }
@@ -217,7 +229,7 @@ pub unsafe extern "C" fn mpx_stream_read(
             Binding::copy_from(server, library, track, sha256, bytes),
         )
     };
-    if binding != Some(layout.binding) {
+    if layout.data_start == 0 || binding != Some(layout.binding) {
         return -1;
     }
     // SAFETY: reader and callback both end inside the enclosing read.
