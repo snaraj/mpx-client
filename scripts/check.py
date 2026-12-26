@@ -33,6 +33,8 @@ def source():
     for flags in [[], ["--no-default-features"]]:
         cargo("clippy", "--all-targets", *flags, "--", "-D", "warnings")
         cargo("test", *flags)
+    if sys.platform == "darwin":
+        cargo("clippy", "--features", "apple", "--all-targets", "--", "-D", "warnings")
     print("PASS mpx/source", flush=True)
 
 
@@ -80,6 +82,13 @@ def profiles():
         linked = output("otool", "-L", binary)
         require(("AudioToolbox.framework" in linked) == (name == "player"), "renderer linkage")
         print(name, binary.stat().st_size, "bytes", flush=True)
+    subprocess.run(["apple/build", "mac"], check=True)
+    require(output("lipo", "-archs", "target/apple/MPX") == "arm64", "native Mac shell")
+    print("Native shell", Path("target/apple/MPX").stat().st_size, "bytes")
+    for triple in ["aarch64-apple-ios", "aarch64-apple-ios-sim"]:
+        cargo("build", "--lib", "--features", "apple", "--release", "--target", triple)
+        archive = Path("target", triple, "release/libmpx_client.a")
+        require(output("lipo", "-archs", archive) == "arm64", triple)
     print("PASS mpx/arm64", flush=True)
 
 
@@ -89,7 +98,7 @@ def package():
     for name in ["controller", "player"]:
         entries = {"mpx": Path("target", name, "release/mpx"), "README.md": Path("README.md"),
                    "CHANGELOG.md": Path("CHANGELOG.md")}
-        for doc in map(Path, ["AGENTS.md", "docs/contract.md", "docs/renderer.md",
+        for doc in map(Path, ["AGENTS.md", "docs/contract.md", "docs/renderer.md", "docs/apple.md",
                               "fixtures/alpha6.jsonl", "fixtures/listener-v1-proposal.jsonl"]):
             entries[doc.as_posix()] = doc
         archive = Path("target", f"{name}.tar")
@@ -108,6 +117,11 @@ def package():
                         and tar.extractfile(member).read() == entries[member.name].read_bytes(),
                         "package mismatch")
         print(name, "archive", archive.stat().st_size, sha256(archive.read_bytes()).hexdigest())
+    import plistlib
+    for path in ["apple/Info.plist", "apple/MPX.xcodeproj/project.pbxproj"]:
+        subprocess.run(["plutil", "-lint", path], check=True)
+    info = plistlib.loads(Path("apple/Info.plist").read_bytes())
+    require(info["UIBackgroundModes"] == ["audio"], "background entitlement")
     print("PASS mpx/manifests", flush=True)
 
 
@@ -115,6 +129,11 @@ def playback():
     result = output("cargo", "test", "--offline", "--locked", "--test", "renderer",
                     "--", "--ignored", "--exact", "host_drain")
     require("test host_drain ... ok" in result and "1 passed" in result, "no host drain")
+    subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "tests/apple_bridge.c",
+                    "target/release/libmpx_client.a", "-framework", "AudioToolbox", "-framework",
+                    "CoreFoundation", "-framework", "Security", "-o", "target/apple/bridge"], check=True)
+    subprocess.run(["target/apple/bridge"], check=True)
+    subprocess.run(["apple/build", "test", "--output"], check=True, timeout=180)
     print("PASS mpx/playback", flush=True)
 
 

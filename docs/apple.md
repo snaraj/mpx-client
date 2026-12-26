@@ -115,3 +115,19 @@ expiry, independent of host test results. Use approved nonpersonal files.
   device. Record action latency, dropped frames and battery change.
 - Keep simulator checks, physical-device listening and measured audio
   continuity separate. The local WAV test does not qualify connected playback.
+
+## Search scale baseline
+
+Run `sh scripts/apple-filter.sh` to exercise the same title, artist and
+album predicate as the native library in an optimized host process. Each
+synthetic album has a single unique track. A fixed search has one match in
+the last album. For each size report the first filter separately, then 20
+warm trials using nearest-rank percentiles and count every mismatch. The
+first number per size measures the first pass on a prepared array. It
+excludes dataset construction and app launch. No media, artwork, disk
+fetch, scrolling or visible rendering is measured. The larger arrays are
+deliberate stress inputs outside the current local store's 500-item cap.
+
+For a free local development install, Apple currently specifies seven days
+per personal-team profile. See [Apple's device limits and renewal steps](https://developer.apple.com/help/account/basics/about-your-developer-account).
+Keep the project private. Do not sign up for a paid program or cloud builds.
