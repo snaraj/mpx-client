@@ -1,0 +1,201 @@
+"use strict";
+
+// Only inspect the RIFF envelope and optional display labels. The browser
+// handles decoding, sample formats, duration and audio output.
+const trackLimit = 500;
+const byteLimit = 2 * 1024 ** 3;
+
+function cleanLabel(s) {
+    return s.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, "").trim().slice(0, 160);
+}
+
+async function recording(file) {
+    if (!/\.wave?$/i.test(file.name) || file.size < 44 || file.size > byteLimit / 4) return null;
+    const view = new DataView(await file.slice(0, 65536).arrayBuffer());
+    const text = new TextDecoder();
+    const read = (offset, count) => text.decode(new Uint8Array(view.buffer, offset, count));
+    if (read(0, 4) !== "RIFF" || read(8, 4) !== "WAVE" || view.getUint32(4, true) + 8 !== file.size) return null;
+
+    const stem = cleanLabel(file.name.replace(/\.wave?$/i, ""));
+    const parts = stem.split(" - ");
+    const labels = {title: stem || "Untitled", artist: "", album: ""};
+    if (parts.length >= 3) {
+        labels.artist = parts[0];
+        labels.album = parts[1];
+        labels.title = parts.slice(2).join(" - ") || labels.title;
+    }
+
+    // Never scan samples for tag text. Stop at an incomplete chunk.
+    function* chunks(start, end) {
+        for (let i = start; i + 8 <= end;) {
+            const size = view.getUint32(i + 4, true);
+            if (i + 8 + size > end) break;
+            yield [read(i, 4), i + 8, size];
+            i += 8 + size + (size % 2);
+        }
+    }
+    const names = new Map([["IART", "artist"], ["INAM", "title"], ["IPRD", "album"]]);
+    for (const [kind, start, length] of chunks(12, view.byteLength)) {
+        if (kind !== "LIST" || length < 4 || read(start, 4) !== "INFO") continue;
+        for (const [tag, offset, size] of chunks(start + 4, start + length)) {
+            if (!names.has(tag) || size > 512) continue;
+            const value = cleanLabel(read(offset, size).split("\0", 1)[0]);
+            if (value && !value.includes("\ufffd")) labels[names.get(tag)] = value;
+        }
+        break;
+    }
+    return {file, ...labels};
+}
+
+function matches(track, query) {
+    const needle = query.trim().toLocaleLowerCase();
+    return [track.title, track.album, track.artist].some(label => label.toLocaleLowerCase().includes(needle));
+}
+
+async function readBatch(selection, tracks) {
+    if (selection.length > 32 || selection.length + tracks.length > trackLimit) return null;
+    // A picker clears its live list on reset and a drop loses it on return.
+    // Freeze both the files and their count before the first asynchronous read.
+    const files = Array.from(selection);
+    const accepted = [];
+    let bytes = tracks.reduce((sum, track) => sum + track.file.size, 0);
+    for (const file of files) {
+        if (bytes + file.size > byteLimit) continue;
+        try {
+            const track = await recording(file);
+            if (!track) continue;
+            accepted.push(track);
+            bytes += file.size;
+        } catch {
+            // A selected file may disappear during a batch.
+        }
+    }
+    return {accepted, skipped: files.length - accepted.length};
+}
+
+// References distinguish repeated entries, even when both use the same File.
+// A different media element per selection isolates late browser events.
+class LocalDeck {
+    entries = [];
+    current = null;
+    phase = "idle";
+    media = null;
+    #intent = null;
+
+    constructor(open, update) {
+        this.open = open;
+        this.update = update;
+    }
+
+    get active() { return this.phase === "starting" || this.phase === "playing"; }
+
+    append(track) {
+        if (this.entries.length >= trackLimit) return null;
+        const entry = {track};
+        this.entries.push(entry);
+        return entry;
+    }
+
+    move(entry, delta) {
+        const i = this.entries.indexOf(entry);
+        const j = i + delta;
+        if (i < 0 || j < 0 || j >= this.entries.length || Math.abs(delta) !== 1) return;
+        [this.entries[i], this.entries[j]] = [this.entries[j], entry];
+    }
+
+    remove(entry) {
+        const i = this.entries.indexOf(entry);
+        if (i >= 0 && entry !== this.current) this.entries.splice(i, 1);
+    }
+
+    #retire() {
+        this.#intent = null;
+        const previous = this.media;
+        this.media = null;
+        if (previous) previous.release();
+    }
+
+    stop() {
+        this.#retire();
+        this.current = null;
+        this.phase = "idle";
+        this.update();
+    }
+
+    #failed() {
+        this.#retire();
+        this.phase = "failed";
+        this.update();
+    }
+
+    select(entry, start = true) {
+        if (!this.entries.includes(entry)) return;
+        this.#retire();
+        this.current = entry;
+        this.phase = "paused";
+        try {
+            this.media = this.open(entry.track.file);
+        } catch {
+            this.#failed();
+            return;
+        }
+        const media = this.media;
+        const audio = media.audio;
+        audio.onended = () => {
+            if (this.media === media && audio.ended && this.active) this.next();
+        };
+        audio.onerror = () => {
+            if (this.media === media) this.#failed();
+        };
+        audio.onpause = () => {
+            if (this.media !== media || audio.ended || !audio.paused || !this.active) return;
+            this.#intent = null;
+            this.phase = "paused";
+            this.update();
+        };
+        if (start) this.toggle();
+        else this.update();
+    }
+
+    next() {
+        if (!this.current) return;
+        const following = this.entries[this.entries.indexOf(this.current) + 1];
+        if (following) this.select(following, this.active);
+        else this.stop();
+    }
+
+    toggle() {
+        if (!this.media) {
+            this.select(this.current || this.entries[0]);
+            return;
+        }
+        const audio = this.media.audio;
+        if (this.active) {
+            this.#intent = null;
+            this.phase = "paused";
+            audio.pause();
+            this.update();
+            return;
+        }
+        const intent = this.#intent = {};
+        this.phase = "starting";
+        this.update();
+        audio.play().then(() => {
+            if (this.#intent !== intent) return;
+            this.phase = audio.paused ? "paused" : "playing";
+            this.update();
+        }).catch(() => {
+            if (this.#intent === intent) this.#failed();
+        });
+    }
+
+    seek(entry, seconds) {
+        if (!this.media || entry !== this.current || !Number.isFinite(seconds)) return;
+        const audio = this.media.audio;
+        if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+        audio.currentTime = Math.max(0, Math.min(audio.duration, seconds));
+    }
+}
+
+// Load as a classic script for local files. Node uses the same logic in tests.
+if (typeof module !== "undefined") module.exports = {LocalDeck, matches, recording, readBatch};
