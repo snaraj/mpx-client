@@ -49,7 +49,14 @@ actor Decoder {
 }
 
 @MainActor
-final class Output {
+protocol PlaybackOutput: AnyObject {
+    var position: Double? { get }
+    func stop(discardGraph: Bool)
+    func play(path: URL, format: Format, seconds: Double, notify: @escaping (Output.Event) -> Void)
+}
+
+@MainActor
+final class Output: PlaybackOutput {
     enum Event { case started(String), ended, failed }
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
@@ -71,22 +78,30 @@ final class Output {
         return Double(cursor) / Double(rate)
     }
 
-    func stop() {
+    func stop(discardGraph: Bool = false) {
         id = UUID()
         event = nil
-        node?.stop()
-        engine?.stop()
+        // Detach before calling into the system. A reentrant notification
+        // must never stop or query the same node twice.
+        let previousNode = node
+        let previousEngine = engine
         engine = nil
         node = nil
         reader = nil
         queued = 0
         started = false
         filling = false
+        if !discardGraph {
+            previousNode?.stop()
+            previousEngine?.stop()
+        }
     }
 
     func play(path: URL, format: Format, seconds: Double, notify: @escaping (Event) -> Void) {
-        stop()
-        let token = id
+        // The player retires the old graph before changing the queue.
+        // No implicit stop here can swallow a synchronous interruption.
+        let token = UUID()
+        id = token
         event = notify
         rate = format.rate
         frames = format.frames
@@ -102,7 +117,10 @@ final class Output {
                 #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback)
+                // Session changes may deliver a route notification inline.
+                guard id == token else { return }
                 try session.setActive(true)
+                guard id == token else { return }
                 #endif
                 // AVAudioPlayerNode raises an Objective-C exception if system
                 // audio components are unavailable (for example in a build sandbox).
@@ -149,6 +167,7 @@ final class Output {
                     guard engine.isRunning else { throw LocalError.output }
                 } else {
                     try engine.start()
+                    guard token == id else { return }
                     started = true
                     node.play()
                     let out = engine.outputNode.outputFormat(forBus: 0)

@@ -41,6 +41,13 @@ channels separately from the source format. The OS may resample.
 Gapless transitions, acoustic onset, external DAC output and underrun counts
 are unqualified.
 
+On iPhone, interruption, unplug or loss of a suitable output pauses the
+selected occurrence even during preparation. An interruption ending, a
+replacement route or a media-services reset never starts playback. Press
+Play on the player with the paused title or use the system Play command
+when the output is available again. A media-services loss or reset
+discards the invalid audio graph and uses the last sampled position.
+
 An exclusive file lock covers restoration and all saves in a library. A
 second launch using the same folder reports that the library is busy. Exit
 the first player before reopening. The lock releases automatically when
@@ -92,7 +99,15 @@ target/apple/native-test --output
 The default test uses isolated synthetic files and exercises 16/24-bit PCM
 conversion, seek, copy isolation, rejected inputs, duplicate selection,
 reorder, cancellation, paused recovery and 1,000 seeded queue and seek
-operations. Reported model timings include snapshot validation. They exclude
+operations. A deterministic output double exercises both preparation and
+playback for interruption, unplug, loss of output, media-services loss and
+reset. It sends late start, end and failure callbacks, including after an
+explicit restart of the same occurrence. Four further orderings cover
+unplug during Next, selection and seek, plus output failure before a
+services-lost event. Each checks the saved cursor and selected duplicate.
+These checks cover the player
+model. System notification delivery and audible routing still require a
+phone. Reported model timings include snapshot validation. They exclude
 screen rendering and asynchronous disk writes. Use `--preview` on a Mac to
 produce offscreen SwiftUI views in `target/apple/` using synthetic display
 metadata. Inspect library, queue, details, compact and accessibility layouts.
