@@ -12,7 +12,7 @@ final class ListenerPlayer {
         case idle = "Disconnected", browsing = "Searching", results = "Choose a recording"
         case preparing = "Checking recording", buffering = "Buffering", playing = "Playing"
         case paused = "Paused", ended = "Finished", stopped = "Stopped"
-        case failed = "Stream unavailable. Select the source again."
+        case failed = "Session ended. Results may be incomplete. Select the source again."
     }
     private let output: any ListenerOutput
     private var channel: (any ListenerChannel)?
@@ -23,12 +23,12 @@ final class ListenerPlayer {
     #endif
     private var playback = UUID()
     private(set) var phase = Phase.idle
-    private(set) var rows: [ListenerRow] = []
+    private(set) var page: ListenerPage?
+    var rows: [ListenerRow] { page?.rows ?? [] }
     private(set) var stream: ListenerStream?
     private(set) var position: Double = 0
     private(set) var route: String?
     private(set) var label = ""
-    private(set) var queryIssue = false
     var active: Bool { phase == .playing || phase == .buffering }
     var connected: Bool { channel != nil }
 
@@ -53,24 +53,31 @@ final class ListenerPlayer {
                 self.stop(.failed)
             }
         }
-        await search("", source: key)
+        await load(.search(""), source: key, displayed: nil)
     }
 
-    func search(_ query: String, source key: UUID) async {
-        guard generation == key, let source = channel, phase == .results || phase == .stopped else { return }
-        queryIssue = !ListenerCatalog.accepts(query)
-        guard !queryIssue else { return }
+    func load(_ action: ListenerPageRequest, source key: UUID, displayed: UUID?) async {
+        guard generation == key, let source = channel, phase == .results || phase == .stopped,
+              displayed == page?.id else { return }
+        switch action {
+        case .search(let query):
+            guard ListenerCatalog.accepts(query) else { return }
+        case .next(let origin), .previous(let origin), .first(let origin):
+            guard origin.id == displayed else { return }
+        }
         phase = .browsing
-        rows = []
+        page = nil
         do {
-            let (catalog, page) = try await ListenerWorker().run { [catalog] in
-                let current = try catalog ?? ListenerCatalog(channel: source)
-                return (current, try current.search(query))
-            }
+            let (current, result) = try await withTaskCancellationHandler {
+                try await ListenerWorker().run { [catalog] in
+                    let current = try catalog ?? ListenerCatalog(channel: source)
+                    return (current, try current.load(action))
+                }
+            } onCancel: { source.cancel() }
             guard generation == key else { return }
             guard source.active, !Task.isCancelled else { stop(.failed); return }
-            self.catalog = catalog
-            rows = page
+            catalog = current
+            page = result
             phase = .results
         } catch {
             if generation == key { stop(.failed) }
@@ -82,7 +89,7 @@ final class ListenerPlayer {
               rows.contains(where: { $0.id == row.id }) else { return }
         let key = generation
         phase = .preparing
-        rows = []
+        page = nil
         self.catalog = nil
         do {
             let recording = try await ListenerWorker().run { try catalog.prepare(row) }
@@ -170,11 +177,10 @@ final class ListenerPlayer {
         channel = nil
         stream = nil
         catalog = nil
-        rows = []
+        page = nil
         phase = reason
         route = nil
         position = 0
-        queryIssue = false
         label = ""
         old?.cancel()
         if playing {
@@ -203,14 +209,12 @@ struct ListenerShelf: View {
                 Text("MPX").font(.largeTitle.bold())
                 if player.connected { Text(player.label).font(.title2) }
                 Text(player.phase.rawValue).foregroundStyle(citrus)
-                if player.phase == .results {
-                    ListenerSearch(player: player, source: player.generation).id(player.generation)
-                    if player.queryIssue { Text("Use up to 256 characters on one line.") }
-                    if player.rows.isEmpty { Text("No matching recordings.") }
-                    if player.rows.count == ListenerCatalog.pageSize {
-                        Text("Showing the first 32 matches. Refine your search for more.")
-                    }
-                    ForEach(player.rows) { row in
+                if player.phase == .results, let page = player.page {
+                    let source = player.generation
+                    ListenerSearch(player: player, source: source, page: page).id(page.id)
+                    if page.sourceTagsOnly { Text("Edits unavailable. Showing original tags.") }
+                    if page.rows.isEmpty { Text("No matching recordings.") }
+                    ForEach(page.rows) { row in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(row.title).font(.headline)
                             Text([row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -259,17 +263,44 @@ struct ListenerShelf: View {
 private struct ListenerSearch: View {
     let player: ListenerPlayer
     let source: UUID
-    @ViewState private var query = ""
+    let page: ListenerPage
+    @ViewState private var query: String
+
+    init(player: ListenerPlayer, source: UUID, page: ListenerPage) {
+        self.player = player
+        self.source = source
+        self.page = page
+        _query = ViewState(initialValue: page.query)
+    }
 
     var body: some View {
         HStack {
-            TextField("Search the server", text: $query).onSubmit { search() }
-            Button("Search") { search() }
+            TextField("Search the server", text: $query).onSubmit { submit(.search(query)) }
+            Button("Search") { submit(.search(query)) }.frame(minHeight: 44)
+        }
+        if !ListenerCatalog.accepts(query) { Text("Use up to 256 characters on one line.") }
+        if page.restarted { Text("The library changed. Results restarted at page 1.") }
+        if !query.utf8.elementsEqual(page.query.utf8) {
+            Text("Showing previous results until you search.")
+            Button("Restore search") { query = page.query }.frame(minHeight: 44)
+        } else if page.number > 1 || page.hasNext {
+            Text("Page \(page.number)").font(.headline).accessibilityAddTraits(.isHeader)
+            ViewThatFits(in: .horizontal) {
+                HStack { controls }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading) { controls }
+            }.buttonStyle(.bordered).controlSize(.large)
         }
     }
 
-    private func search() {
-        let text = query
-        Task { await player.search(text, source: source) }
+    @ViewBuilder private var controls: some View {
+        if page.number > 2 || (page.number > 1 && !page.hasPrevious) {
+            Button("First") { submit(.first(page)) }
+        }
+        if page.hasPrevious { Button("Previous") { submit(.previous(page)) } }
+        if page.hasNext { Button("Next") { submit(.next(page)) } }
+    }
+
+    private func submit(_ action: ListenerPageRequest) {
+        Task { await player.load(action, source: source, displayed: page.id) }
     }
 }

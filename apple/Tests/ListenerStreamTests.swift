@@ -17,13 +17,16 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
     private var next = 0
     private var trace: [UInt64] = []
     private let hold: Int?
+    private let holdPage: Bool
+    var requestCount: Int { lock.withLock { next } }
     private let fail: Int?
     let release = DispatchSemaphore(value: 0)
 
     var active: Bool { lock.withLock { live } }
     var offsets: [UInt64] { lock.withLock { trace } }
 
-    init(_ server: UInt64, hold: Int? = nil, fail: Int? = nil) throws {
+    init(_ server: UInt64, hold: Int? = nil, fail: Int? = nil, holdPage: Bool = false) throws {
+        self.holdPage = holdPage
         self.server = server
         self.hold = hold
         self.fail = fail
@@ -38,7 +41,29 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
         let copy = envelope["result"] as! [String: Any]
         track = copy["id"] as! String
         digest = copy["sha256"] as! String
-        replies = try [response("playlist", 1), response("listener", 6), response("playlist", 3), detail]
+        var script = try [response("playlist", 1), response("listener", 6)]
+        let search = try response("playlist", 3)
+        if holdPage {
+            typealias Fields = [String: Any]
+            let root = try JSONSerialization.jsonObject(with: search) as! Fields
+            let row = ((root["result"] as! Fields)["items"] as! [Fields])[0]
+            func page(_ range: ClosedRange<Int>, _ next: Any) throws -> Data {
+                let items = range.map { index in
+                    var item = row
+                    if index <= 32 { item["id"] = String(format: "%032x", index) }
+                    item["seq"] = index
+                    return item
+                }
+                return try JSONSerialization.data(withJSONObject: ["ok": true, "result": ["items": items, "next": next]]) + Data([10])
+            }
+            var prepared = copy
+            prepared["seq"] = 33
+            let reply = try JSONSerialization.data(withJSONObject: ["ok": true, "result": prepared]) + Data([10])
+            script += try [page(1...32, 32), page(33...33, NSNull()), reply]
+        } else {
+            script += [search, detail]
+        }
+        replies = script
         var wave = Data("RIFF".utf8)
         func put<T: FixedWidthInteger>(_ n: T) {
             withUnsafeBytes(of: n.littleEndian) { wave.append(contentsOf: $0) }
@@ -75,6 +100,13 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
         let index = lock.withLock {
             defer { next += 1 }
             return next
+        }
+        if holdPage && index == 3 {
+            guard release.wait(timeout: .now() + 5) == .success else { throw LocalError.file }
+        }
+        if holdPage && index == 4 {
+            let fields = try JSONSerialization.jsonObject(with: request) as! [String: Any]
+            precondition(fields["op"] as? String == "detail" && fields["track"] as? String == track)
         }
         if index < replies.count { return replies[index] }
         let fields = try JSONSerialization.jsonObject(with: request) as! [String: Any]
@@ -130,13 +162,52 @@ enum ListenerStreamTests {
         }
         let output = StreamOutput()
         let player = ListenerPlayer(output: output)
+        // Hold the second page across a double tap, cancellation or
+        // replacement. A completed page must also invalidate delayed taps.
+        for scenario in 0...2 {
+            let paged = try StreamScript(5, holdPage: true)
+            await player.connect(paged, label: "Library")
+            let key = player.generation
+            guard let page = player.page, page.hasNext else { throw LocalError.format }
+            let turn = Task { await player.load(.next(page), source: key, displayed: page.id) }
+            try await waitUntil { paged.requestCount == 4 }
+            precondition(player.phase == .browsing && player.rows.isEmpty)
+            await player.load(.next(page), source: key, displayed: page.id)
+            if scenario == 0 {
+                paged.release.signal()
+            } else if scenario == 1 {
+                turn.cancel()
+            } else {
+                await player.connect(try StreamScript(6), label: "Replacement")
+            }
+            await turn.value
+            await player.load(.next(page), source: key, displayed: page.id)
+            await player.load(.search("old"), source: key, displayed: page.id)
+            await player.select(page.rows[0])
+            precondition(paged.requestCount == 4 && output.starts.isEmpty)
+            switch scenario {
+            case 0: precondition(player.page?.number == 2 && player.rows.count == 1 && paged.active)
+            case 1: precondition(!paged.active && player.phase == .failed && player.rows.isEmpty)
+            default: precondition(!paged.active && player.page?.number == 1 && player.label == "Replacement")
+            }
+        }
+        let browse = try StreamScript(7, holdPage: true)
+        let selected = StreamOutput()
+        let secondPage = ListenerPlayer(output: selected)
+        await secondPage.connect(browse, label: "Playback")
+        guard let visible = secondPage.page else { throw LocalError.format }
+        browse.release.signal()
+        await secondPage.load(.next(visible), source: secondPage.generation, displayed: visible.id)
+        await secondPage.select(secondPage.rows[0])
+        precondition(browse.requestCount == 6 && browse.offsets == [0] && selected.starts == [0])
+        secondPage.stop()
         let first = try StreamScript(1, hold: 2)
         await player.connect(first, label: "First")
         precondition(player.phase == .results && first.offsets.isEmpty && output.starts.isEmpty)
         let previous = player.generation
         let row = player.rows[0]
-        await player.search(String(repeating: "a", count: 257), source: previous)
-        precondition(player.queryIssue && player.rows[0].id == row.id && first.active)
+        await player.load(.search(String(repeating: "a", count: 257)), source: previous, displayed: player.page?.id)
+        precondition(player.rows[0].id == row.id && first.active && first.requestCount == 3)
         await player.select(row)
         guard let stream = player.stream else { throw LocalError.format }
         precondition(player.phase == .playing && first.offsets == [0])
@@ -164,7 +235,7 @@ enum ListenerStreamTests {
         player.pause()
         let second = try StreamScript(2, fail: 3)
         await player.connect(second, label: "Second")
-        await player.search("first only", source: previous)
+        await player.load(.search("first only"), source: previous, displayed: player.page?.id)
         await player.select(row)
         precondition(!first.active && player.phase == .results)
         await player.select(player.rows[0])

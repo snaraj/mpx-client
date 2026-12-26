@@ -233,10 +233,24 @@ grant, network, hardware output or phone playback.
 The [Apple catalog](../apple/Sources/ListenerCatalog.swift) takes one
 already authenticated read-only grant. Negotiate protocol 1 and check
 the bound library, session and observer scopes before searching. Return
-at most 32 results per search. A new query invalidates old rows. Selection
-compares the prepared detail with the original copy, version, format,
-length and any digest present in the search. Rendering requires a full
-digest and an independently parsed WAV layout with matching parameters.
+at most 32 results per page. Follow the [listener cursor contract](https://github.com/snaraj/mpx/issues/37#issuecomment-8091405868).
+Only a non-null `next` enables another page. Its value must equal the last
+sequence of a full page. Pass that value as the exclusive `after` with the
+same query. Store the last 64 starting cursors for back navigation, up to
+512 bytes of integer values. Fetch previous pages again and verify their
+end cursor. First returns to the beginning even after older cursors expire.
+
+Pin the catalog generation, optional display generation and source-only
+marker across pages. An empty continuation or changed revision discards
+the view and restarts once. A second change ends the session. The server
+does not lease a snapshot. A fresh page invalidates all earlier selections,
+including a return to the same page. Invalid cursors, malformed data and
+retired grants never trigger a restart. Neither test-only profile in
+[MPX #79](https://github.com/snaraj/mpx/issues/79) grants browsing.
+
+Selection compares the prepared detail with the original copy, version,
+format, length and any digest present in the search. Rendering requires
+a full digest and an independently parsed WAV layout with matching parameters.
 
 The [stream bridge](../src/apple/stream.rs) borrows a synchronous callback
 for the duration of each decoder operation. It holds no Swift pointer

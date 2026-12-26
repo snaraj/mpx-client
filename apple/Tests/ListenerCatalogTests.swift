@@ -40,6 +40,16 @@ private final class CatalogScript: ListenerChannel, @unchecked Sendable {
 }
 
 enum ListenerCatalogTests {
+    private static func fails(_ expected: ListenerCatalogError, at source: UInt = #line,
+                              _ operation: () throws -> Void) {
+        do {
+            try operation()
+            preconditionFailure("Accepted case at \(source)")
+        } catch {
+            precondition((error as? ListenerCatalogError) == expected, "Wrong error at \(source)")
+        }
+    }
+
     static func run() throws {
         func transcript(_ name: String) throws -> [Data] {
             let url = URL(fileURLWithPath: "fixtures/" + name + "-v1.jsonl")
@@ -58,16 +68,6 @@ enum ListenerCatalogTests {
             precondition(text.contains(from))
             return Data(text.replacingOccurrences(of: from, with: to).utf8)
         }
-        func fails(_ expected: ListenerCatalogError, at source: UInt = #line,
-                   _ operation: () throws -> Void) {
-            do {
-                try operation()
-                preconditionFailure("Accepted case at \(source)")
-            } catch {
-                precondition((error as? ListenerCatalogError) == expected, "Wrong error at \(source)")
-            }
-        }
-
         let slot = replace(snapshot, #""session":2"#, #""session":7"#)
         let alternate = CatalogScript([replace(playlist[1], #""session":2"#, #""session":7"#),
                                        slot, playlist[3], playlist[22]], library: "alternate", session: 7)
@@ -175,8 +175,10 @@ enum ListenerCatalogTests {
         let envelope = try JSONSerialization.jsonObject(with: page) as! Fields
         let result = envelope["result"] as! Fields
         let wav = (result["items"] as! [Fields])[0]
-        func makePage(_ items: [Fields], next: Any = NSNull()) throws -> Data {
-            try JSONSerialization.data(withJSONObject: ["ok": true, "result": ["items": items, "next": next]]) + Data([10])
+        func makePage(_ items: [Fields], next: Any = NSNull(), display: Any? = nil) throws -> Data {
+            var result: Fields = ["items": items, "next": next]
+            result["display_generation"] = display
+            return try JSONSerialization.data(withJSONObject: ["ok": true, "result": result]) + Data([10])
         }
         func item(_ n: Int) -> Fields {
             var copy = wav
@@ -223,5 +225,144 @@ enum ListenerCatalogTests {
             catch ListenerCatalogError.invalidReply { }
             precondition(!script.active)
         }
+
+        let query = "silence 猫"
+        func requests(_ script: CatalogScript, _ offsets: [Int]) throws {
+            let sent = script.requests.dropFirst(2)
+            precondition(sent.count == offsets.count)
+            for (line, offset) in zip(sent, offsets) {
+                var fields: Fields = ["op": "search", "protocol": 1, "query": query, "limit": 32]
+                if offset > 0 { fields["after"] = offset }
+                let expected = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys) + Data([10])
+                precondition(line == expected)
+            }
+        }
+
+        // Sparse sequences distinguish next from page size, row count and seq + 1.
+        let start = try makePage((1...32).map { item($0 * 3) }, next: 96)
+        let peer = try ListenerCatalog(channel: CatalogScript(handshake + [start]))
+        let foreign = try peer.load(.search(query))
+        for count in [0, 1, 31, 32, 33, 64, 65] {
+            let pages = try stride(from: 0, to: max(1, count), by: 32).map { offset in
+                let end = min(count, offset + 32)
+                let items = (offset..<end).map { item(($0 + 1) * 3) }
+                if end < count { return try makePage(items, next: end * 3) }
+                return try makePage(items)
+            }
+            let script = CatalogScript(handshake + pages + Array(pages.dropLast().reversed()))
+            let catalog = try ListenerCatalog(channel: script)
+            let first = try catalog.load(.search(query))
+            fails(.stale) { _ = try catalog.load(.next(foreign)) }
+            fails(.stale) { _ = try catalog.load(.previous(first)) }
+            var current = first
+            var offsets = [0]
+            for index in pages.indices {
+                if index > 0 {
+                    let old = current
+                    current = try catalog.load(.next(old))
+                    offsets.append(index * 96)
+                    // Replay the same rendered tap after the first request finished.
+                    fails(.stale) { _ = try catalog.load(.next(old)) }
+                    fails(.stale) { _ = try catalog.prepare(old.rows[0]) }
+                }
+                precondition(current.number == index + 1 && current.query == query && !current.restarted)
+                precondition(current.rows.count == min(32, count - index * 32))
+                precondition(current.hasPrevious == (index > 0) && current.hasNext == (index + 1 < pages.count))
+            }
+            fails(.stale) { _ = try catalog.load(.next(current)) }
+            for index in pages.indices.dropLast().reversed() {
+                current = try catalog.load(.previous(current))
+                precondition(current.number == index + 1 && current.hasNext && current.id != first.id)
+                offsets.append(index * 96)
+            }
+            if count > 32 { fails(.stale) { _ = try catalog.load(.next(first)) } }
+            try requests(script, offsets)
+            precondition(script.active)
+        }
+
+        // Valid drift discards that reply. The reloaded first page alone may be shown.
+        let stamp = String(repeating: "a", count: 64)
+        var changed = item(99), source = item(99), fresh = item(1)
+        changed["catalog_generation"] = different["catalog_generation"]
+        source["source_tags_only"] = true
+        fresh["title"] = "Reloaded"
+        different["title"] = "Reloaded"
+        var freshSource = fresh
+        freshSource["source_tags_only"] = true
+        let emptyPage = try makePage([])
+        let updated = try makePage([changed])
+        for (continuation, replacement) in try [
+            (updated, makePage([different])), (emptyPage, makePage([fresh])),
+            (makePage([item(99)], display: stamp), makePage([fresh], display: stamp)),
+            (makePage([source]), makePage([freshSource]))
+        ] {
+            let script = CatalogScript(handshake + [start, continuation, replacement])
+            let catalog = try ListenerCatalog(channel: script)
+            let first = try catalog.load(.search(query))
+            let reset = try catalog.load(.next(first))
+            precondition(reset.restarted && reset.number == 1 && reset.query == query && reset.id != first.id)
+            precondition(reset.rows.map(\.title) == ["Reloaded"] && !reset.hasNext && !reset.hasPrevious)
+            fails(.stale) { _ = try catalog.load(.next(first)) }
+            try requests(script, [0, 96, 0])
+        }
+        for endAt in [nil, 4, 5] as [Int?] {
+            let script = try CatalogScript(handshake + [start, updated, makePage([item(1)])], endAt: endAt)
+            let catalog = try ListenerCatalog(channel: script)
+            let first = try catalog.load(.search(query))
+            fails(endAt == nil ? .changed : .retired) { _ = try catalog.load(.next(first)) }
+            fails(.retired) { _ = try catalog.load(.search(query)) }
+            try requests(script, endAt == 4 ? [0, 96] : [0, 96, 0])
+            precondition(!script.active)
+        }
+
+        var untrusted = try [makePage([item(96)]), makePage([item(95)]), makePage([], next: 96),
+                             makePage([item(99)], next: 99), makePage([source, item(100)]),
+                             makePage([changed, item(100)]), makePage([source], display: stamp)]
+        for value in [false, 1, NSNull(), "true"] as [Any] {
+            source["source_tags_only"] = value
+            untrusted.append(try makePage([source]))
+        }
+        for value in [NSNull(), stamp.uppercased(), String(stamp.dropLast()), 1] as [Any] {
+            untrusted.append(try makePage([item(99)], display: value))
+        }
+        let second = (97...128).map(item)
+        for cursor in [0, 127, 129, true, "128", 128.5] as [Any] {
+            untrusted.append(try makePage(second, next: cursor))
+        }
+        for reply in untrusted {
+            let script = CatalogScript(handshake + [start, reply])
+            let catalog = try ListenerCatalog(channel: script)
+            let first = try catalog.load(.search(query))
+            fails(.invalidReply) { _ = try catalog.load(.next(first)) }
+            try requests(script, [0, 96])
+            precondition(!script.active)
+        }
+
+        for backToFirst in [false, true] {
+            let script = try CatalogScript(handshake + [start, makePage([item(99)]), makePage(full, next: 32)])
+            let catalog = try ListenerCatalog(channel: script)
+            let first = try catalog.load(.search(query))
+            fails(.stale) { _ = try catalog.load(.first(first)) }
+            let next = try catalog.load(.next(first))
+            fails(.invalidReply) { _ = try catalog.load(backToFirst ? .first(next) : .previous(next)) }
+            precondition(!script.active)
+        }
+
+        // Page 1 falls out of the bounded history. First still reaches it directly.
+        let long = try (0..<66).map { n in
+            let end = 32 * (n + 1)
+            return try makePage(((end - 31)...end).map(item), next: end)
+        }
+        let history = CatalogScript(handshake + long + Array(long.dropLast().reversed()))
+        let browser = try ListenerCatalog(channel: history)
+        var current = try browser.load(.search(query))
+        for _ in 1...65 { current = try browser.load(.next(current)) }
+        for _ in 1...64 { current = try browser.load(.previous(current)) }
+        precondition(current.number == 2 && !current.hasPrevious)
+        fails(.stale) { _ = try browser.load(.previous(current)) }
+        current = try browser.load(.first(current))
+        precondition(current.number == 1 && !current.hasPrevious && current.hasNext)
+        let path = (0...65).map { $0 * 32 }
+        try requests(history, path + Array(path.dropLast().reversed()))
     }
 }

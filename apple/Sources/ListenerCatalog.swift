@@ -1,7 +1,7 @@
 import Foundation
 
 enum ListenerCatalogError: Error, Equatable {
-    case invalidReply, stale, unsupported, invalidQuery, busy, retired
+    case invalidReply, stale, unsupported, invalidQuery, busy, retired, changed
 }
 
 /// Identity in a list is local to one result page. A copy ID alone can
@@ -28,6 +28,41 @@ struct ListenerRow: Identifiable, Sendable {
             !$0.properties.isBidiControl && $0.properties.generalCategory != .control
         }).trimmingCharacters(in: .whitespacesAndNewlines)
         return short.isEmpty ? fallback : short
+    }
+}
+
+/// An immutable view of one search. Previous pages retain only their
+/// exclusive starting cursors, never recordings or selection rights.
+struct ListenerPage: Sendable {
+    let id: UUID
+    let rows: [ListenerRow]
+    let query: String
+    let number: Int
+    let restarted: Bool
+    var hasPrevious: Bool { !history.isEmpty }
+    var hasNext: Bool { next != nil }
+    var sourceTagsOnly: Bool { revision?.sourceOnly == true }
+    fileprivate let after: UInt64
+    fileprivate let next: UInt64?
+    fileprivate let firstEnd: UInt64?
+    fileprivate let history: [UInt64]
+    fileprivate let revision: Revision?
+
+    fileprivate struct Revision: Equatable, Sendable {
+        let catalog: String
+        let display: String?
+        let sourceOnly: Bool
+    }
+}
+
+enum ListenerPageRequest: Sendable {
+    case search(String), next(ListenerPage), previous(ListenerPage), first(ListenerPage)
+
+    var origin: ListenerPage? {
+        switch self {
+        case .search: nil
+        case .next(let page), .previous(let page), .first(let page): page
+        }
     }
 }
 
@@ -72,40 +107,111 @@ final class ListenerCatalog: Sendable {
     }
 
     func search(_ query: String) throws -> [ListenerRow] {
-        guard Self.accepts(query) else { throw ListenerCatalogError.invalidQuery }
-        try gate.begin()
+        try load(.search(query)).rows
+    }
+
+    func load(_ action: ListenerPageRequest) throws -> ListenerPage {
+        var history: [UInt64] = []
+        let query: String
+        var after: UInt64 = 0
+        var number = 1
+        var expectedEnd: UInt64?
+        switch action {
+        case .search(let text):
+            guard Self.accepts(text) else { throw ListenerCatalogError.invalidQuery }
+            query = text
+        case .next(let page):
+            guard let cursor = page.next else { throw ListenerCatalogError.stale }
+            query = page.query
+            after = cursor
+            number = page.number + 1
+            history = Array(page.history.suffix(63))
+            history.append(page.after)
+        case .previous(let page):
+            guard let cursor = page.history.last else { throw ListenerCatalogError.stale }
+            query = page.query
+            after = cursor
+            number = page.number - 1
+            expectedEnd = page.after
+            history = Array(page.history.dropLast())
+        case .first(let page):
+            guard page.number > 1 else { throw ListenerCatalogError.stale }
+            expectedEnd = page.firstEnd
+            query = page.query
+        }
+
+        let origin = action.origin
+        try gate.begin(selection: origin?.id)
         do {
-            let reply = try request(["op": "search", "protocol": 1, "query": query, "limit": Self.pageSize])
-            guard let items = reply["items"] as? [CatalogFields], items.count <= Self.pageSize,
-                  let next = reply["next"] else { throw ListenerCatalogError.invalidReply }
-            let page = UUID()
-            var rows = [ListenerRow]()
-            var ids = Set<String>()
-            var last: UInt64 = 0
-            var generation: String?
-            for fields in items {
-                guard let stamp = fields["catalog_generation"] as? String, hex(stamp, length: 64),
-                      generation == nil || generation == stamp, fields["tags"] == nil else {
-                    throw ListenerCatalogError.invalidReply
-                }
-                let item = try CatalogItem(fields)
-                guard ids.insert(item.track).inserted, item.sequence > last else {
-                    throw ListenerCatalogError.invalidReply
-                }
-                generation = stamp
-                last = item.sequence
-                rows.append(ListenerRow(page: page, item: item))
-            }
-            guard next is NSNull || (items.count == Self.pageSize && positive(next) == last) else {
+            var restarted = origin?.restarted ?? false
+            var result = try fetch(query, after: after)
+            // An empty continuation cannot establish continuity. Retry a
+            // changed view once, never a denial or a malformed response.
+            if let origin, result.revision != origin.revision {
+                guard !restarted else { throw ListenerCatalogError.changed }
+                restarted = true
+                number = 1
+                after = 0
+                history = []
+                let changed = result.revision
+                result = try fetch(query, after: 0)
+                if let changed, result.revision != changed { throw ListenerCatalogError.changed }
+            } else if let expectedEnd, result.next != expectedEnd {
                 throw ListenerCatalogError.invalidReply
             }
             try checkBinding()
-            gate.finish(page: page)
-            return rows
+            gate.finish(page: result.id)
+            return ListenerPage(id: result.id, rows: result.rows, query: query, number: number,
+                                restarted: restarted, after: after, next: result.next,
+                                firstEnd: number == 1 ? result.next : origin?.firstEnd,
+                                history: history, revision: result.revision)
         } catch {
             retire()
             throw error
         }
+    }
+
+    private func fetch(_ query: String, after: UInt64) throws
+        -> (id: UUID, rows: [ListenerRow], next: UInt64?, revision: ListenerPage.Revision?) {
+        var fields: CatalogFields = ["op": "search", "protocol": 1, "query": query, "limit": Self.pageSize]
+        if after != 0 { fields["after"] = after }
+        let reply = try request(fields)
+        guard let items = reply["items"] as? [CatalogFields], items.count <= Self.pageSize,
+              let next = reply["next"] else { throw ListenerCatalogError.invalidReply }
+        let display = reply["display_generation"] as? String
+        if reply["display_generation"] != nil {
+            guard let display, hex(display, length: 64), !items.isEmpty else {
+                throw ListenerCatalogError.invalidReply
+            }
+        }
+        let page = UUID()
+        var rows = [ListenerRow]()
+        rows.reserveCapacity(items.count)
+        var ids = Set<String>()
+        var last = after
+        var revision: ListenerPage.Revision?
+        for fields in items {
+            guard let stamp = fields["catalog_generation"] as? String, hex(stamp, length: 64),
+                  fields["tags"] == nil else { throw ListenerCatalogError.invalidReply }
+            if let marker = fields["source_tags_only"] {
+                guard display == nil, let flag = marker as? NSNumber,
+                      CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue else {
+                    throw ListenerCatalogError.invalidReply
+                }
+            }
+            let current = ListenerPage.Revision(catalog: stamp, display: display,
+                                                sourceOnly: fields["source_tags_only"] != nil)
+            let item = try CatalogItem(fields)
+            guard revision == nil || revision == current, ids.insert(item.track).inserted,
+                  item.sequence > last else { throw ListenerCatalogError.invalidReply }
+            revision = current
+            last = item.sequence
+            rows.append(ListenerRow(page: page, item: item))
+        }
+        guard next is NSNull || (items.count == Self.pageSize && positive(next) == last) else {
+            throw ListenerCatalogError.invalidReply
+        }
+        return (page, rows, next is NSNull ? nil : last, revision)
     }
 
     func prepare(_ row: ListenerRow) throws -> ListenerRecording {
