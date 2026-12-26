@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Add local WAV selection, album and artist browsing, search and a queue
+  with separate repeated entries to a standalone browser player.
 - Add offline copy and playback help to Library and Queue on Apple devices.
 - Link draft changes to a scoped issue, product outcome and verification plan.
 - Document public issue reporting and owner-only upstream writes. Development

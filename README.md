@@ -6,6 +6,12 @@ network connection or configuration is needed.
 
 ## Try it
 
+For the [local browser player](browser/README.md), open
+`browser/index.html` directly from your checkout. Choose local WAV files
+and press Play. The library and queue last until you reload or close the tab.
+
+### Command line
+
 Use stable Rust 1.90+ with Cargo. Install the native development tools for
 the host. The macOS build links Apple's AudioToolbox for output.
 
@@ -41,6 +47,7 @@ object goes to standard output on success or standard error on failure.
 | Target | Current boundary |
 | --- | --- |
 | macOS ARM64 | [Native player](docs/apple.md), CLI discovery, controller simulation and local PCM playback |
+| Desktop browser | [Offline WAV player](browser/README.md) with browser decoding and a tab-local queue |
 | Other Rust hosts | Headless source profile, no system output adapter qualified |
 | iPhone and iPad | iPhone SwiftUI target in development. See [device checks](docs/apple.md). iPad remains planned |
 | Android, Linux, Windows, appliances and small controllers | Planned platform work. No package or device qualification |
