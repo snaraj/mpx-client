@@ -52,6 +52,14 @@ function matches(track, query) {
     return [track.title, track.album, track.artist].some(label => label.toLocaleLowerCase().includes(needle));
 }
 
+// Imported labels never change in a tab. Equal labels can belong to
+// different files, so compare the actual rows in display order.
+function sameShelf(previous, section, group, visible) {
+    return previous !== null && previous.section === section && previous.group === group
+        && previous.visible.length === visible.length
+        && visible.every((track, index) => previous.visible[index] === track);
+}
+
 async function readBatch(selection, tracks) {
     if (selection.length > 32 || selection.length + tracks.length > trackLimit) return null;
     // A picker clears its live list on reset and a drop loses it on return.
@@ -198,4 +206,4 @@ class LocalDeck {
 }
 
 // Load as a classic script for local files. Node uses the same logic in tests.
-if (typeof module !== "undefined") module.exports = {LocalDeck, matches, recording, readBatch};
+if (typeof module !== "undefined") module.exports = {LocalDeck, matches, recording, readBatch, sameShelf};

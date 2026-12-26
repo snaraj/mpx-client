@@ -2,6 +2,7 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Preserve browser rows when a search keeps the same ordered copies and view.
 - Feed verified, bounded MPX1 ranges into the Rust WAV decoder in offline
   tests. Retire stale reads independently on each source.
 - Let independent Apple WAV readers progress during a slow read or seek.

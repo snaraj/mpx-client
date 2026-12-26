@@ -7,6 +7,7 @@ const dialog = $("panel");
 let showingQueue = false;
 let section = "Tracks";
 let group = null;
+let renderedShelf = null;
 let seekTarget = null;
 let preview = false;
 
@@ -233,8 +234,10 @@ function shelf() {
     const list = $("shelf");
     const field = section === "Artists" ? "artist" : "album";
     const labelFor = track => track[field] || "Unknown " + field;
+    const query = $("query").value;
     const visible = tracks.filter(track => (group === null || labelFor(track) === group)
-        && matches(track, $("query").value));
+        && matches(track, query));
+    if (sameShelf(renderedShelf, section, group, visible)) return;
     for (const view of views) view.setAttribute("aria-pressed", String(view.textContent === section));
     $("heading").textContent = group ?? section;
     $("back").hidden = group === null;
@@ -262,6 +265,7 @@ function shelf() {
             list.append(button);
         }
     }
+    renderedShelf = {section, group, visible};
 }
 
 function showQueue(queue) {

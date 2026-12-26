@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
-const {LocalDeck, recording, matches, readBatch} = require("./local.js");
+const {LocalDeck, recording, matches, readBatch, sameShelf} = require("./local.js");
 
 test("each view control and inline icon resolves to one distinct element", () => {
     const html = readFileSync(join(__dirname, "index.html"), "utf8");
@@ -69,6 +69,28 @@ test("clearing the live picker list during import preserves counts and order", a
     assert.deepEqual(batch.accepted.map(track => track.title), ["first", "last"]);
     assert.equal(await readBatch(Array(33), []), null);
     assert.equal(await readBatch([silence("last.wav")], Array(500)), null);
+});
+
+test("keep the shelf only for the same view, group and ordered copies", async () => {
+    const file = silence("Same - Same - Quiet.wav");
+    const first = await recording(file);
+    const second = await recording(file);
+    const visible = [first, second];
+    const previous = {section: "Tracks", group: null, visible};
+    assert.equal(sameShelf(null, "Tracks", null, []), false);
+    for (const query of ["q", "qu", "QUI", "quiet", ""]) {
+        assert.equal(sameShelf(previous, "Tracks", null, visible.filter(t => matches(t, query))), true);
+    }
+    for (const next of [[], [first], [second, first], [first, first], [...visible, first]]) {
+        assert.equal(sameShelf(previous, "Tracks", null, next), false);
+    }
+    const albums = {section: "Albums", group: null, visible};
+    assert.equal(sameShelf(previous, "Albums", null, visible), false);
+    assert.equal(sameShelf(albums, "Artists", null, visible), false);
+    assert.equal(sameShelf(albums, "Albums", "Same", visible), false);
+    const group = {...albums, group: "Same"};
+    assert.equal(sameShelf(group, "Albums", "Same", visible.slice()), true);
+    assert.equal(sameShelf(group, "Albums", null, visible), false);
 });
 
 function bench() {
