@@ -22,3 +22,5 @@
   transcript in an offline Apple test target.
 - Add ten-second accessibility adjustments to the playback slider, ignore
   stale seeks after track changes and identify repeated queue items by position.
+- Exercise a synthetic interrupted transfer across restarts, quota rejection,
+  copy isolation and restoration of repeated entries in the offline test app.

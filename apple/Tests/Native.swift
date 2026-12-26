@@ -62,9 +62,12 @@ private final class TestOutput: PlaybackOutput {
 struct Native {
     static func main() async throws {
         try verifySeekInput()
+        WaveSeriesTests.run()
+        print(try LocalChecks.run())
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        try verifyRestartRecords(root)
         let library = Library(folder: root)
         let file = root.appendingPathComponent("Still Water.wav")
         for bits: UInt16 in [16, 24] {
@@ -213,6 +216,42 @@ struct Native {
         costs.sort()
         print("1000 seeded queue edits/seeks with validation in \(start.duration(to: .now)).")
         print("Model operation µs, p50 \(costs[499]), p95 \(costs[949]), worst \(costs[999]).")
+    }
+
+    private static func verifyRestartRecords(_ root: URL) throws {
+        let folder = root.appendingPathComponent("offline")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        func fresh() -> OfflineRun { OfflineRun(caches: folder, id: UUID()) }
+        func stage() throws -> OfflineRun {
+            let run = fresh()
+            let result = try run.run(resuming: false)
+            precondition(result == "staged")
+            return run
+        }
+        let first = try stage()
+        reject { _ = try fresh().run(resuming: true) }
+        reject { _ = try first.run(resuming: true) }
+
+        let old = try stage()
+        let next = fresh()
+        let header = "MPX synthetic offline trial v1 phase=stage run=\(next.id.uuidString)\n"
+        try Data((header + "status=started\n").utf8).write(to: next.report, options: .atomic)
+        reject { _ = try old.run(resuming: true) }
+
+        // Complete frame files without the successful atomic stage report.
+        try FileManager.default.createDirectory(at: next.root, withIntermediateDirectories: false)
+        print(try TransferChecks.begin(in: next.root))
+        for status in ["started", "failed"] {
+            try Data((header + "status=\(status)\n").utf8).write(to: next.report, options: .atomic)
+            reject { _ = try next.run(resuming: true) }
+        }
+        let valid = try stage()
+        let resumed = try valid.run(resuming: true)
+        precondition(resumed == "pass")
+        print(try String(contentsOf: valid.report, encoding: .utf8).split(separator: "\n")[1])
+        reject { _ = try valid.run(resuming: true) }
+        reject { _ = try valid.run(resuming: false) }
+        print("Restart rejects a different run, interrupted records, failure and replay.")
     }
 
     private static func verifySeekInput() throws {

@@ -4,13 +4,14 @@ set -eu
 umask 077
 cd "$(dirname "$0")/.."
 usage() {
-    echo 'usage: apple/stage-test <short|background> <simulator|device>' >&2
+    echo 'usage: apple/stage-test <short|background|offline> <simulator|device>' >&2
     exit 2
 }
 [ "$#" -eq 2 ] || usage
 case "$1" in
     short) entry=Trial ;;
     background) entry=BackgroundTrial ;;
+    offline) entry=OfflineTrial ;;
     *) usage ;;
 esac
 case "$2" in
@@ -45,6 +46,10 @@ done
 cp "apple/Tests/Device/$entry.swift" "$root/apple/Sources/App.swift"
 if [ "$1" = short ]; then
     cat apple/Tests/Device/MeasuredOutput.swift >> "$root/apple/Sources/App.swift"
+elif [ "$1" = offline ]; then
+    for part in LocalChecks OfflineRun TransferChecks WaveSeries; do
+        cat "apple/Tests/Offline/$part.swift" >> "$root/apple/Sources/App.swift"
+    done
 fi
 sed "s/^PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-test-$1/" \
     apple/Apple.xcconfig > "$root/apple/Apple.xcconfig"

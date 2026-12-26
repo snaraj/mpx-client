@@ -1,11 +1,12 @@
 # Synthetic iOS device checks
 
-These two optional test apps exercise the native player and Rust core.
-They create a fresh temporary library on every launch, generate silence
-locally and use the current audio route. Neither runner opens the regular
+Three standalone test apps use synthetic fixtures. None opens the regular
 MPX library, prompts for media, needs a server or changes system volume.
-Playback may interrupt another app. Use an approved test destination where
-taking the audio session is safe.
+The short and background apps generate silence in a temporary library and
+play it through the current audio route. Playback may interrupt another
+app. Use an approved destination where taking the audio session is safe.
+The offline app uses a private test directory across two processes and
+does not play audio.
 
 ## Build and install
 
@@ -20,6 +21,8 @@ apple/stage-test short simulator
 apple/stage-test short device
 apple/stage-test background simulator
 apple/stage-test background device
+apple/stage-test offline simulator
+apple/stage-test offline device
 ```
 
 Each invocation builds Rust offline using the lockfile and stages an
@@ -30,7 +33,7 @@ The normal project retains its regular entry point. The helper does not
 install, sign in or launch anything.
 
 1. Check the requested target, staged project and **test-only bundle
-   identifier**. Use distinct identifiers for the two tests. Never install
+   identifier**. Use distinct identifiers for each test. Never install
    a test over the regular app or a bundle holding user data.
 2. In the staging root, open `apple/MPX.xcodeproj` in Xcode and select the
    MPX scheme and approved destination. For hardware, the owner controls
@@ -107,6 +110,45 @@ progress from 98% of elapsed time through elapsed time plus one second.
 These observations establish player progress. They cannot establish
 uninterrupted PCM, zero underruns, audibility or physical DAC output.
 
+## Offline restart
+
+Use a separate offline test installation with no user data. Generate one
+fresh random label with `run=$(uuidgen)`. This label belongs to a single
+synthetic trial. Pass `--mpx-stage "$run"` on launch and collect the report
+ending in `status=staged` for that label. The
+[test fixture](../apple/Tests/Offline/TransferChecks.swift) keeps a prior
+one-second WAV, journals two complete 256 KiB MPX1 payloads, then writes
+4,096 bytes of the next frame. No server traffic is involved.
+
+Terminate just the offline test app and start a fresh process **on the same
+test installation**, passing `--mpx-resume "$run"`. For example, with only the
+designated test device and offline test bundle selected in local variables,
+
+```sh
+xcrun devicectl device process launch --device "$TEST_DESTINATION" \
+  --terminate-existing "$TEST_BUNDLE" -- --mpx-resume "$run"
+```
+
+Retain the termination evidence separately. Check both reports for the current
+label and phase. Only a completed stage report allows a resume. A missing,
+interrupted, failed, mismatched or consumed record requires a fresh run.
+Launching without the arguments performs no test. The app keeps temporary test files in its own purgeable cache.
+
+On resume, the app checks the synthetic copy ID, version and complete
+prefix. Six negative cases must leave the previous WAV intact. The last
+frame is regenerated without using the partial bytes. The test checks
+the full digest and exact PCM before replacing the prior file by rename.
+The MPX1 range reader here is a test oracle for a fixed synthetic format.
+
+A second [local exercise](../apple/Tests/Offline/LocalChecks.swift)
+uses real WAV imports and atomic player snapshots. It simulates a one-byte
+quota shortfall, edits a display title, removes one generated copy and its
+four entries, and restores the prior six-entry order and selected duplicate.
+It checks the original and independent copy throughout. The test drives
+those operations directly. The product still needs offline transfer and
+editing controls, remote playlist revisions, and real storage pressure
+testing. These results do not cover a reboot or power loss.
+
 ## Collect evidence
 
 Read only the relevant files under the **test app's** `Library/Caches/`.
@@ -115,6 +157,7 @@ Read only the relevant files under the **test app's** `Library/Caches/`.
 | --- | --- |
 | `mpx-c1-trial.txt` | Short run status, playback checks, search timings and mismatches |
 | `mpx-c1-shelf.png` | Only if the current short report contains `shelf_png=written` |
+| `mpx-offline.txt` | Save each phase separately, before another launch replaces its report |
 | `mpx-c1-background.txt` | Background timeline, cursor progress and final status |
 
 For a paired, authorized phone, use local shell variables for the destination

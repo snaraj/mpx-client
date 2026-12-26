@@ -90,12 +90,13 @@ def device_test_apps():
             (test / "apple/Apple.xcconfig").write_text(config + (override if filename == "settings" else ""))
             isolated = test / "apple/stage-test"
             isolated.write_bytes(helper.read_bytes())
-            for flavor in ["short", "background"]:
+            for flavor in ["short", "background", "offline"]:
                 rejection = subprocess.run(["sh", isolated, flavor, "device"], capture_output=True)
                 require(rejection.returncode == 1 and b"clean, unsigned" in rejection.stderr and
                         not (test / "target").exists(), "test staging accepted local override")
     for case, target, sdk, entry in [("short", "simulator", "iphonesimulator", "Trial"),
-                                     ("background", "device", "iphoneos", "BackgroundTrial")]:
+                                     ("background", "device", "iphoneos", "BackgroundTrial"),
+                                     ("offline", "device", "iphoneos", "OfflineTrial")]:
         result = subprocess.run(["apple/stage-test", case, target], capture_output=True,
                                 text=True, timeout=300)
         if result.returncode:
@@ -108,6 +109,9 @@ def device_test_apps():
         expected = Path(f"apple/Tests/Device/{entry}.swift").read_bytes()
         if case == "short":
             expected += Path("apple/Tests/Device/MeasuredOutput.swift").read_bytes()
+        if case == "offline":
+            for part in ["LocalChecks", "OfflineRun", "TransferChecks", "WaveSeries"]:
+                expected += Path(f"apple/Tests/Offline/{part}.swift").read_bytes()
         require((root / "apple/Sources/App.swift").read_bytes() == expected, "wrong test entry point")
         app = root / "target/apple/derived/Build/Products" / ("Release-" + sdk) / "MPX.app"
         require(output("plutil", "-extract", "CFBundleIdentifier", "raw", app / "Info.plist") ==
