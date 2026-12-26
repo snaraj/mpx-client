@@ -513,7 +513,8 @@ struct Native {
 
         // The source and both referenced copies are byte-identical.
         do {
-            let player = try await Player.open(library, output: TestOutput())
+            let sampling = TestOutput()
+            let player = try await Player.open(library, output: sampling)
             await player.add([source, source, source])
             let a = player.tracks[1], b = player.tracks[2]
             player.enqueue(a)
@@ -522,8 +523,13 @@ struct Native {
             await settle(player)
             let active = await player.saveQueue(player.queueRequest)
             precondition(!active)
+            sampling.callbacks[0](.started("Synthetic"))
+            sampling.canSample = true
+            sampling.cursor = 1001.0 / 8000.0
             player.pause()
-            player.seek(0.25)
+            precondition(a.format.startFrame(at: player.position) == 1001)
+            precondition(a.format.startFrame(at: 1000.99 / 8000) == 1000)
+            precondition(UInt64(Format.time(frame: 7680, rate: 44100) * 44100) == 7680)
             await settle(player)
             let request = player.queueRequest
             let saved = await player.saveQueue(request)
@@ -564,7 +570,8 @@ struct Native {
         try silent.write(to: wav, options: .atomic)
         try await restore(player, succeeds: true)
         precondition(player.snapshot.order == [1, 2, 1] && player.snapshot.index == 2)
-        precondition(player.phase == .paused && player.position == 0.25 && player.current?.track.title == "Current name")
+        precondition(player.phase == .paused && player.position == Format.time(frame: 1001, rate: 8000) &&
+                     player.current?.track.title == "Current name")
         precondition(Set(old).isDisjoint(with: player.entries.map(\.id)))
         let restored = player.snapshot
         player.select(old[0])
@@ -577,7 +584,8 @@ struct Native {
         await settle(player)
         try await restore(player, succeeds: true)
         output.callbacks[0](.ended)
-        precondition(output.starts == [0.25] && player.phase == .paused && player.snapshot == restored)
+        precondition(output.starts.count == 1 && player.tracks[0].format.startFrame(at: output.starts[0]) == 1001 &&
+                     player.phase == .paused && player.snapshot == restored)
 
         let removed = await player.removeCopy(player.tracks[0])
         precondition(removed && player.snapshot.index == nil && player.snapshot.order == [1])

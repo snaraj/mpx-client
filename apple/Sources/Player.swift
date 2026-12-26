@@ -429,7 +429,14 @@ final class Player {
     }
 
     func sample() {
-        if phase == .playing, let cursor = output.position { position = cursor }
+        guard phase == .playing, let cursor = output.position, let format = current?.track.format,
+              cursor.isFinite, cursor >= 0, cursor <= format.seconds else { return }
+        // The output samples an integer source frame. Recover that frame
+        // before the seconds checkpoint can truncate it on the next read.
+        let frame = UInt64((cursor * Double(format.rate)).rounded())
+        if frame < format.frames && Double(frame) / Double(format.rate) == cursor {
+            position = Format.time(frame: frame, rate: format.rate)
+        } else { position = cursor }
     }
 
     var snapshot: Snapshot {

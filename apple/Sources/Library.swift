@@ -43,13 +43,14 @@ struct Format: Codable, Equatable, Sendable {
         min(UInt64(max(0, seconds) * Double(rate)), frames - 1)
     }
 
-    // Division can round the last frame just below its boundary. Keep
-    // ordinary seek truncation and advance only that rounded-down bound.
-    var lastFrameSeconds: Double {
-        let frame = Double(frames - 1)
-        let time = frame / Double(rate)
-        return time * Double(rate) < frame ? time.nextUp : time
+    // Keep a sampled frame on its boundary when the quotient rounds
+    // down. Arbitrary seek times still truncate in startFrame(at:).
+    static func time(frame: UInt64, rate: UInt32) -> Double {
+        let time = Double(frame) / Double(rate)
+        return time * Double(rate) < Double(frame) ? time.nextUp : time
     }
+
+    var lastFrameSeconds: Double { Self.time(frame: frames - 1, rate: rate) }
 
     var summary: String { "\(bits)-bit PCM · \(rate) Hz · \(channels == 1 ? "Mono" : "Stereo")" }
 }
@@ -481,8 +482,7 @@ struct Library: Sendable {
                 var seconds = 0.0
                 if let index {
                     let format = before.tracks[Int(order[index]) - 1].format
-                    seconds = Double(frame) / Double(format.rate)
-                    if format.startFrame(at: seconds) < frame { seconds = seconds.nextUp }
+                    seconds = Format.time(frame: frame, rate: format.rate)
                     guard format.startFrame(at: seconds) == frame else { throw LocalError.session }
                 }
                 let next = Snapshot(version: 1, tracks: before.tracks, order: order, index: index, position: seconds)
