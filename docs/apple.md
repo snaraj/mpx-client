@@ -5,6 +5,33 @@ The native shell uses the Rust queue and PCM WAV reader through
 iOS 17 or later. A macOS 14+ host build exercises the same SwiftUI views,
 storage, queue and output. No server connection is involved.
 
+## Listener audio formats
+
+The standard build accepts PCM WAV. An optional private build can also
+play FLAC through the reviewed MPX decoder interface. Without that
+decoder, the listener labels FLAC unsupported and requests no audio.
+There is no automatic codec substitution or download. Both paths require
+an independently authorized source. They do not import streamed media
+into the local shelf.
+
+The FLAC path accepts stereo at 8–192 kHz, with 16 or 24 valid bits, a
+known positive frame count and at most 4,294,967,303 encoded bytes. It
+reads 32 KiB at a time for sequential decoding and checks each MPX1 reply.
+The initial metadata probe and playback are separate reads. A decoder
+request for a few bytes can therefore fetch up to 32,767 extra bytes.
+The final PCM block waits for the complete source, valid frame checksums
+and exact output count. A later failure can stop playback after an earlier
+prefix has played. Transport authentication remains necessary for every
+range. No STREAMINFO MD5 comparison is performed.
+
+Seeking reopens the same immutable recording, decodes from the beginning
+and discards earlier samples. This avoids using an unverified seek table.
+Late seeks and repeated pauses can take longer and read much more data.
+The producer waits for demand on a dedicated queue. It stages at most
+100 ms in addition to four scheduled output blocks and the decoder's own
+buffers. Stop or seek invalidates the previous attempt. End-of-input alone
+cannot establish that the output device finished playing.
+
 ## Run on a Mac
 
 Use current stable Rust and a Swift 6 Apple toolchain. From the repository root:

@@ -315,12 +315,164 @@ static void check_stream(void) {
     }
 }
 
+// Four original, synthetic verbatim FLAC frames. Keep CRCs and SHA-256
+// pinned independently of the decoder. No files or playback devices.
+enum { BLOCK = 4096, TOTAL = 4 * BLOCK };
+enum flac_fault { CLEAN, MIME, UNKNOWN_LENGTH, CUT, LOST, FINAL_CRC, CANCEL, RETIRED };
+struct flac_test {
+    uint8_t encoded[42 + 4 * 10 + TOTAL * 6];
+    const char *sha;
+    unsigned size, width, offset, position, callbacks;
+    enum flac_fault fault;
+};
+
+static uint32_t pattern(unsigned sample, unsigned channel) {
+    return sample * 0x4021u + channel * 0x808080u;
+}
+
+static void make_flac(struct flac_test *t, unsigned width) {
+    static const uint8_t checks[2][4][3] = {
+        {{194,138,156}, {197,203,34}, {204,33,148}, {203,147,126}},
+        {{150,36,161}, {145,168,1}, {152,134,218}, {159,39,126}}
+    };
+    t->width = width;
+    t->sha = width == 2 ? "c28513fbc89b3db83511bf20ba533748ca7cda38e68fef71aa838d4e8911eb6b"
+                        : "94ca871314896ac53a36f114917ea5ee58fc0acaefd9dee84f6c063b42bf13c6";
+    uint8_t *p = t->encoded;
+    memset(p, 0, 42);
+    memcpy(p, "fLaC\x80\0\0\x22\x10\0\x10\0", 12);
+    uint64_t info = (UINT64_C(44100) << 44) | (UINT64_C(1) << 41)
+                  | ((uint64_t)(width * 8 - 1) << 36) | TOTAL;
+    for (unsigned i = 0; i < 8; ++i) p[25-i] = (uint8_t)(info >> (8*i));
+    p += 42;
+    for (unsigned b = 0; b < 4; ++b) {
+        const uint8_t *crc = checks[width - 2][b];
+        *p++ = 255; *p++ = 248; *p++ = 201;
+        *p++ = width == 2 ? 24 : 28;
+        *p++ = (uint8_t)b; *p++ = crc[0];
+        for (unsigned c = 0; c < 2; ++c) {
+            *p++ = 2;
+            for (unsigned i = 0; i < BLOCK; ++i) {
+                uint32_t sample = pattern(b * BLOCK + i, c);
+                for (unsigned j = width; j; --j) *p++ = (uint8_t)(sample >> (8*(j-1)));
+            }
+        }
+        *p++ = crc[1]; *p++ = crc[2];
+    }
+    t->size = (unsigned)(p - t->encoded);
+    assert(t->size == 82 + TOTAL * 2 * width);
+}
+
+static int32_t flac_range(void *context, uint64_t offset, uint32_t count,
+                          uint8_t *frame, uint32_t capacity) {
+    struct flac_test *t = context;
+    assert(offset == t->offset && offset < t->size);
+    uint32_t left = t->size - t->offset;
+    assert(count == (left < 32768 ? left : 32768) && capacity == count + 520);
+    if (t->fault == LOST && offset) return -1;
+    memcpy(frame, "\0MPX", 4);
+    for (unsigned i = 0; i < 4; ++i) frame[7-i] = (uint8_t)(count >> (8*i));
+    memcpy(frame + 8, t->encoded + offset, count);
+    t->offset += count;
+    if (t->fault == UNKNOWN_LENGTH && offset == 0) frame[8 + 24] = 0;
+    if (t->fault == FINAL_CRC && t->offset == t->size) frame[7 + count] ^= 1;
+    int n = snprintf((char *)frame + 8 + count, 512,
+        "{\"ok\":true,\"result\":{\"mime\":\"audio/%s\",\"offset\":%llu,"
+        "\"sha256\":\"%s\",\"size\":%u,\"track\":\"%s\"}}\n",
+        t->fault == MIME ? "wav" : "flac", (unsigned long long)offset, t->sha, t->size, track);
+    assert(n > 0 && n < 512);
+    return (int32_t)(8 + count) + n - (t->fault == CUT);
+}
+
+static bool flac_live(void *context) {
+    return ((struct flac_test *)context)->fault != RETIRED;
+}
+
+static bool flac_pcm(void *context, uint64_t frame, const uint8_t *pcm, uint32_t frames) {
+    struct flac_test *t = context;
+    assert(frame == t->position && frames && frames <= 16384 / (2 * t->width));
+    assert(frame + frames <= TOTAL);
+    if (!frame) assert(t->offset < t->size); // First PCM before the last range.
+    ++t->callbacks;
+    if (t->fault == CANCEL) return false;
+    for (unsigned i = 0; i < frames; ++i) {
+        for (unsigned c = 0; c < 2; ++c) {
+            uint32_t sample = pattern(t->position + i, c);
+            for (unsigned j = 0; j < t->width; ++j)
+                assert(*pcm++ == (uint8_t)(sample >> (8*j)));
+        }
+    }
+    t->position += frames;
+    return true;
+}
+
+static bool decode_from(struct flac_test *t, const mpx_flac_layout *layout,
+                        unsigned start, enum flac_fault fault) {
+    t->position = start;
+    t->offset = t->callbacks = 0;
+    t->fault = fault;
+    return mpx_stream_flac_decode(1, "east", track, t->sha, t->size, t, flac_range,
+                                  layout, start, flac_live, flac_pcm);
+}
+
+static void check_flac(unsigned width) {
+    static struct flac_test t;
+    make_flac(&t, width);
+    t.offset = t.callbacks = 0;
+    t.fault = CLEAN;
+    mpx_flac_layout layout = {.frames = 1};
+    bool ok = mpx_stream_flac_probe(1, "east", track, t.sha, t.size, &t, flac_range, &layout);
+#ifdef MPX_EXPECT_LOCAL_FLAC
+    assert(mpx_stream_flac_available() == (MPX_EXPECT_LOCAL_FLAC != 0));
+#endif
+    if (!mpx_stream_flac_available()) {
+        assert(!ok && !layout.frames && !t.offset);
+        assert(!decode_from(&t, &layout, 0, CLEAN) && !t.callbacks && !t.offset);
+        return;
+    }
+    assert(ok && !layout.reserved && layout.rate == 44100 && layout.frames == TOTAL);
+    assert(layout.bits == 8 * width && layout.channels == 2 && t.offset == 32768);
+    const unsigned starts[] = {0, 1, BLOCK - 1, BLOCK, BLOCK + 1, TOTAL - 1};
+    for (unsigned i = 0; i < sizeof starts / sizeof starts[0]; ++i) {
+        assert(decode_from(&t, &layout, starts[i], CLEAN));
+        assert(t.position == TOTAL && t.offset == t.size && t.callbacks);
+    }
+    assert(!decode_from(&t, &layout, TOTAL - 1, RETIRED) && !t.callbacks && t.offset == 32768);
+    assert(!decode_from(&t, &layout, TOTAL, CLEAN) && !t.offset && !t.callbacks);
+    mpx_flac_layout wrong = layout;
+    wrong.binding.server = 2;
+    assert(!decode_from(&t, &wrong, 0, CLEAN) && !t.offset);
+    wrong = layout;
+    wrong.reserved = 44;
+    assert(!decode_from(&t, &wrong, 0, CLEAN) && !t.offset);
+    mpx_wave_layout wave;
+    _Static_assert(sizeof wave == sizeof layout, "parallel C layouts");
+    memcpy(&wave, &layout, sizeof wave);
+    uint8_t out[6];
+    assert(mpx_stream_read(1, "east", track, t.sha, t.size, &t, flac_range,
+                           &wave, 0, out, sizeof out) == -1 && !t.offset);
+    wrong = layout;
+    wrong.frames--;
+    assert(!decode_from(&t, &wrong, 0, CLEAN) && !t.callbacks);
+    assert(!decode_from(&t, &layout, 0, MIME) && !t.callbacks);
+    assert(!decode_from(&t, &layout, 0, CUT) && !t.callbacks);
+    assert(!decode_from(&t, &layout, 0, CANCEL) && t.callbacks == 1 && t.offset == 32768);
+    assert(!decode_from(&t, &layout, 0, LOST) && t.position == BLOCK && t.offset == 32768);
+    assert(!decode_from(&t, &layout, 0, FINAL_CRC) && t.position == TOTAL - BLOCK);
+    t.offset = 0;
+    t.fault = UNKNOWN_LENGTH;
+    assert(!mpx_stream_flac_probe(1, "east", track, t.sha, t.size, &t, flac_range, &layout));
+    assert(!layout.frames);
+}
+
 int main(void) {
     check_pcm();
     check_queue();
     check_copy_removal();
     check_playlist();
     check_stream();
+    check_flac(2);
+    check_flac(3);
     static const unsigned char sample[] = {
         'R','I','F','F',40,0,0,0,'W','A','V','E','f','m','t',' ',
         16,0,0,0,1,0,1,0,0x40,0x1f,0,0,0x80,0x3e,0,0,2,0,16,0,

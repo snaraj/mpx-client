@@ -101,6 +101,39 @@ int64_t mpx_stream_read(uint64_t server, const char *library, const char *track,
                         const char *sha256, uint64_t bytes, void *context,
                         mpx_range_exchange exchange, const mpx_wave_layout *layout,
                         uint64_t frame, uint8_t *output, uint32_t capacity);
+
+// Optional local decoder. Standard builds return false without invoking
+// callbacks. The same observer and range integrity rules above apply.
+// Use only on a worker, with aligned layout storage and a live context.
+typedef struct {
+    uint64_t reserved, frames;
+    uint32_t rate;
+    uint16_t channels, bits;
+    mpx_wave_binding binding;
+} mpx_flac_layout;
+bool mpx_stream_flac_available(void);
+// Probe metadata only. Require stereo 16/24-bit at 8000..192000 Hz and
+// a known positive frame count. Compare against the prepared selection.
+bool mpx_stream_flac_probe(uint64_t server, const char *library, const char *track,
+                           const char *sha256, uint64_t bytes, void *context,
+                           mpx_range_exchange exchange, mpx_flac_layout *layout);
+// Synchronously accept all frames or return false. frame is the absolute
+// source position. pcm holds frames * 2 * (bits / 8) signed interleaved LE
+// bytes (at most 16384), borrowed only until return. Never retain it.
+// Called for each decoded block including discarded seek prefixes.
+typedef bool (*mpx_flac_live)(void *context);
+typedef bool (*mpx_flac_consume)(void *context, uint64_t frame,
+                                 const uint8_t *pcm, uint32_t frames);
+// Use the same unmodified FLAC layout and observer generation. Restart
+// decoding at byte zero and discard frames before start_frame (< frames).
+// All callbacks must check validity before and after blocking work, enforce
+// grant expiry and wake on cancellation. Check again before scheduling and
+// through the final drain. False invalidates all queued output. True means
+// complete input and PCM acceptance only, never hardware drain or playback.
+bool mpx_stream_flac_decode(uint64_t server, const char *library, const char *track,
+                            const char *sha256, uint64_t bytes, void *context,
+                            mpx_range_exchange exchange, const mpx_flac_layout *layout,
+                            uint64_t start_frame, mpx_flac_live live, mpx_flac_consume consume);
 // Convert a complete interleaved block to disjoint writable planes,
 // up to 19,200 frames. For mono, supply NULL for right. On false discard
 // both outputs. All buffers must be non-overlapping and valid until return.

@@ -30,6 +30,16 @@ struct Format: Codable, Equatable, Sendable {
               frames <= layout.binding.bytes / (UInt64(channels) * UInt64(bits / 8)) else { throw LocalError.format }
     }
 
+    // A compressed recording's byte count cannot bound its PCM frame
+    // count. Require a known FLAC STREAMINFO total and supported layout.
+    init(flac: mpx_flac_layout) throws {
+        frames = flac.frames
+        rate = flac.rate
+        channels = flac.channels
+        bits = flac.bits
+        guard (1..<(1 << 36)).contains(frames), channels == 2, supported else { throw LocalError.format }
+    }
+
     var valid: Bool {
         frames > 0 && frames <= Library.maxBytes && supported
     }

@@ -36,7 +36,7 @@ scheme=xcshareddata/xcschemes
 mkdir -p "$root/src" "$root/include" "$root/apple/Sources" "$root/apple/$proj/$scheme"
 cp Cargo.lock Cargo.toml "$root/"
 cp src/*.rs "$root/src/"
-for module in apple stream; do
+for module in apple apple/stream stream; do
     mkdir "$root/src/$module"
     cp "src/$module/"*.rs "$root/src/$module/"
 done

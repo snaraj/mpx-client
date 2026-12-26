@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Decode 16/24-bit stereo FLAC progressively in an opt-in Apple listener
+  build with the MPX decoder. Standard builds report FLAC as unsupported.
 - Save and restore one queue in the Apple player. Verify the local audio,
   keep the selected repeat and frame, and reopen paused.
 - Rebuild a paused queue from a bounded Rust playlist record.
@@ -19,8 +21,8 @@
   retirement or expiry. Keep ordinary WAV requests exact.
 - Assemble fragmented observer replies in bounded Rust buffers and reject
   incomplete or surplus bytes before media validation.
-- Add a bounded Rust output adapter for signed integer PCM. Decoder
-  integration and playback of additional formats remain pending.
+- Add a bounded Rust output adapter for signed integer PCM. The
+  output host remains responsible for the final device drain.
 - Feed an explicitly selected observer WAV to native Apple output in an
   isolated host. Keep stream state separate from the local shelf, and retire
   pending reads on stop or source change. Mobile enrollment remains open.
