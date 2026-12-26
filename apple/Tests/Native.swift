@@ -152,6 +152,7 @@ struct Native {
             try await capture(Shelf(player: preview), "shelf")
             try await capture(Shelf(player: preview, showQueue: true), "queue")
             try await capture(Shelf(player: preview).details(tracks[1]), "details")
+            try await capture(OfflineHelp(), "help", 320, 570)
             try await capture(Shelf(player: preview), "compact", 320, 570)
             try await capture(Shelf(player: preview).dynamicTypeSize(.accessibility2), "accessible", 320, 570)
             try await capture(Shelf(player: preview, showQueue: true).dynamicTypeSize(.accessibility5),

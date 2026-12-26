@@ -218,12 +218,74 @@ private struct Transport: View {
     }
 }
 
+// A single sheet owns presentation. Neither the guide nor its dismissal
+// needs access to playback, file selection or the user's library.
+private enum ShelfSheet: Identifiable {
+    case help
+    case recording(Track)
+
+    enum ID: Hashable { case help, recording(UUID) }
+    var id: ID {
+        switch self {
+        case .help: .help
+        case .recording(let track): .recording(track.id)
+        }
+    }
+}
+
+struct OfflineHelp: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Help").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { dismiss() } label: {
+                    Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(citrus).keyboardShortcut(.cancelAction)
+            }.padding(.horizontal, 20).padding(.vertical, 8)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    topic("Save a copy",
+                          "Choose Save WAV offline. Pick files already on this device to avoid a cloud download. " +
+                          "MPX leaves the originals unchanged.")
+                    topic("What fits",
+                          "Use uncompressed PCM WAV, mono or stereo, 16 or 24 bit, 8–192 kHz. " +
+                          "Select up to 32 files at once, 512 MiB each. " +
+                          "The library holds up to 500 recordings and 2 GiB of audio.")
+                    topic("Keep your originals",
+                          "Copies and the saved queue are excluded from backup. Removing the app can erase them.")
+                    topic("Play or queue",
+                          "Play beside a title adds it and starts it. Use + to queue it without starting. " +
+                          "Add a song twice to hear it twice.")
+                    topic("Continue listening",
+                          "A saved selection reopens paused. Use Play in the player to resume. " +
+                          "Choosing a title in Queue starts that entry from the beginning.")
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.foregroundStyle(paper).background(ink).preferredColorScheme(.dark)
+            .accessibilityAction(.escape) { dismiss() }
+        #if os(macOS)
+        .frame(minWidth: 320, idealWidth: 430, minHeight: 400, idealHeight: 620)
+        #endif
+    }
+
+    private func topic(_ heading: String, _ content: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(heading).font(.headline).foregroundStyle(citrus).accessibilityAddTraits(.isHeader)
+            Text(content).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct Shelf: View {
     let player: Player
     @ViewState private var query = ""
     @ViewState private var queue = false
     @ViewState private var picking = false
-    @ViewState private var detail: Track?
+    @ViewState private var sheet: ShelfSheet?
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.scenePhase) private var scene
 
@@ -255,7 +317,12 @@ struct Shelf: View {
                 case .failure: player.notice = "File selection unavailable."
                 }
             }
-            .sheet(item: $detail) { track in details(track) }
+            .sheet(item: $sheet) { panel in
+                switch panel {
+                case .help: OfflineHelp()
+                case .recording(let track): details(track)
+                }
+            }
             .task {
                 var ticks = 0
                 while !Task.isCancelled {
@@ -276,12 +343,11 @@ struct Shelf: View {
                 HStack { brand; Spacer(); picker }
                 VStack(alignment: .leading) { brand; picker }
             }
-            let tabs = dynamicType.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading))
-                : AnyLayout(HStackLayout(spacing: 20))
-            tabs {
-                section("Library", false)
-                section("Queue · \(player.entries.count)", true)
+            ViewThatFits(in: .horizontal) {
+                if !dynamicType.isAccessibilitySize {
+                    HStack(spacing: 16) { sections; Spacer(minLength: 0); help }
+                }
+                VStack(alignment: .leading) { sections; help }
             }
             if player.saveFailed {
                 Text("Changes are in memory only. Free space to save this session.")
@@ -374,6 +440,20 @@ struct Shelf: View {
             .padding(.vertical, 40)
     }
 
+    @ViewBuilder private var sections: some View {
+        section("Library", false)
+        section("Queue · \(player.entries.count)", true)
+    }
+
+    private var help: some View {
+        Button { sheet = .help } label: {
+            Text("Help").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(citrus)
+            .keyboardShortcut("/")
+            .accessibilityHint("How to save and play WAV files offline.")
+            .help("Offline copies and playback (⌘/)")
+    }
+
     private func section(_ title: String, _ showQueue: Bool) -> some View {
         Button(title) { queue = showQueue }.buttonStyle(.plain).font(.headline)
             .frame(minHeight: 44).foregroundStyle(queue == showQueue ? citrus : paper)
@@ -387,7 +467,7 @@ struct Shelf: View {
         let layout = dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
                                                       : AnyLayout(HStackLayout(spacing: 4))
         layout {
-            Button { detail = track } label: {
+            Button { sheet = .recording(track) } label: {
                 HStack(spacing: 12) {
                     Cover(track: track, library: player.library).frame(width: 56, height: 56)
                     VStack(alignment: .leading, spacing: 4) {
@@ -409,7 +489,7 @@ struct Shelf: View {
     func details(_ track: Track) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Button("Done") { detail = nil }.keyboardShortcut(.cancelAction)
+                Button("Done") { sheet = nil }.keyboardShortcut(.cancelAction)
                 Cover(track: track, library: player.library).frame(maxWidth: 280)
                 Text(track.title).font(.title.bold())
                 Text(track.format.summary)
@@ -428,7 +508,7 @@ struct Shelf: View {
         if let value {
             Text(value).font(.headline)
             ForEach(player.tracks.filter { $0[keyPath: field] == value }) { item in
-                Button(item.title) { detail = item }.buttonStyle(.plain)
+                Button(item.title) { sheet = .recording(item) }.buttonStyle(.plain)
             }
         } else { Text("Unavailable in this copy") }
     }

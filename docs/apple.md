@@ -22,6 +22,12 @@ This increment accepts 32 files per selection, 512 MiB per file, 500 files and
 2 GiB of imported audio in total. Keep the originals. The working copies and
 session are excluded from app backup.
 
+Open **Help** in Library or Queue (⌘/ on a keyboard) for copy limits,
+backup behavior and the difference between resuming and restarting an entry.
+The help sheet scrolls independently. Select **Done** to return. With an
+iPhone keyboard, press Command–period to dismiss the sheet. Opening help
+leaves playback running if it was already active.
+
 Search by title, album or artist. Tap a cover to inspect the source format and
 related recordings. AudioToolbox supplies optional tags and ImageIO downsamples
 embedded JPEG or PNG covers when available. Untagged copies get a locally drawn
@@ -118,8 +124,16 @@ model. System notification delivery and audible routing still require a
 phone. Reported model timings include snapshot validation. They exclude
 screen rendering and asynchronous disk writes. Use `--preview` on a Mac to
 produce offscreen SwiftUI views in `target/apple/` using synthetic display
-metadata. Inspect library, queue, details, compact and accessibility layouts.
+metadata. Inspect library, queue, details, compact help and accessibility layouts.
 These are macOS views. Typography, keyboard and VoiceOver need device checks.
+
+With a paused duplicate selected, search for a title and open Help. Check
+the headings, scroll to **Continue listening**, then dismiss. Verify the
+query remains. Repeat from Queue and check the selected occurrence, order
+and cursor. Check the shortcuts with a keyboard. Open Help during playback
+and verify the same entry advances. Repeat at the largest accessibility text
+size. Done should stay reachable while reading. Test VoiceOver focus, heading
+navigation and the escape gesture separately from automatic accessibility audits.
 
 The separate `--output` run requires an available system output. It queues
 two occurrences of silent PCM across pause, seek and resume, then waits for
