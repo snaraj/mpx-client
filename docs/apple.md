@@ -33,6 +33,13 @@ related recordings. AudioToolbox supplies optional tags and ImageIO downsamples
 embedded JPEG or PNG covers when available. Untagged copies get a locally drawn
 print and the file's base name. An unavailable tag may be absent or unreadable.
 
+In the details, choose **Rename this copy**. Enter a single line up to
+512 UTF-8 bytes and choose **Apply title**. **Cancel** discards the draft.
+Search and all queue entries for this copy use the new title. Other copies,
+original files and embedded tags stay unchanged. The next successful
+checkpoint saves the edit. If saving fails, the library reports the change
+as in memory only. Free space and allow a new checkpoint before quitting.
+
 When AudioToolbox omits the album on import, MPX asks it for one WAVE
 `LIST` payload of at most 64 KiB. A single `INFO` product name (`IPRD`)
 can supply the album. This fallback accepts up to 120 printable ASCII

@@ -61,13 +61,23 @@ struct Track: Codable, Identifiable, Equatable, Sendable {
     let format: Format
     let bytes: Int64
 
+    // Use the checkpoint's per-field byte limit. Never silently truncate
+    // a typed title or turn it into a path or an embedded tag.
+    static func localTitle(_ draft: String) -> String? {
+        guard draft.utf8.count <= 512,
+              draft.rangeOfCharacter(from: .controlCharacters) == nil,
+              draft.rangeOfCharacter(from: .newlines) == nil else { return nil }
+        let title = draft.trimmingCharacters(in: .whitespaces)
+        return title.isEmpty ? nil : title
+    }
+
     func matches(_ text: String) -> Bool {
         text.isEmpty || [title, artist, album].contains { $0?.localizedStandardContains(text) == true }
     }
 }
 
-/// Append-only, just like the local library. A row and its coarse search
-/// signature always travel together. Never persist or share the index.
+/// Rows keep their position for the lifetime of the library. Update a
+/// title and its search signature together. Never persist the index.
 struct TrackCatalog: Sendable {
     private(set) var tracks: [Track]
     private typealias Mask = SIMD2<UInt64>
@@ -81,6 +91,16 @@ struct TrackCatalog: Sendable {
     mutating func append(_ track: Track) {
         tracks.append(track)
         masks.append(Self.signature(track))
+    }
+
+    mutating func rename(_ track: Track, to draft: String) -> Bool {
+        guard let title = Track.localTitle(draft), title != track.title,
+              let index = tracks.firstIndex(of: track) else { return false }
+        let updated = Track(id: track.id, title: title, artist: track.artist,
+                            album: track.album, format: track.format, bytes: track.bytes)
+        tracks[index] = updated
+        masks[index] = Self.signature(updated)
+        return true
     }
 
     var indexBytes: Int { masks.capacity * MemoryLayout<Mask>.stride }

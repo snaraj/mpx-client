@@ -94,6 +94,7 @@ struct Native {
         reject { _ = try library.restore() }
         let silent = wave(16, silent: true)
         try verifyAlbumImport(library, silent)
+        try await verifyTitleEdits(root, silent)
         let items = try ["Still Water", "Quiet Roads", "Last Light", "Cloud Study", "Night Window"].map { name in
             let url = root.appendingPathComponent(name + ".wav")
             try silent.write(to: url)
@@ -154,6 +155,9 @@ struct Native {
             try await capture(Shelf(player: preview), "shelf")
             try await capture(Shelf(player: preview, showQueue: true), "queue")
             try await capture(Shelf(player: preview).details(tracks[1]), "details")
+            let editor = SavedTitleEditor(player: preview, track: tracks[1], done: {})
+            try await capture(editor, "rename", 360, 480)
+            try await capture(editor.dynamicTypeSize(.accessibility5), "rename-large", 360, 720)
             try await capture(OfflineHelp(), "help", 320, 570)
             try await capture(Shelf(player: preview), "compact", 320, 570)
             try await capture(Shelf(player: preview).dynamicTypeSize(.accessibility2), "accessible", 320, 570)
@@ -368,6 +372,82 @@ struct Native {
             precondition(WaveAlbum.parse(bad) == nil)
         }
         print("WAVE album import, source preservation, truncation, ambiguity and tag bounds passed.")
+    }
+
+    private static func verifyTitleEdits(_ root: URL, _ silent: Data) async throws {
+        let files = FileManager.default
+        let library = Library(folder: root.appendingPathComponent("titles"))
+        try files.createDirectory(at: library.folder, withIntermediateDirectories: false)
+        let source = library.folder.appendingPathComponent("Quiet Harbor.wav")
+        try silent.write(to: source)
+        let limit = String(repeating: "猫", count: 170) + "ab" // 512 UTF-8 bytes
+        let saved: Snapshot
+        do {
+            let player = try await Player.open(library, output: TestOutput())
+            await player.add([source, source])
+            precondition(player.tracks.count == 2)
+            let a = player.tracks[0], b = player.tracks[1]
+            precondition(a.id != b.id && player.catalog.filter("Harbor") == [a, b])
+            player.enqueue(a)
+            player.enqueue(b)
+            player.enqueue(a, play: true)
+            player.pause()
+            player.seek(0.25)
+            while player.writing { await Task.yield() }
+            let ids = player.entries.map(\.id)
+            let before = player.snapshot
+            for invalid in ["", "  ", " Quiet Harbor ", "a\0b", "a\tb", "a\nb", "a\u{2028}b", limit + "x"] {
+                precondition(!player.rename(a, to: invalid))
+            }
+            precondition(!player.writing && player.snapshot == before)
+            precondition(player.rename(a, to: "  Silver Orchard  "))
+            precondition(!player.rename(a, to: "Stale edit"))
+            let edited = Track(id: a.id, title: "Silver Orchard", artist: a.artist,
+                               album: a.album, format: a.format, bytes: a.bytes)
+            precondition(player.catalog.filter("Harbor") == [b] && player.catalog.filter("Orchard") == [edited])
+            precondition(player.entries.map(\.id) == ids && player.entries.map(\.track) == [edited, b, edited])
+            precondition(player.phase == .paused && player.current == player.entries[2])
+            saved = Snapshot(version: 1, tracks: [edited, b], order: [1, 2, 1], index: 2, position: 0.25)
+            while player.writing { await Task.yield() }
+            precondition(!player.saveFailed && player.snapshot == saved)
+        }
+
+        let output = TestOutput()
+        let player = try await Player.open(library, output: output)
+        precondition(player.phase == .paused && player.snapshot == saved)
+        let selected = player.entries[2].id
+        player.toggle()
+        output.callbacks[0](.started("Synthetic"))
+        output.canSample = true
+        output.cursor = 0.375
+        player.sample()
+        while player.writing { await Task.yield() }
+
+        // Block just this temporary checkpoint, then retry without restarting audio.
+        let backup = library.folder.appendingPathComponent("prior.json")
+        try files.moveItem(at: library.state, to: backup)
+        try files.createDirectory(at: library.state, withIntermediateDirectories: false)
+        precondition(player.rename(saved.tracks[0], to: limit))
+        while player.writing { await Task.yield() }
+        precondition(player.saveFailed && player.current?.track.title == limit)
+        try files.removeItem(at: library.state)
+        try files.moveItem(at: backup, to: library.state)
+        let prior = try library.restore()
+        precondition(prior == saved)
+        player.checkpoint()
+        while player.writing { await Task.yield() }
+        let disk = try library.restore()
+        precondition(!player.saveFailed && disk == player.snapshot && disk?.tracks[0].title == limit)
+        precondition(player.phase == .playing && player.route == "Synthetic" && player.position == 0.375)
+        precondition(player.current?.id == selected && output.starts == [0.25] && output.stops.isEmpty)
+        output.callbacks[0](.ended)
+        precondition(player.phase == .ended)
+        while player.writing { await Task.yield() }
+        for url in [source] + saved.tracks.map({ library.file($0.id) }) {
+            let bytes = try Data(contentsOf: url)
+            precondition(bytes == silent)
+        }
+        print("Title edits preserve both WAV copies, duplicate selection, search, playback and checkpoint retry.")
     }
 
     private static func verifyAudioChanges(_ root: URL, _ saved: Snapshot) async throws {
