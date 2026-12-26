@@ -1,4 +1,4 @@
-"""Verify the offline MPX #37 reference, proposal and listener exchanges separately."""
+"""Verify the offline MPX #37 and #38 transcripts separately."""
 
 from base64 import b64decode
 from hashlib import sha256
@@ -127,7 +127,64 @@ def listener():
             and result(34) == result(46), "forbidden operations")
 
 
+def playlists():
+    data = Path(__file__).with_name("playlist-v1.jsonl").read_bytes()
+    require(sha256(data).hexdigest() ==
+            "da4be66f8a75f0cf7d426ace241363f1a4899783b7bff5636721408875737882",
+            "playlist v1 reference changed")
+    rows = {n: json.loads(line) for n, line in enumerate(data.splitlines(), 1)}
+    require(len(rows) == 25, "playlist count")
+
+    def request(n, op, **fields):
+        require(rows[n]["request"] == dict(op=op, protocol=1, **fields), f"request {n}")
+
+    def result(n):
+        return rows[n]["reply"]["result"]
+
+    errors = {n: "changed" for n in (7, 11, 14, 17, 18, 24)}
+    errors.update({9: "forbidden", 10: "forbidden", 25: "range"})
+    for n, row in rows.items():
+        library = "alternate" if n in (2, 4, 6, 7, 21, 23) else "demo"
+        require(row["library"] == library and "payload_hex" not in row, f"source {n}")
+        if n in errors:
+            require(row["reply"] == {"ok": False, "error": errors[n]}, f"denial {n}")
+        else:
+            require(row["reply"]["ok"] is True, f"success {n}")
+    scopes = ["catalog.read", "art.read", "audio.read", "session.observe", "playlist.read"]
+    for n in (1, 2, 20, 21):
+        request(n, "capabilities")
+        require(result(n)["library"] == rows[n]["library"] and result(n)["controller"] is None
+                and result(n)["protocol"] == 1 and result(n)["session"] == 2
+                and result(n)["scopes"] == scopes, "playlist grant")
+    require(result(1) == result(20) and result(2) == result(21), "unchanged grants")
+    for n in (3, 4):
+        request(n, "search", limit=1)
+    a, b = (result(n)["items"][0] for n in (3, 4))
+    require(a["id"] != b["id"] and a["sha256"] == b["sha256"], "distinct copies")
+    for n in (5, 6, 12, 15):
+        request(n, "playlists", action="list")
+    require(result(6) == {"lists": []}, "alternate isolation")
+    for n, rev, count in ((5, 0, 2), (12, 1, 3), (15, 0, 1)):
+        mix = dict(id="mix", name="Test", rev=rev, tracks=[a["id"]] * count)
+        require(result(n) == {"lists": [mix]}, f"playlist snapshot {n}")
+    for n, rev in ((7, 0), (8, 0), (11, 0), (13, 1), (14, 1), (16, 0), (18, None)):
+        request(n, "playlists", action="check", id="mix", expected=rev)
+    request(17, "playlists", action="check", id="mix")
+    require(all(result(n)["current"] is True for n in (8, 13, 16)), "revision checks")
+    request(9, "playlists", action="put", id="mix")
+    request(10, "playlists", action="delete", id="mix", expected=0)
+    for n, item in ((19, a), (22, a), (23, b)):
+        request(n, "detail", prepare=True, track=item["id"])
+        copy = result(n)
+        require(copy["id"] == item["id"] and copy["size"] == item["size"] == 705644, "copy")
+        for key in ("sha256", "version"):
+            require((copy[key] != item[key]) == (n == 22), f"version {n}")
+    for n, offset, count in ((24, 0, 128), (25, a["size"], 1)):
+        request(n, "read_binary", track=a["id"], sha256=a["sha256"], offset=offset, count=count)
+
+
 if __name__ == "__main__":
     proposed(observed())
     listener()
-    print("Checked 55 Alpha 6 examples, 7 proposals and 50 local listener v1 exchanges")
+    playlists()
+    print("Checked 55 Alpha 6 examples, 7 proposals, 50 local listener exchanges and 25 playlist observations")

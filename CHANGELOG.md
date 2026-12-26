@@ -24,3 +24,5 @@
   stale seeks after track changes and identify repeated queue items by position.
 - Exercise a synthetic interrupted transfer across restarts, quota rejection,
   copy isolation and restoration of repeated entries in the offline test app.
+- Plan read-only playlist snapshots by server, library, ordered occurrences and
+  prepared copy versions. Reject stale and incomplete observations.
