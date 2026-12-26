@@ -2,6 +2,7 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Link draft changes to a scoped issue, product outcome and verification plan.
 - Document public issue reporting and owner-only upstream writes. Development
   builds and signing settings remain private.
 - Add an offline Rust library, controller-only profile and JSON CLI.
