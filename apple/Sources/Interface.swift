@@ -303,6 +303,8 @@ struct Shelf: View {
                     Transport(player: player)
                     rows
                 }
+                // Keep scrolling text inside the safe area below the status bar.
+                .clipped()
             } else {
                 VStack(spacing: 0) {
                     header

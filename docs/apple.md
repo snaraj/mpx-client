@@ -190,6 +190,14 @@ item is selected, and its remove action stays disabled. Use
 rendering. Verify spoken labels, focus, gesture delivery and scrolling
 separately with VoiceOver on the intended device.
 
+On iPhone, queue at least four synthetic recordings and pause the last.
+At the largest accessibility text size, scroll through Library and Queue
+until the playing title passes the top edge. Inspect the clock and status
+icons while scrolling and at rest. Text should disappear at the safe area
+edge, leaving those icons clear. Check that the last row, Play and Next
+remain reachable by scrolling. Repeat at the standard size and confirm
+that the header and player stay in place.
+
 ### Checking shelf contrast
 
 With local synthetic copies present, check the empty search field on the
