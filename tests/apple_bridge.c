@@ -465,7 +465,96 @@ static void check_flac(unsigned width) {
     assert(!layout.frames);
 }
 
+enum chunk_fault { PARTS, EMPTY, TOO_MANY, FINAL_EOF };
+struct chunks {
+    const uint8_t *input;
+    uint32_t length, bound, step, pos, calls;
+    enum chunk_fault fault;
+};
+
+static int32_t receive_chunk(void *context, uint8_t *chunk, uint32_t capacity) {
+    struct chunks *s = context;
+    uint32_t remaining = s->bound - s->pos;
+    assert(chunk && capacity && capacity == (remaining < 32768 ? remaining : 32768));
+    ++s->calls;
+    if (s->fault == EMPTY) return 0;
+    if (s->fault == TOO_MANY) return (int32_t)capacity + 1;
+    if (s->pos == s->length) return -1;
+    uint32_t n = s->length - s->pos;
+    if (n > capacity) n = capacity;
+    if (n > s->step) n = s->step;
+    memcpy(chunk, s->input + s->pos, n);
+    s->pos += n;
+    if (s->fault == FINAL_EOF && s->pos == s->length) return -1;
+    return (int32_t)n;
+}
+
+static void check_receive(void) {
+    enum { PROBE = 65536, CATALOG = 1048576, AUDIO = 131072, BOUND = AUDIO + 520 };
+    static uint8_t input[CATALOG], frame[CATALOG];
+    static const uint8_t wire[] = {0,'M','P','X',0,0,0,3,0,'\n','\r','{','}','\n'};
+    struct chunks s = {.input = wire, .length = sizeof wire, .bound = 523, .step = 1};
+    assert(mpx_stream_receive(NULL, receive_chunk, 3, frame, 523) == -1);
+    assert(mpx_stream_receive(&s, NULL, 3, frame, 523) == -1);
+    assert(mpx_stream_receive(&s, receive_chunk, 3, NULL, 523) == -1);
+    assert(mpx_stream_receive(&s, receive_chunk, 3, frame, 522) == -1);
+    assert(mpx_stream_receive(&s, receive_chunk, 3, frame, 524) == -1);
+    assert(mpx_stream_receive(&s, receive_chunk, AUDIO + 1, frame, BOUND + 1) == -1);
+    assert(mpx_stream_receive(&s, receive_chunk, 0, frame, PROBE + 1) == -1);
+    assert(!s.calls);
+
+    // All header, opaque payload and trailer boundaries, including bytewise.
+    for (uint32_t step = 1; step <= sizeof wire; ++step) {
+        s = (struct chunks){.input = wire, .length = sizeof wire, .bound = 523, .step = step};
+        assert(mpx_stream_receive(&s, receive_chunk, 3, frame, 523) == (int32_t)sizeof wire);
+        assert(!memcmp(frame, wire, sizeof wire) && s.calls == (sizeof wire + step - 1) / step);
+    }
+    for (int fault = EMPTY; fault <= FINAL_EOF; ++fault) {
+        s = (struct chunks){.input = wire, .length = sizeof wire, .bound = 523, .step = 7,
+                            .fault = (enum chunk_fault)fault};
+        assert(mpx_stream_receive(&s, receive_chunk, 3, frame, 523) == -1);
+        assert(s.calls == (fault == FINAL_EOF ? 2u : 1u));
+    }
+    s = (struct chunks){.input = wire, .length = sizeof wire, .bound = 524, .step = 1};
+    assert(mpx_stream_receive(&s, receive_chunk, 4, frame, 524) == -1 && s.calls == 8);
+    s = (struct chunks){.input = wire, .length = sizeof wire - 1, .bound = 523, .step = 100};
+    assert(mpx_stream_receive(&s, receive_chunk, 3, frame, 523) == -1 && s.calls == 2);
+    memcpy(input, wire, sizeof wire);
+    input[sizeof wire] = 'x';
+    s = (struct chunks){.input = input, .length = sizeof wire + 1, .bound = 523, .step = 100};
+    assert(mpx_stream_receive(&s, receive_chunk, 3, frame, 523) == -1 && s.calls == 1);
+
+    // Exact ceilings, including a final 512-byte trailer and short last read.
+    memset(input, '\n', BOUND);
+    memcpy(input, "\0MPX\0\2\0\0", 8);
+    memset(input + 8 + AUDIO, 'x', 511);
+    s = (struct chunks){.input = input, .length = BOUND, .bound = BOUND, .step = CATALOG};
+    assert(mpx_stream_receive(&s, receive_chunk, AUDIO, frame, BOUND) == BOUND);
+    assert(s.calls == 5 && !memcmp(input, frame, BOUND));
+    input[BOUND - 1] = 'x';
+    s.pos = s.calls = 0;
+    assert(mpx_stream_receive(&s, receive_chunk, AUDIO, frame, BOUND) == -1 && s.calls == 5);
+    for (uint32_t bound = PROBE; bound <= CATALOG; bound *= 16) {
+        memset(input, 'x', bound);
+        input[bound - 1] = '\n';
+        s = (struct chunks){.input = input, .length = bound, .bound = bound, .step = CATALOG};
+        assert(mpx_stream_receive(&s, receive_chunk, 0, frame, bound) == (int32_t)bound);
+        assert(s.calls == bound / 32768 && !memcmp(input, frame, bound));
+        input[bound - 1] = 'x';
+        s.pos = s.calls = 0;
+        assert(mpx_stream_receive(&s, receive_chunk, 0, frame, bound) == -1);
+        assert(s.calls == bound / 32768);
+    }
+    const char *bad[] = {" \t\n", "{}\r\n", "{}\n{}\n"};
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        s = (struct chunks){.input = (const uint8_t *)bad[i], .length = (uint32_t)strlen(bad[i]),
+                            .bound = PROBE, .step = PROBE};
+        assert(mpx_stream_receive(&s, receive_chunk, 0, frame, PROBE) == -1 && s.calls == 1);
+    }
+}
+
 int main(void) {
+    check_receive();
     check_pcm();
     check_queue();
     check_copy_removal();

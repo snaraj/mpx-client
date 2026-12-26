@@ -17,7 +17,7 @@ struct MPX: App {
 
     var content: some View {
         Group {
-            if let player { Shelf(player: player) }
+            if let player { ListenerHome(player: player) }
             else if let failure {
                 Text(failure).padding()
             } else { ProgressView("Opening library") }

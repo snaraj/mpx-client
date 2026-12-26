@@ -193,7 +193,7 @@ final class Output: PlaybackOutput, ListenerOutput {
                 while token == id && queued < 4 && sent < frames {
                     let buffer = try await reader.next()
                     guard token == id else { return }
-                    guard recording?.active != false else { throw LocalError.file }
+                    guard recording?.admits(queued + 1) != false else { throw LocalError.file }
                     sent += UInt64(buffer.frameLength)
                     queued += 1
                     node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -201,7 +201,7 @@ final class Output: PlaybackOutput, ListenerOutput {
                     }
                 }
                 guard token == id else { return }
-                guard recording?.active != false else { throw LocalError.file }
+                guard recording?.admits(queued) != false else { throw LocalError.file }
                 filling = false
                 if started {
                     // An interrupted engine must not be restarted by a late refill.
@@ -209,7 +209,7 @@ final class Output: PlaybackOutput, ListenerOutput {
                 } else {
                     try engine.start()
                     guard token == id else { return }
-                    guard recording?.active != false else { throw LocalError.file }
+                    guard recording?.admits(queued) != false else { throw LocalError.file }
                     started = true
                     node.play()
                     let out = engine.outputNode.outputFormat(forBus: 0)

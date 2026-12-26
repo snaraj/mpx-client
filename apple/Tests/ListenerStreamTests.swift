@@ -27,6 +27,20 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
     let release = DispatchSemaphore(value: 0)
 
     var active: Bool { lock.withLock { live } }
+    private var allowance: Duration = .seconds(1)
+    private var deniedCheck: Int?
+    private var checks: [Duration] = []
+    var admissions: [Duration] { lock.withLock { checks } }
+    func denyOutput(at check: Int) { lock.withLock { deniedCheck = check } }
+    func limit(_ value: Duration) { lock.withLock { allowance = value } }
+    func allowsOutput(_ duration: Duration) -> Bool {
+        lock.withLock {
+            checks.append(duration)
+            if checks.count == deniedCheck { allowance = .zero }
+            return live && allowance >= duration
+        }
+    }
+
     var offsets: [UInt64] { lock.withLock { trace } }
 
     // Twelve fixed 4096-sample FLAC blocks of stereo silence. Verbatim
@@ -217,12 +231,78 @@ private final class StreamOutput: ListenerOutput {
 
 @MainActor
 enum ListenerStreamTests {
+    // A fully local script drives the actual results and transport views.
+    // No sound or network request is possible through this output.
+    static func preview(paused: Bool) async throws -> ListenerPlayer {
+        let player = ListenerPlayer(output: StreamOutput())
+        let source = try StreamScript(1, holdPage: !paused)
+        await player.connect(source, label: "Demo")
+        guard player.phase == .results, let first = player.rows.first else { throw LocalError.format }
+        if paused {
+            await player.select(first)
+            player.pause()
+            guard player.phase == .paused else { throw LocalError.output }
+        }
+        return player
+    }
+
     private static func waitUntil(_ done: @MainActor () -> Bool) async throws {
         let stop = ContinuousClock.now.advanced(by: .seconds(3))
         while !done() {
             guard .now < stop else { throw LocalError.output }
             try await Task.sleep(for: .milliseconds(1))
         }
+    }
+
+    enum AdmissionFailure: Error { case scheduling, drain }
+
+    // Drive the real graph with silent WAV ranges. The decisions are indexed
+    // by output action, so a slow engine start cannot move a denial earlier.
+    static func outputAdmission() async throws {
+        enum Transition { case started, failed, ended }
+        let fill: [Duration] = [100, 200, 300, 400, 400, 400].map { .milliseconds($0) }
+        // Finish exactly four blocks in the control. A separate one-block
+        // drain cannot be rescued by a refill check after revocation.
+        let runs: [(Int?, Bool)] = [(1, false), (4, false), (5, false), (6, false),
+                                   (nil, false), (nil, true)]
+        for (denied, revoke) in runs {
+            let source = try StreamScript(1)
+            let output = Output()
+            defer { output.stop(); source.cancel() }
+            let recording = try await ListenerWorker().run {
+                let catalog = try ListenerCatalog(channel: source)
+                guard let row = try catalog.search("").first else { throw LocalError.file }
+                return try catalog.prepare(row)
+            }
+            let stream = try await recording.open()
+            let attempt = recording.attempt
+            var events: [Transition] = []
+            var initial: [Duration] = []
+            if let denied { source.denyOutput(at: denied) }
+            output.play(stream: stream, seconds: revoke ? 3.95 : 3.6) { event in
+                if events.isEmpty { initial = source.admissions }
+                switch event {
+                case .started:
+                    events.append(.started)
+                    if revoke { source.cancel() }
+                case .failed: events.append(.failed)
+                case .ended: events.append(.ended)
+                }
+            }
+            try await waitUntil { !events.isEmpty }
+            let expected = revoke ? Array(repeating: Duration.milliseconds(100), count: 3)
+                                  : Array(fill.prefix(denied ?? fill.count))
+            guard initial == expected,
+                  events.first == (denied == nil ? .started : .failed) else {
+                throw AdmissionFailure.scheduling
+            }
+            if denied == nil { try await waitUntil { events.count >= 2 } }
+            guard events == (denied == nil ? [.started, revoke ? .failed : .ended] : [.failed]),
+                  attempt != recording.attempt, output.position == nil else {
+                throw AdmissionFailure.drain
+            }
+        }
+        print("Listener output rejected denied scheduling and startup, then stopped on retirement.")
     }
 
     private static func selectionCancellation() async throws {
@@ -599,7 +679,21 @@ enum ListenerStreamTests {
             catch is CancellationError { }
         }
         precondition(first.offsets == [0, 44, 441044] && output.starts.last == 2.5)
+        first.limit(.milliseconds(399))
+        precondition(stream.recording.admits(3) && !stream.recording.admits(4))
+        precondition(!stream.recording.admits(5) && !stream.recording.admits(0))
+        first.limit(.milliseconds(400))
+        precondition(stream.recording.admits(4))
+        output.position = 24256.0 / 44100
         player.pause()
+        player.play()
+        guard let resumed = output.starts.last else { throw LocalError.format }
+        let resumedFrame = stream.format.startFrame(at: resumed)
+        precondition(resumedFrame == 24256)
+        _ = try await stream.read(frame: resumedFrame, attempt: stream.recording.attempt)
+        precondition(first.offsets.last == 44 + 24256 * 4)
+        player.pause()
+        output.position = 0
         let second = try StreamScript(2, fail: 3)
         await player.connect(second, label: "Second")
         await player.load(.search("first only"), source: previous, displayed: player.page?.id)

@@ -66,6 +66,21 @@ bool mpx_wave_seek(uint64_t w, uint64_t frame);
 // 0 at EOF, -1 on failure. The buffer is never retained.
 int64_t mpx_wave_read(uint64_t w, uint8_t *data, uint32_t byte_capacity);
 
+// Receive one authenticated reply on a worker with one request in flight.
+// The callback must enforce the deadline and check retirement around I/O.
+// Write 1..capacity bytes (capacity <= 32768), returning the number written,
+// or -1 on any failure, including EOF coincident with otherwise valid bytes.
+// Never retain the chunk pointer, reenter or access frame from the callback.
+typedef int32_t (*mpx_receive_chunk)(void *context, uint8_t *chunk, uint32_t capacity);
+// Supply a non-null context and exclusive, initialized frame storage for this
+// call. With expected_audio=0, capacity must be 65536 (probe) or 1048576
+// (catalog), including LF. Otherwise expected_audio is the exact payload
+// length (1..131072) and capacity must be expected_audio + 520. Returns one
+// framed length including LF, or -1. Discard partial output and retire the
+// channel on error. Check schema, request binding and integrity separately.
+int32_t mpx_stream_receive(void *context, mpx_receive_chunk receive,
+                           uint32_t expected_audio, uint8_t *frame, uint32_t capacity);
+
 // One negotiated observer on a preparation worker. Supply the same immutable
 // server, library, track, full digest and byte length on every call. Strings
 // are NUL-terminated UTF-8. The callback and all pointers are borrowed only

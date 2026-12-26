@@ -60,6 +60,18 @@ struct Format: Codable, Equatable, Sendable {
         return time * Double(rate) < Double(frame) ? time.nextUp : time
     }
 
+    // Only correct exact samples returned by the output clock. Preserve
+    // fractional user seeks and the endpoint without rounding them up.
+    func sampledTime(_ cursor: Double) -> Double {
+        guard cursor.isFinite, cursor > 0 else { return 0 }
+        guard cursor < seconds else { return seconds }
+        let frame = UInt64((cursor * Double(rate)).rounded())
+        if frame < frames && Double(frame) / Double(rate) == cursor {
+            return Self.time(frame: frame, rate: rate)
+        }
+        return cursor
+    }
+
     var lastFrameSeconds: Double { Self.time(frame: frames - 1, rate: rate) }
 
     var summary: String { "\(bits)-bit PCM · \(rate) Hz · \(channels == 1 ? "Mono" : "Stereo")" }

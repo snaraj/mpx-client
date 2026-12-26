@@ -83,7 +83,7 @@ final class ListenerCatalog: Sendable {
         library = channel.library
         session = channel.session
         do {
-            var probe = ListenerProbe(library: library, session: session)
+            var probe = ListenerProbe(library: library, session: session, profile: channel.profile)
             while let request = probe.request {
                 try checkBinding()
                 probe.receive(try channel.exchange(request, limit: ListenerProbe.maxReplyBytes))
@@ -148,7 +148,7 @@ final class ListenerCatalog: Sendable {
             // An empty continuation cannot establish continuity. Retry a
             // changed view once, never a denial or a malformed response.
             if let origin, result.revision != origin.revision {
-                guard !restarted else { throw ListenerCatalogError.changed }
+                guard channel.profile == .observer, !restarted else { throw ListenerCatalogError.changed }
                 restarted = true
                 number = 1
                 after = 0
@@ -160,7 +160,7 @@ final class ListenerCatalog: Sendable {
                 throw ListenerCatalogError.invalidReply
             }
             try checkBinding()
-            gate.finish(page: result.id)
+            try gate.finish(page: result.id, pinned: channel.profile == .listening ? result.revision?.catalog : nil)
             return ListenerPage(id: result.id, rows: result.rows, query: query, number: number,
                                 restarted: restarted, after: after, next: result.next,
                                 firstEnd: number == 1 ? result.next : origin?.firstEnd,
@@ -178,6 +178,11 @@ final class ListenerCatalog: Sendable {
         let reply = try request(fields)
         guard let items = reply["items"] as? [CatalogFields], items.count <= Self.pageSize,
               let next = reply["next"] else { throw ListenerCatalogError.invalidReply }
+        if channel.profile == .listening {
+            guard Set(reply.keys).isSubset(of: ["items", "next", "display_generation"]) else {
+                throw ListenerCatalogError.invalidReply
+            }
+        }
         let display = reply["display_generation"] as? String
         if reply["display_generation"] != nil {
             guard let display, hex(display, length: 64), !items.isEmpty else {
@@ -201,6 +206,7 @@ final class ListenerCatalog: Sendable {
             }
             let current = ListenerPage.Revision(catalog: stamp, display: display,
                                                 sourceOnly: fields["source_tags_only"] != nil)
+            if channel.profile == .listening { try projection(fields, detail: false) }
             let item = try CatalogItem(fields)
             guard revision == nil || revision == current, ids.insert(item.track).inserted,
                   item.sequence > last else { throw ListenerCatalogError.invalidReply }
@@ -223,9 +229,16 @@ final class ListenerCatalog: Sendable {
                   reply["tags"] is CatalogFields || reply["tags"] is NSNull else {
                 throw ListenerCatalogError.invalidReply
             }
+            if channel.profile == .listening {
+                try projection(reply, detail: true)
+                guard (reply["source_tags_only"] != nil) == row.item.sourceOnly else {
+                    throw ListenerCatalogError.stale
+                }
+            }
             let detail = try CatalogItem(reply)
             guard !detail.digest.isEmpty, row.item.matches(detail) else { throw ListenerCatalogError.stale }
             try checkBinding()
+            try channel.bind(track: detail.track, digest: detail.digest, bytes: detail.bytes)
             let recording = ListenerRecording(channel: channel, row: row, track: detail.track,
                                               digest: detail.digest, bytes: detail.bytes)
             try checkBinding()
@@ -236,6 +249,21 @@ final class ListenerCatalog: Sendable {
             retire()
             throw error
         }
+    }
+
+    // Projected listening replies have no raw tags or sibling context.
+    private func projection(_ fields: CatalogFields, detail: Bool) throws {
+        var allowed: Set<String> = ["id", "seq", "version", "sha256", "size", "mime",
+                                    "title", "artist", "album", "audio", detail ? "tags" : "catalog_generation"]
+        if let marker = fields["source_tags_only"] {
+            guard let value = marker as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID(), value.boolValue
+            else { throw ListenerCatalogError.invalidReply }
+            allowed.insert("source_tags_only")
+        }
+        guard Set(fields.keys) == allowed, !detail || fields["tags"] is NSNull,
+              let audio = fields["audio"] as? CatalogFields,
+              Set(audio.keys) == ["codec", "channels", "sample_rate", "bits"]
+        else { throw ListenerCatalogError.invalidReply }
     }
 
     private func retire() {
@@ -263,6 +291,7 @@ final class ListenerCatalog: Sendable {
         private enum State { case ready(UUID?), pending, retired }
         private let lock = NSLock()
         private var state = State.ready(nil)
+        private var generation: String?
 
         func begin(selection: UUID? = nil) throws {
             try lock.withLock {
@@ -276,7 +305,19 @@ final class ListenerCatalog: Sendable {
             }
         }
 
-        func finish(page: UUID?) { lock.withLock { state = .ready(page) } }
+        // A new query may legitimately be empty. Keep the first observed
+        // generation across all queries until this grant retires.
+        func finish(page: UUID, pinned: String?) throws {
+            try lock.withLock {
+                guard case .pending = state else { throw ListenerCatalogError.retired }
+                if let pinned {
+                    guard generation == nil || generation == pinned else { throw ListenerCatalogError.changed }
+                    generation = pinned
+                }
+                state = .ready(page)
+            }
+        }
+
         func retire() { lock.withLock { state = .retired } }
     }
 }
@@ -311,6 +352,7 @@ fileprivate struct CatalogItem: Sendable {
     let track, title, artist, album, mime, version, digest, codec: String
     let bytes, sequence, rate, channels: UInt64
     let bits: UInt64?
+    let sourceOnly: Bool
 
     var playable: Bool {
         guard (8_000...192_000).contains(rate), (1...2).contains(channels) else { return false }
@@ -345,6 +387,7 @@ fileprivate struct CatalogItem: Sendable {
                   (1...128).contains(text.utf8.count) &&
                       !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
               }) else { throw ListenerCatalogError.invalidReply }
+        sourceOnly = fields["source_tags_only"] != nil
         self.track = track
         self.title = title
         self.artist = artist

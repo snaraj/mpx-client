@@ -6,13 +6,25 @@ import Foundation
 /// and enforce a deadline. These calls run on a dedicated serial queue.
 /// cancel() and retirement delivery must never wait for that queue.
 protocol ListenerChannel: AnyObject, Sendable {
+    var profile: ListenerProbe.Profile { get }
     var server: UInt64 { get }
     var library: String { get }
     var session: UInt8 { get }
     var active: Bool { get }
     func exchange(_ request: Data, limit: Int) throws -> Data
+    func allowsOutput(_ duration: Duration) -> Bool
+    func bind(track: String, digest: String, bytes: UInt64) throws
     func onRetire(_ handler: @escaping @Sendable () -> Void)
     func cancel()
+}
+
+extension ListenerChannel {
+    // Existing isolated observer fixtures require all five original scopes.
+    var profile: ListenerProbe.Profile { .observer }
+    func allowsOutput(_ duration: Duration) -> Bool { active }
+    func bind(track: String, digest: String, bytes: UInt64) throws {
+        guard profile == .observer else { throw ListenerCatalogError.invalidReply }
+    }
 }
 
 struct ListenerWorker: Sendable {
@@ -120,6 +132,10 @@ final class ListenerRecording: Sendable {
 
     var active: Bool {
         channel.active && channel.server == server && channel.library == library && channel.session == session
+    }
+
+    func admits(_ blocks: Int) -> Bool {
+        (1...4).contains(blocks) && active && channel.allowsOutput(.milliseconds(100 * blocks))
     }
 
     private static let exchange: mpx_range_exchange = { context, offset, count, frame, capacity in

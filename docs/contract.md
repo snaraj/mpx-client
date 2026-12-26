@@ -278,6 +278,36 @@ standard streams and has no operator commands, control scope or network
 listener. No production transport or automatic server selection is included.
 A live mobile service still requires independent grant and transport review.
 
+### Private single-session listening
+
+The [Connect screen](apple.md#connect-to-a-library) has no destination
+in standard builds. The separate listening profile uses the restricted
+[selection contract](https://github.com/snaraj/mpx/issues/92).
+A private build must pin the expected name and an independent approval
+verification key. A pending request binds a fresh device public key and
+challenge to this visit. Check the signature over the exact canonical
+receipt, including its profile, challenge, key, issuer, peer pin, server,
+library, session, generation and expiry. Consume it before a connection
+attempt. Never learn a destination or approval key from an incoming file.
+A relaunch invalidates the pending visit.
+
+Require mutual TLS 1.3, a direct issuer, hostname and leaf checks and
+`mpx-listen/1`. Disable resumption. Require a null controller, exactly
+`session.observe`, `catalog.read` and `audio.read`, and an empty initial
+session. Pin the first nonempty catalog generation across queries.
+A changed continuation ends the grant without a restart. Only the latest
+page can select one recording. After its projected detail, allow only
+bounded reads of that version. Reject unexpected tags or extra fields.
+
+Allow one outstanding exchange and at most 16,384 per grant. Bound probes to 64 KiB, catalog responses
+to 1 MiB and each audio request to 128 KiB. Use a ten-second deadline for
+opening and each probe, 125 seconds for preparation, 30 seconds for other
+requests and 60 seconds idle. Each stage is capped by grant expiry on
+both clocks. The grant lasts at most 300 seconds from issuance. Discard
+a partial response, EOF or late delivery and retire queued playback.
+Offline checks do not establish mutual authentication on a real device,
+service availability or permission to enroll.
+
 ## Offline playlist planning
 
 The [Rust planner](../src/playlist.rs) consumes a typed playlist row from
@@ -318,8 +348,8 @@ separate responsibilities.
 ### Reopening a paused playlist
 
 The [Rust record](../src/playlist_record.rs) lets a host reopen an ordered
-playlist without contacting its server. The native players still need a
-storage adapter. No existing session or listener format changes.
+playlist without contacting its server. The Apple player uses this format for one local
+WAV queue. Storage of synchronized server playlists is still pending. No existing session or listener format changes.
 
 1. Call `playlist_record::encode` on a complete plan. Pass the zero-based
    occurrence index and the next source PCM frame, or no selection. Clear

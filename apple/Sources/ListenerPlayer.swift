@@ -114,7 +114,7 @@ final class ListenerPlayer {
         guard let stream else { return }
         guard stream.recording.active else { stop(.failed); return }
         if phase == .playing, let value = output.position, value.isFinite {
-            position = min(stream.format.seconds, max(0, value))
+            position = stream.format.sampledTime(value)
         }
     }
 
@@ -239,13 +239,11 @@ struct ListenerShelf: View {
                     Text(stream.format.summary)
                     if let route = player.route { Text(route).font(.caption) }
                     Text("\(clock(player.position)) / \(clock(stream.format.seconds))").monospacedDigit()
-                    let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
-                    layout {
-                        Button("Back 10 s") { player.seek(player.position - 10, selection: row.id) }
-                        Button(player.active ? "Pause" : "Play") {
-                            if player.active { player.pause() } else { player.play() }
+                    ViewThatFits(in: .horizontal) {
+                        if !type.isAccessibilitySize {
+                            HStack { transport(row) }.fixedSize(horizontal: true, vertical: false)
                         }
-                        Button("Forward 10 s") { player.seek(player.position + 10, selection: row.id) }
+                        VStack(alignment: .leading) { transport(row) }
                     }.buttonStyle(.bordered).controlSize(.large)
                 }
                 if player.connected {
@@ -263,12 +261,20 @@ struct ListenerShelf: View {
             }
     }
 
+    @ViewBuilder private func transport(_ row: ListenerRow) -> some View {
+        Button("Back 10 s") { player.seek(player.position - 10, selection: row.id) }
+        Button(player.active ? "Pause" : "Play") {
+            if player.active { player.pause() } else { player.play() }
+        }
+        Button("Forward 10 s") { player.seek(player.position + 10, selection: row.id) }
+    }
 }
 
 private struct ListenerSearch: View {
     let player: ListenerPlayer
     let source: UUID
     let page: ListenerPage
+    @Environment(\.dynamicTypeSize) private var type
     @ViewState private var query: String
 
     init(player: ListenerPlayer, source: UUID, page: ListenerPage) {
@@ -279,7 +285,8 @@ private struct ListenerSearch: View {
     }
 
     var body: some View {
-        HStack {
+        let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        layout {
             TextField("Search the server", text: $query).onSubmit { submit(.search(query)) }
             Button("Search") { submit(.search(query)) }.frame(minHeight: 44)
         }

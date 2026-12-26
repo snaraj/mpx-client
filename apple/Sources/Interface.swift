@@ -443,7 +443,10 @@ struct Shelf: View {
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.scenePhase) private var scene
 
-    init(player: Player, showQueue: Bool = false) {
+    private let connect: (() -> Void)?
+
+    init(player: Player, showQueue: Bool = false, connect: (() -> Void)? = nil) {
+        self.connect = connect
         self.player = player
         self._queue = ViewState(initialValue: showQueue)
     }
@@ -516,6 +519,23 @@ struct Shelf: View {
             .onChange(of: scene) { if scene != .active { player.sample(); player.checkpoint() } }
     }
 
+    private var source: some View {
+        Text(player.active ? "Pause to connect" : player.canChangeQueue ? "On this device" : "Finish saving first")
+            .font(.subheadline).foregroundStyle(paper.opacity(0.85))
+    }
+
+    private func connectButton(_ connect: @escaping () -> Void) -> some View {
+        Button(action: connect) {
+            Text("Connect").font(.headline).foregroundStyle(citrus)
+                .padding(.horizontal, 16).frame(minHeight: 44)
+                .background(citrus.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .disabled(!player.canChangeQueue || scene != .active)
+            .accessibilityHint("Choose a server for one listening session.")
+            .accessibilityIdentifier("listener.open")
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 16) {
             ViewThatFits(in: .horizontal) {
@@ -527,6 +547,12 @@ struct Shelf: View {
                     HStack(spacing: 16) { sections; Spacer(minLength: 0); help }
                 }
                 VStack(alignment: .leading) { sections; help }
+            }
+            if let connect {
+                ViewThatFits(in: .horizontal) {
+                    HStack { source; Spacer(minLength: 8); connectButton(connect) }
+                    VStack(alignment: .leading) { source; connectButton(connect) }
+                }
             }
             if player.saveFailed {
                 Text("Changes are in memory only. Free space to save this session.")

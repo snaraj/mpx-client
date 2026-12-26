@@ -2,7 +2,11 @@
 //! deadline, authenticated request binding, and retirement on any failure.
 //! Only the completed slice may proceed to schema and integrity checks.
 
-use crate::contract::{AudioRange, ReadError};
+use crate::contract::{AudioRange, MPX1_HEADER_LEN, ReadError};
+
+pub(crate) const PROBE_BYTES: usize = 65_536;
+pub(crate) const CATALOG_BYTES: usize = 1_048_576;
+const TRAILER_BYTES: usize = 512;
 
 /// Chosen by the requester before receiving any bytes.
 #[derive(Clone, Copy)]
@@ -14,7 +18,7 @@ pub enum Reply<'a> {
 
 pub struct Framer<'a> {
     dst: &'a mut [u8],
-    header: [u8; 8],
+    header: [u8; MPX1_HEADER_LEN],
     text_start: usize,
     // Take the cursor on entry and only restore it for a valid partial reply.
     cursor: Option<usize>,
@@ -26,13 +30,35 @@ impl<'a> Framer<'a> {
     /// The line bounds include LF. Audio needs 8 + expected bytes + 512.
     pub fn new(kind: Reply<'_>, dst: &'a mut [u8]) -> Result<Self, ReadError> {
         let (header, text_start, bound) = match kind {
-            Reply::Probe => ([0; 8], 0, 65_536),
-            Reply::Catalog => ([0; 8], 0, 1_048_576),
+            Reply::Probe => ([0; MPX1_HEADER_LEN], 0, PROBE_BYTES),
+            Reply::Catalog => ([0; MPX1_HEADER_LEN], 0, CATALOG_BYTES),
             Reply::Audio(range) => {
                 let (header, start) = range.layout()?;
-                (header, start, start + 512)
+                (header, start, start + TRAILER_BYTES)
             }
         };
+        Self::bounded(dst, header, text_start, bound)
+    }
+
+    /// Native callers already know the exact requested payload length. The
+    /// subsequent range reader still validates the full binding and trailer.
+    #[cfg(all(feature = "apple", target_vendor = "apple"))]
+    pub(crate) fn native_audio(expected: u32, dst: &'a mut [u8]) -> Result<Self, ReadError> {
+        if !(1..=131_072).contains(&expected) {
+            return Err(ReadError::InvalidRequest);
+        }
+        let mut header = *b"\0MPX\0\0\0\0";
+        header[4..].copy_from_slice(&expected.to_be_bytes());
+        let start = MPX1_HEADER_LEN + expected as usize;
+        Self::bounded(dst, header, start, start + TRAILER_BYTES)
+    }
+
+    fn bounded(
+        dst: &'a mut [u8],
+        header: [u8; MPX1_HEADER_LEN],
+        text_start: usize,
+        bound: usize,
+    ) -> Result<Self, ReadError> {
         Ok(Self {
             dst: dst.get_mut(..bound).ok_or(ReadError::InvalidRequest)?,
             header,
