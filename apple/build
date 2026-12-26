@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p target/apple
+build_rust() {
+    cargo build --locked --offline --release --lib --features apple "$@"
+}
+build_mac() {
+    swiftc -O -target "$(uname -m)-apple-macosx14.0" -swift-version 6 -warnings-as-errors \
+        -module-cache-path target/apple/cache -import-objc-header include/mpx_client.h \
+        "$@" target/release/libmpx_client.a
+}
+case "${1:-}" in
+    mac)
+        build_rust
+        build_mac apple/Sources/*.swift -o target/apple/MPX
+        ;;
+    test)
+        shift
+        build_rust
+        build_mac apple/Sources/Library.swift apple/Sources/Output.swift apple/Sources/Player.swift \
+            apple/Sources/Interface.swift apple/Tests/Native.swift -o target/apple/native-test
+        target/apple/native-test "$@"
+        ;;
+    simulator|device)
+        if [ "$1" = simulator ]; then
+            triple=aarch64-apple-ios-sim
+            destination='generic/platform=iOS Simulator'
+        else
+            triple=aarch64-apple-ios
+            destination='generic/platform=iOS'
+        fi
+        build_rust --target "$triple"
+        xcodebuild -project apple/MPX.xcodeproj -scheme MPX -configuration Release \
+            -destination "$destination" -derivedDataPath target/apple/derived CODE_SIGNING_ALLOWED=NO build
+        ;;
+    *) echo 'usage: apple/build mac | test [--preview] [--output] | simulator | device' >&2; exit 2 ;;
+esac

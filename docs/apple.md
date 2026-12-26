@@ -1,0 +1,117 @@
+# MPX for Apple devices · local development
+
+The native shell uses the Rust queue and PCM WAV reader through
+[the C header](../include/mpx_client.h). The first target is an iPhone running
+iOS 17 or later. A macOS 14+ host build exercises the same SwiftUI views,
+storage, queue and output. No server connection is involved.
+
+## Run on a Mac
+
+Use current stable Rust and a Swift 6 Apple toolchain. From the repository root:
+
+```sh
+apple/build mac
+target/apple/MPX
+```
+
+Choose **Save WAV offline** (⌘O). Select local, uncompressed PCM WAV files
+with one or two channels, 16 or 24 bits and a sample rate from 8 to 192 kHz.
+The app makes private copies and never writes the selected originals. Use
+On My iPhone or a local Mac folder to avoid downloads by a cloud file provider.
+This increment accepts 32 files per selection, 512 MiB per file, 500 files and
+2 GiB of imported audio in total. Keep the originals. The working copies and
+session are excluded from app backup.
+
+Search by title, album or artist. Tap a cover to inspect the source format and
+related recordings. AudioToolbox supplies optional tags and ImageIO downsamples
+embedded JPEG or PNG covers when available. Untagged copies get a locally drawn
+print and the file's base name. An unavailable tag may be absent or unreadable.
+
+**Play** adds an occurrence and plays it. Press **+** to append the same song
+again without changing playback. Open **Queue** to select, move or remove
+occurrences. To remove the current occurrence, advance first. Use the player
+below the list to pause, resume (⌘Return), advance or seek. At accessibility
+sizes the player scrolls above the list so that all controls stay reachable.
+
+Rust reads bounded interleaved blocks. A Swift actor converts samples to
+planar Float32 for AVAudioEngine. The player schedules up to four 100 ms
+blocks at a time. It advances after the last playback completion, invalidates
+late callbacks on cancellation and reports the system mixer's output rate and
+channels separately from the source format. The OS may resample.
+Gapless transitions, acoustic onset, external DAC output and underrun counts
+are unqualified.
+
+The latest successful atomic checkpoint contains the selected occurrence's
+index, playhead, ordering and local metadata. Reopening selects the same
+occurrence paused. The app checkpoints controls, scene changes and roughly
+every five seconds during playback. An abrupt kill can lose recent edits.
+A damaged session is left untouched. Storage recovery, deletion, verified
+snapshots and recovery of copies orphaned by a failed write remain open.
+Do not remove the app if it holds the only copy of anything.
+
+## Build the iPhone target
+
+Full Xcode, an installed iOS platform and the corresponding Rust standard
+libraries are required. Select Xcode for this shell using `DEVELOPER_DIR` if
+necessary. On Apple silicon:
+
+```sh
+rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+apple/build simulator
+apple/build device
+```
+
+These build Rust first, then compile the selected Xcode target **unsigned**.
+The shared project links the matching archive under `target/` and contains
+no network fetch phase. Rebuild the relevant archive after Rust changes.
+
+For a local device installation, open `apple/MPX.xcodeproj` in Xcode. The
+owner controls account sign-in, development team selection, trust and
+Developer Mode. Use a free local development team where supported. Set a
+unique local bundle identifier and keep it and all team settings out of Git.
+Select the authorized phone and run the MPX scheme. Inspect the actual
+development profile's expiration in Xcode. Before expiry, rebuild and install
+over the app using the same team and bundle identifier. If the profile
+expires, renew the local profile and reinstall over the existing app before
+considering any removal. No reset or paid membership is part of this test.
+A development installation does not qualify a distribution package.
+
+## Verification
+
+```sh
+apple/build test
+apple/build test --preview
+target/apple/native-test --output
+```
+
+The default test uses isolated synthetic files and exercises 16/24-bit PCM
+conversion, seek, copy isolation, rejected inputs, duplicate selection,
+reorder, cancellation, paused recovery and 1,000 seeded queue and seek
+operations. Reported model timings include snapshot validation. They exclude
+screen rendering and asynchronous disk writes. Use `--preview` on a Mac to
+produce offscreen SwiftUI views in `target/apple/` using synthetic display
+metadata. Inspect library, queue, details, compact and accessibility layouts.
+These are macOS views. Typography, keyboard and VoiceOver need device checks.
+
+The separate `--output` run requires an available system output. It queues
+two occurrences of silent PCM across pause, seek and resume, then waits for
+actual player-node completions. It changes no device or system volume. In
+an environment known to lack system audio components, use `--unavailable`
+instead to check explicit rejection. Report these tests separately.
+
+### Outstanding iPhone evidence
+
+Record the built commit, iOS version, hardware class, install and profile
+expiry, independent of host test results. Use approved nonpersonal files.
+
+- Verify file selection, search, covers, title details, duplicate queue,
+  reorder, seeking, termination and paused restoration.
+- Listen through two identical occurrences with the screen locked. Test
+  system play, pause, seek and next. Measure 30 minutes of background audio.
+- Exercise interruption, unplug, Bluetooth changes and loss of output. Check
+  for unexpected resume and stale completions. Compare input, Float32 mix
+  and negotiated route.
+- Test low storage, thermal pressure, accessibility sizes and VoiceOver on
+  device. Record action latency, dropped frames and battery change.
+- Keep simulator checks, physical-device listening and measured audio
+  continuity separate. The local WAV test does not qualify connected playback.
