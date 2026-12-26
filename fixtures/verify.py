@@ -1,4 +1,4 @@
-"""Verify the offline MPX #37 reference and proposal separately."""
+"""Verify the offline MPX #37 reference, proposal and listener exchanges separately."""
 
 from base64 import b64decode
 from hashlib import sha256
@@ -89,6 +89,45 @@ def proposed(reference):
             == cases["late_or_truncated_range"]["expect_published_bytes"] == 0, "denied bytes")
 
 
+def listener():
+    data = Path(__file__).with_name("listener-v1.jsonl").read_bytes()
+    require(sha256(data).hexdigest() ==
+            "71cdba2a63ef8a91016394916eb0d4807475a247d0e53d11f893b6be5f58d8e1",
+            "listener v1 reference changed")
+    rows = {n: json.loads(line) for n, line in enumerate(data.splitlines(), 1)}
+    require(len(rows) == 50, "listener count")
+    for n, row in rows.items():
+        request, reply = row["request"], row["reply"]
+        if request.get("protocol") != 1:
+            require(reply == {"ok": False, "error": "unsupported_version"}, "version")
+        if not reply["ok"]:
+            require(set(reply) == {"ok", "error"} and not row["payload_hex"], "denied data")
+        elif request["op"] in ("state", "control"):
+            state = reply["result"]
+            require(request["session"] == state["session"] == 2 and state["session_rev"], "slot")
+            require({"grant", "client", "rev", "library"}.isdisjoint(request), "authority")
+        if row["payload_hex"]:
+            require(n in (18, 28) and bytes.fromhex(row["payload_hex"]) == b"fLaC", "payload")
+
+    def result(n):
+        return rows[n]["reply"]["result"]
+
+    require(result(3)["controller"] != result(4)["controller"] and
+            result(5)["controller"] is None and "session.control" not in result(5)["scopes"],
+            "grant identities")
+    require(result(12) == result(13) and result(14) == result(17) == result(27),
+            "paused seek conflict")
+    require(rows[15]["reply"]["error"] == "changed" and
+            rows[16]["reply"]["error"] == "probe_required", "stale control")
+    require(all(rows[n]["reply"]["error"] == "revoked" for n in range(20, 27)) and
+            result(29) == result(30) and result(29)["owner"] == result(4)["controller"] and
+            not result(29)["playing"], "revocation and takeover")
+    require(all(rows[n]["reply"]["error"] == "expired" for n in (31, 32, 50)), "expiry")
+    require(all(rows[n]["reply"]["error"] == "forbidden" for n in range(35, 46))
+            and result(34) == result(46), "forbidden operations")
+
+
 if __name__ == "__main__":
     proposed(observed())
-    print("Offline vectors checked, 55 observed Alpha 6 examples and 7 listener proposals")
+    listener()
+    print("Checked 55 Alpha 6 examples, 7 proposals and 50 local listener v1 exchanges")

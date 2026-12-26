@@ -1,14 +1,17 @@
 # MPX reference compatibility
 
 The [server team's C0 examples](https://github.com/snaraj/mpx/issues/37#issuecomment-8080024270)
-separate two contracts. Only the first has an observed server implementation.
+cover the Alpha 6 reference and the original listener proposal. The
+[listener v1 development examples](https://github.com/snaraj/mpx/issues/37#issuecomment-8080179284)
+record separate, local observations from a later Rust build.
 
 | Evidence | Version | What the client checks |
 | --- | --- | --- |
 | [55 observed synthetic exchanges](../fixtures/alpha6.jsonl) | `mpx-c0-examples/1`, [MPX v0.3.0-alpha.6](https://github.com/snaraj/mpx/tree/eef0bc8bff5aabc81e15a1760b2306517b48109a) | Pinned responses, catalog and session invariants, binary framing |
 | [Seven proposed listener scenarios](../fixtures/listener-v1-proposal.jsonl) | Proposed listener protocol 1 | Scope and denial expectations, with selected behaviors simulated locally |
+| [50 local listener v1 exchanges](../fixtures/listener-v1.jsonl) | [Development source](https://github.com/snaraj/mpx/commit/1fed9e6ee8f1b8703b13fadfae2c39dd03eaf256) | Pinned transcript, typed controller transitions and request matching |
 
-Alpha 6 is the earliest and only reference tested here. No released listener
+Alpha 6 is the only released reference tested here. No released listener
 connection is qualified. The operator channel stays outside the client.
 `MPX1` identifies binary audio framing only. Earlier server compatibility,
 authenticated access and a live pair of devices require separate evidence.
@@ -17,10 +20,10 @@ authenticated access and a live pair of devices require separate evidence.
 
 ```sh
 python3 -IB fixtures/verify.py
-cargo test --offline --locked --test contract --test topology
+cargo test --offline --locked --test contract --test topology --test listener
 ```
 
-The server team recorded responses from the Rust server over local standard
+The server team recorded Alpha 6 responses from the Rust server over local standard
 I/O. Copy IDs and session generations were normalized. Each observed row
 contains a request and reply plus test labels for the case and source.
 `payload_hex` encodes the binary payload separately. The sample FLAC and
@@ -58,6 +61,32 @@ build never downloads fixtures or opens another working tree.
   returns `changed`. Re-read the list before proposing another edit.
   Repeated IDs retain their order. The observed restart preserves lists
   and replaces the numbered session generation.
+
+## Listener v1 development contract
+
+The [session controller](../src/listener.rs) works on typed replies. The
+client emits only capabilities, state, seek and explicit take requests.
+Each carries protocol 1. Test actor names, controller IDs, library selection
+and grant credentials stay outside those request objects.
+
+Create one instance per authenticated pairing. Confirm the library, numbered
+session and expected role at creation. Negotiate the observed v1 capability
+set and MPX1 framing, then probe that session before controlling playback.
+An observer must receive a null controller ID. A controlling grant requires
+a server-issued ID and the control scope. A successful take must return
+that owner and preserve the occurrence and play state.
+
+Only one exchange may be pending. Return the matching request to `finish`
+or disconnect to abandon it. A disconnected request cannot complete a later
+exchange. Seek and take require a snapshot from this pairing. On `changed`
+or `probe_required`, discard the input and re-read state. Other denials
+require fresh negotiation. Revoked and expired grants stop permanently.
+
+The fixture records A and B competing for the same paused session, C
+observing and D using a fresh engine. Python verifies the pinned transcript
+including zero bytes on denials. Rust compares emitted requests to its
+canonical JSON and exercises the corresponding decoded state transitions.
+These tests have no wire parser, remote authentication or active connection.
 
 ## Listener work still open
 
