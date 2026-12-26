@@ -19,7 +19,8 @@ case "${1:-}" in
         shift
         build_rust
         build_mac apple/Sources/Library.swift apple/Sources/Output.swift apple/Sources/Player.swift \
-            apple/Sources/Interface.swift apple/Tests/Device/MeasuredOutput.swift apple/Tests/Offline/*.swift \
+            apple/Sources/Interface.swift apple/Sources/Listener*.swift apple/Tests/Listener*.swift \
+            apple/Tests/Device/MeasuredOutput.swift apple/Tests/Offline/*.swift \
             apple/Tests/WaveSeriesTests.swift apple/Tests/Native.swift -o target/apple/native-test
         target/apple/native-test "$@"
         ;;

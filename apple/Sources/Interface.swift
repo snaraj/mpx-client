@@ -1,9 +1,9 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private let ink = Color(red: 0.07, green: 0.09, blue: 0.11)
-private let paper = Color(red: 1, green: 0.975, blue: 0.93)
-private let citrus = Color(red: 1, green: 0.73, blue: 0.36)
+let ink = Color(red: 0.07, green: 0.09, blue: 0.11)
+let paper = Color(red: 1, green: 0.975, blue: 0.93)
+let citrus = Color(red: 1, green: 0.73, blue: 0.36)
 
 func clock(_ seconds: Double) -> String {
     String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)

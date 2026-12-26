@@ -17,7 +17,7 @@ enum ListenerProbeTests {
         let empty = try line(6)
         let firstRequest = try line(5, "request")
         let secondRequest = try line(30, "request")
-        let start = ListenerProbe()
+        let start = ListenerProbe(library: "demo", session: 2)
         precondition(start.state == .awaitingCapabilities && start.request == firstRequest)
         var bound = start
         bound.receive(capabilities)

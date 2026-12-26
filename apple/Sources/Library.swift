@@ -20,8 +20,21 @@ struct Format: Codable, Equatable, Sendable {
         guard valid else { throw LocalError.format }
     }
 
+    init(layout: mpx_wave_layout) throws {
+        frames = layout.frames
+        rate = layout.rate
+        channels = layout.channels
+        bits = layout.bits
+        guard frames > 0, supported,
+              frames <= layout.binding.bytes / (UInt64(channels) * UInt64(bits / 8)) else { throw LocalError.format }
+    }
+
     var valid: Bool {
-        frames > 0 && frames <= Library.maxBytes && (8000...192000).contains(rate)
+        frames > 0 && frames <= Library.maxBytes && supported
+    }
+
+    private var supported: Bool {
+        (8000...192000).contains(rate)
             && (1...2).contains(channels) && [16, 24].contains(bits)
     }
     var seconds: Double { Double(frames) / Double(rate) }
