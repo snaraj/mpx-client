@@ -112,24 +112,27 @@ uninterrupted PCM, zero underruns, audibility or physical DAC output.
 
 ## Offline restart
 
-Use a separate offline test installation with no user data. Launch once
-without arguments and collect the report ending in `status=staged`. The
+Use a separate offline test installation with no user data. Generate one
+fresh random label with `run=$(uuidgen)`. This label belongs to a single
+synthetic trial. Pass `--mpx-stage "$run"` on launch and collect the report
+ending in `status=staged` for that label. The
 [test fixture](../apple/Tests/Offline/TransferChecks.swift) keeps a prior
 one-second WAV, journals two complete 256 KiB MPX1 payloads, then writes
 4,096 bytes of the next frame. No server traffic is involved.
 
 Terminate just the offline test app and start a fresh process **on the same
-test installation**, passing `--mpx-resume`. For example, with only the
+test installation**, passing `--mpx-resume "$run"`. For example, with only the
 designated test device and offline test bundle selected in local variables,
 
 ```sh
 xcrun devicectl device process launch --device "$TEST_DESTINATION" \
-  --terminate-existing "$TEST_BUNDLE" -- --mpx-resume
+  --terminate-existing "$TEST_BUNDLE" -- --mpx-resume "$run"
 ```
 
-Retain the termination evidence separately. A fresh launch without the
-argument stages a different test. A missing or consumed marker requires
-a new run. The app keeps temporary test files in its own purgeable cache.
+Retain the termination evidence separately. Check both reports for the current
+label and phase. Only a completed stage report allows a resume. A missing,
+interrupted, failed, mismatched or consumed record requires a fresh run.
+Launching without the arguments performs no test. The app keeps temporary test files in its own purgeable cache.
 
 On resume, the app checks the synthetic copy ID, version and complete
 prefix. Six negative cases must leave the previous WAV intact. The last

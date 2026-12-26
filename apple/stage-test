@@ -47,7 +47,7 @@ cp "apple/Tests/Device/$entry.swift" "$root/apple/Sources/App.swift"
 if [ "$1" = short ]; then
     cat apple/Tests/Device/MeasuredOutput.swift >> "$root/apple/Sources/App.swift"
 elif [ "$1" = offline ]; then
-    for part in LocalChecks TransferChecks WaveSeries; do
+    for part in LocalChecks OfflineRun TransferChecks WaveSeries; do
         cat "apple/Tests/Offline/$part.swift" >> "$root/apple/Sources/App.swift"
     done
 fi

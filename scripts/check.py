@@ -110,7 +110,7 @@ def device_test_apps():
         if case == "short":
             expected += Path("apple/Tests/Device/MeasuredOutput.swift").read_bytes()
         if case == "offline":
-            for part in ["LocalChecks", "TransferChecks", "WaveSeries"]:
+            for part in ["LocalChecks", "OfflineRun", "TransferChecks", "WaveSeries"]:
                 expected += Path(f"apple/Tests/Offline/{part}.swift").read_bytes()
         require((root / "apple/Sources/App.swift").read_bytes() == expected, "wrong test entry point")
         app = root / "target/apple/derived/Build/Products" / ("Release-" + sdk) / "MPX.app"
