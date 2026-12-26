@@ -7,6 +7,8 @@ pub mod playlist;
 pub mod queue;
 #[cfg(feature = "renderer")]
 pub mod renderer;
+#[cfg(feature = "renderer")]
+pub mod stream;
 
 #[cfg(all(feature = "apple", target_vendor = "apple"))]
 #[allow(unsafe_code)]

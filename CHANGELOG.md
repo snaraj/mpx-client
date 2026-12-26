@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Feed verified, bounded MPX1 ranges into the Rust WAV decoder in offline
+  tests. Retire stale reads independently on each source.
 - Let independent Apple WAV readers progress during a slow read or seek.
 - Keep scrolling text clear of the iPhone status bar at accessibility sizes.
 - Add a foreground Android player with private PCM16 WAV copies, search,
