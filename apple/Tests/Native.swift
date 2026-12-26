@@ -61,6 +61,7 @@ private final class TestOutput: PlaybackOutput {
 @main @MainActor
 struct Native {
     static func main() async throws {
+        verifySeekInput()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -150,6 +151,8 @@ struct Native {
             try await capture(Shelf(player: preview).details(tracks[1]), "details")
             try await capture(Shelf(player: preview), "compact", 320, 570)
             try await capture(Shelf(player: preview).dynamicTypeSize(.accessibility2), "accessible", 320, 570)
+            try await capture(Shelf(player: preview, showQueue: true).dynamicTypeSize(.accessibility5),
+                              "accessible-queue", 320, 570)
         }
         if CommandLine.arguments.contains("--unavailable") {
             player.select(player.entries.last!.id)
@@ -210,6 +213,32 @@ struct Native {
         costs.sort()
         print("1000 seeded queue edits/seeks with validation in \(start.duration(to: .now)).")
         print("Model operation µs, p50 \(costs[499]), p95 \(costs[949]), worst \(costs[999]).")
+    }
+
+    private static func verifySeekInput() {
+        var input = SeekInput()
+        // Two queue occurrences of the same track use different IDs.
+        let first: UInt64 = 71, repeatID: UInt64 = 72
+        func seek(_ action: SeekInput.Action, for id: UInt64 = 71,
+                  current: UInt64? = 71, at cursor: Double = 20) -> Double? {
+            input.target(action, occurrence: id, current: current, position: cursor, lastFrame: 59.875)
+        }
+        precondition(seek(.value(7)) == 7 && input.preview == nil)
+        precondition(seek(.value(.nan)) == nil)
+        precondition(seek(.forward) == 30 && seek(.backward) == 10)
+        precondition(seek(.backward, at: 4) == 0 && seek(.forward, at: 58) == 59.875)
+        precondition(seek(.begin) == nil && seek(.value(32)) == nil && input.preview == 32)
+        precondition(seek(.forward) == nil && seek(.value(34)) == nil)
+        precondition(seek(.end) == 34 && seek(.end) == nil && input.preview == nil)
+        precondition(seek(.begin) == nil && seek(.value(37)) == nil)
+        precondition(seek(.end, current: repeatID) == nil && input.preview == nil)
+        precondition(seek(.value(42), current: repeatID) == nil)
+        precondition(seek(.backward, current: nil) == nil)
+        precondition(seek(.begin, for: repeatID, current: repeatID) == nil)
+        precondition(seek(.value(19), for: repeatID, current: repeatID) == nil)
+        precondition(seek(.end, for: first, current: repeatID) == nil)
+        precondition(seek(.end, for: repeatID, current: repeatID) == 19)
+        print("Direct seek, ten-second steps, single drag commit and duplicate occurrence cancellation passed.")
     }
 
     private static func verifyCompletionEvidence(_ root: URL, _ saved: Snapshot) async throws {

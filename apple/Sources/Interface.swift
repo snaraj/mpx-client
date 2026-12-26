@@ -102,39 +102,118 @@ private struct Cover: View {
     }
 }
 
+// Each slider belongs to a queue occurrence, including consecutive copies
+// of the same recording. A drag previews locally and commits at most once.
+struct SeekInput {
+    enum Action { case begin, value(Double), end, forward, backward }
+    private var drag: UInt64?
+    private(set) var preview: Double?
+
+    mutating func target(_ action: Action, occurrence: UInt64, current: UInt64?,
+                         position: Double, lastFrame: Double) -> Double? {
+        guard occurrence == current else {
+            if drag == occurrence { self = SeekInput() }
+            return nil
+        }
+        switch action {
+        case .begin:
+            drag = occurrence
+            preview = nil
+        case .value(let seconds):
+            guard seconds.isFinite else { return nil }
+            // A direct adjustment can arrive without a drag lifecycle.
+            if drag == nil { return seconds }
+            if drag == occurrence { preview = seconds }
+        case .end:
+            guard drag == occurrence else { return nil }
+            defer { self = SeekInput() }
+            return preview
+        case .forward, .backward:
+            guard drag == nil else { return nil }
+            let delta: Double
+            if case .forward = action { delta = 10 } else { delta = -10 }
+            // Exact end is a queue transition during playback.
+            return min(lastFrame, max(0, position + delta))
+        }
+        return nil
+    }
+}
+
+private struct SeekBar: View {
+    let player: Player
+    let entry: Entry
+    @ViewState private var input = SeekInput()
+    @Environment(\.dynamicTypeSize) private var type
+
+    private var elapsed: Double { input.preview ?? player.position }
+
+    private func apply(_ action: SeekInput.Action) {
+        let format = entry.track.format
+        let last = Double(format.frames - 1) / Double(format.rate)
+        if let target = input.target(action, occurrence: entry.id, current: player.current?.id,
+                                     position: player.position, lastFrame: last) {
+            player.seek(target)
+        }
+    }
+
+    var body: some View {
+        HStack {
+            if !type.isAccessibilitySize { Text(clock(elapsed)).accessibilityHidden(true) }
+            Slider(value: Binding(get: { elapsed }, set: { apply(.value($0)) }),
+                   in: 0...entry.track.format.seconds,
+                   onEditingChanged: { apply($0 ? .begin : .end) })
+                .accessibilityLabel("Playback position")
+                .accessibilityValue("\(clock(elapsed)) of \(clock(entry.track.format.seconds))")
+                .accessibilityHint("Adjust in ten-second steps.")
+                .accessibilityAdjustableAction { direction in
+                    guard player.current?.id == entry.id else { return }
+                    player.sample()
+                    switch direction {
+                    case .increment: apply(.forward)
+                    case .decrement: apply(.backward)
+                    @unknown default: break
+                    }
+                }
+            if !type.isAccessibilitySize { Text(clock(entry.track.format.seconds)).accessibilityHidden(true) }
+        }.font(.caption.monospacedDigit()).tint(citrus)
+        if type.isAccessibilitySize {
+            Text("\(clock(elapsed)) / \(clock(entry.track.format.seconds))")
+                .font(.caption.monospacedDigit()).accessibilityHidden(true)
+        }
+    }
+}
+
 private struct Transport: View {
     let player: Player
-    @ViewState private var drag: Double?
+    @Environment(\.dynamicTypeSize) private var type
     var body: some View {
         if let entry = player.current ?? player.entries.first {
             VStack(spacing: 8) {
-                HStack {
-                    Cover(track: entry.track, library: player.library).frame(width: 50, height: 50)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(entry.track.title).font(.headline).lineLimit(2)
-                        Text(player.status).font(.caption).foregroundStyle(citrus)
+                let layout = type.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading))
+                    : AnyLayout(HStackLayout())
+                layout {
+                    HStack {
+                        Cover(track: entry.track, library: player.library).frame(width: 50, height: 50)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(entry.track.title).font(.headline).lineLimit(type.isAccessibilitySize ? nil : 2)
+                            Text(player.status).font(.caption).foregroundStyle(citrus)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Spacer()
-                    (player.active ? Glyph.pause : .play).button(primary: true) { player.toggle() }
-                        .keyboardShortcut(.return, modifiers: .command)
-                    Glyph.next.button { player.next() }.disabled(player.current == nil)
+                    HStack {
+                        (player.active ? Glyph.pause : .play).button(primary: true) { player.toggle() }
+                            .keyboardShortcut(.return, modifiers: .command)
+                        Glyph.next.button { player.next() }.disabled(player.current == nil)
+                    }
                 }
                 if player.current != nil {
-                    HStack {
-                        Text(clock(drag ?? player.position))
-                        Slider(value: Binding(get: { drag ?? player.position }, set: { drag = $0 }),
-                               in: 0...entry.track.format.seconds, onEditingChanged: { editing in
-                            if !editing, let target = drag { player.seek(target); drag = nil }
-                        }).accessibilityLabel("Playback position")
-                            .accessibilityValue(clock(drag ?? player.position))
-                        Text(clock(entry.track.format.seconds))
-                    }.font(.caption.monospacedDigit()).tint(citrus)
+                    SeekBar(player: player, entry: entry).id(entry.id)
                 }
                 if let route = player.route {
                     Text(route).font(.caption).foregroundStyle(paper.opacity(0.8))
                 }
             }.padding(16).background(.white.opacity(0.075))
-                .onChange(of: entry.id) { drag = nil }
         }
     }
 }
@@ -197,7 +276,10 @@ struct Shelf: View {
                 HStack { brand; Spacer(); picker }
                 VStack(alignment: .leading) { brand; picker }
             }
-            HStack(spacing: 20) {
+            let tabs = dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading))
+                : AnyLayout(HStackLayout(spacing: 20))
+            tabs {
                 section("Library", false)
                 section("Queue · \(player.entries.count)", true)
             }
@@ -224,20 +306,7 @@ struct Shelf: View {
             if queue {
                 if player.entries.isEmpty { hint("Queue a song with +. Add it twice to hear it twice.") }
                 ForEach(Array(player.entries.enumerated()), id: \.element.id) { index, entry in
-                    HStack {
-                        Button {
-                            player.select(entry.id)
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text("\(index + 1) · \(entry.track.title)").lineLimit(2)
-                                if player.current == entry { Text(player.status).font(.caption) }
-                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain).foregroundStyle(player.current == entry ? citrus : paper)
-                        Glyph.up.button { player.move(entry.id, to: index - 1) }.disabled(index == 0)
-                        Glyph.down.button { player.move(entry.id, to: index + 1) }
-                            .disabled(index + 1 == player.entries.count)
-                        Glyph.remove.button { player.remove(entry.id) }.disabled(player.current == entry)
-                    }.padding(.vertical, 7)
+                    queueItem(entry, at: index)
                     Divider()
                 }
             } else if player.tracks.isEmpty {
@@ -248,6 +317,38 @@ struct Shelf: View {
                 ForEach(matches) { track in row(track) }
             }
         }.padding(.horizontal, 20)
+    }
+
+    @ViewBuilder private func queueItem(_ entry: Entry, at index: Int) -> some View {
+        let selected = player.current == entry
+        let name = "queue item \(index + 1) of \(player.entries.count), \(entry.track.title)"
+        let layout = dynamicType.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading))
+            : AnyLayout(HStackLayout())
+        layout {
+            Button { player.select(entry.id) } label: {
+                VStack(alignment: .leading) {
+                    Text("\(index + 1) · \(entry.track.title)")
+                        .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
+                    if selected { Text(player.status).font(.caption) }
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(selected ? citrus : paper)
+                .accessibilityLabel("Play \(name) from the beginning")
+                .accessibilityValue(selected ? player.status : "")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            HStack {
+                Glyph.up.button("Move up, \(name)") { shift(entry.id, by: -1) }
+                    .disabled(index == 0)
+                Glyph.down.button("Move down, \(name)") { shift(entry.id, by: 1) }
+                    .disabled(index + 1 == player.entries.count)
+                Glyph.remove.button("Remove \(name)") { player.remove(entry.id) }.disabled(selected)
+            }
+        }.padding(.vertical, 7)
+    }
+
+    private func shift(_ occurrence: UInt64, by direction: Int) {
+        guard let index = player.entries.firstIndex(where: { $0.id == occurrence }) else { return }
+        player.move(occurrence, to: index + direction)
     }
 
     private var brand: some View {
@@ -286,9 +387,9 @@ struct Shelf: View {
                 HStack(spacing: 12) {
                     Cover(track: track, library: player.library).frame(width: 56, height: 56)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(track.title).font(.headline).lineLimit(2)
+                        Text(track.title).font(.headline).lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
                         Text(track.artist ?? "Artist unavailable").font(.subheadline)
-                            .foregroundStyle(paper.opacity(0.8)).lineLimit(1)
+                            .foregroundStyle(paper.opacity(0.8)).lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
                         Text(clock(track.format.seconds)).font(.caption.monospacedDigit()).foregroundStyle(citrus)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.contentShape(Rectangle())
