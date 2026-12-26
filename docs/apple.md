@@ -3,7 +3,7 @@
 The native shell uses the Rust queue and PCM WAV reader through
 [the C header](../include/mpx_client.h). The first target is an iPhone running
 iOS 17 or later. A macOS 14+ host build exercises the same SwiftUI views,
-storage, queue and output. No server connection is involved.
+storage, queue and output. The host build works entirely offline.
 
 ## Listener audio formats
 
@@ -150,6 +150,26 @@ copies orphaned by a failed import remain open. Reverting to an older
 player cannot recover a recording you removed.
 Do not remove the app if it holds the only copy of anything.
 
+## Connect to a library
+
+Pause local playback and finish any pending edits. Choose **Connect**.
+Standard builds show **No server configured**. Use **Back to library**
+to return to the local player. Opening the screen sends nothing.
+
+In an authorized private iPhone test build, choose the displayed server
+and tap **Request approval**. After the operator approves the request,
+choose **Check approval**. Check the selected library and expiry before
+choosing **Connect and browse**. Select a recording to start listening.
+This session can read audio and browse one library. It cannot change the
+server queue, edit metadata or download a permanent copy.
+
+Keep MPX in the foreground. **Disconnect and return**, leaving the app,
+a change to the bound catalog, expiry or a failed connection ends this
+visit. Reopen **Connect** for a new approval. The player never retries
+the last command or resumes a different source. Your paused local queue
+is still available. Persistent pairing and live mobile qualification
+remain open.
+
 ## Read-only stream qualification
 
 A host with an authorized [observer](contract.md#native-observer) can present
@@ -157,8 +177,8 @@ the separate listener shelf. Search one library and browse up to 32 matches
 at a time. **Next** appears only if more matches exist. **Previous** goes
 back up to 64 pages. **First** returns to the start of longer searches.
 While editing a search, submit it or choose **Restore search** to keep
-paging through the current results. A library change can restart the
-search once. Select the source again if a second change ends the session.
+paging through the current results. In the general observer only, a
+library change can restart the search once. Select the source again if a second change ends the session.
 
 Select a supported recording and play, pause or seek in ten-second steps.
 Closing the shelf or losing access retires this foreground session. The

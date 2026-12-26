@@ -6,10 +6,21 @@ struct ListenerProbe: Sendable {
     enum State: Equatable, Sendable { case awaitingCapabilities, awaitingSession, complete, rejected }
     private(set) var state: State = .awaitingCapabilities
 
+    enum Profile: Sendable {
+        case observer, listening
+        var scopes: Set<String> {
+            switch self {
+            case .observer: ["catalog.read", "art.read", "audio.read", "session.observe", "playlist.read"]
+            case .listening: ["catalog.read", "audio.read", "session.observe"]
+            }
+        }
+    }
+    private let profile: Profile
     private let library: String
     private let session: UInt8
 
-    init(library: String, session: UInt8) {
+    init(library: String, session: UInt8, profile: Profile = .observer) {
+        self.profile = profile
         self.library = library
         self.session = session
         guard (1...8).contains(session), (1...64).contains(library.utf8.count),
@@ -40,11 +51,11 @@ struct ListenerProbe: Sendable {
         switch state {
         case .awaitingCapabilities:
             let caps = try? JSONDecoder().decode(Reply<Capabilities>.self, from: line)
-            state = fields == 8 && caps?.ok == true && caps?.result.valid(library: library, session: session) == true
+            state = fields == 8 && caps?.ok == true && caps?.result.valid(library: library, session: session, profile: profile) == true
                 ? .awaitingSession : .rejected
         case .awaitingSession:
             let snapshot = try? JSONDecoder().decode(Reply<Session>.self, from: line)
-            state = snapshot?.ok == true && snapshot?.result.valid(fields: fields, session: session) == true
+            state = snapshot?.ok == true && snapshot?.result.valid(fields: fields, session: session, profile: profile) == true
                 ? .complete : .rejected
         case .complete, .rejected:
             state = .rejected
@@ -101,10 +112,9 @@ struct ListenerProbe: Sendable {
         let `protocol`, session: UInt8
         let scopes: [String]
 
-        func valid(library expectedLibrary: String, session expectedSession: UInt8) -> Bool {
+        func valid(library expectedLibrary: String, session expectedSession: UInt8, profile: Profile) -> Bool {
             `protocol` == 1 && audio == "MPX1" && library.utf8.elementsEqual(expectedLibrary.utf8) && session == expectedSession &&
-            controller.value == nil && scopes.count == 5 &&
-            Set(scopes) == ["catalog.read", "art.read", "audio.read", "session.observe", "playlist.read"]
+            controller.value == nil && scopes.count == profile.scopes.count && Set(scopes) == profile.scopes
         }
     }
 
@@ -123,7 +133,14 @@ struct ListenerProbe: Sendable {
             id.utf8.count == 32 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }
 
-        func valid(fields: Int, session expectedSession: UInt8) -> Bool {
+        func valid(fields: Int, session expectedSession: UInt8, profile: Profile) -> Bool {
+            // The private listening grant has no room or controller. Its
+            // snapshot carries only the fresh generation and empty state.
+            if profile == .listening {
+                return fields == 10 && session == expectedSession && rev == 0 && occurrence == 0 &&
+                    owner.value == nil && track.value == nil && !playing && queue.isEmpty &&
+                    session_rev.hasSuffix(".0") && Self.identifier(String(session_rev.dropLast(2)))
+            }
             // session_rev is opaque. Repeated tracks in the queue are valid.
             guard session == expectedSession, (1...53).contains(session_rev.utf8.count),
                   session_rev.utf8.allSatisfy({ "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._".utf8.contains($0) }),

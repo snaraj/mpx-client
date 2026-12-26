@@ -27,7 +27,8 @@
             children = (A20000000000000000000001, A20000000000000000000002, A20000000000000000000003,
                         A20000000000000000000004, A20000000000000000000005,
                         A20000000000000000000006, A20000000000000000000007,
-                        A20000000000000000000008, A20000000000000000000009);
+                        A20000000000000000000008, A20000000000000000000009,
+                        A2000000000000000000000A, A2000000000000000000000B, A2000000000000000000000C, A2000000000000000000000D);
             path = Sources; sourceTree = "<group>";
         };
         A10000000000000000000007 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml;
@@ -43,6 +44,10 @@
         A20000000000000000000007 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenerStream.swift; sourceTree = "<group>"; };
         A20000000000000000000008 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenerCatalog.swift; sourceTree = "<group>"; };
         A20000000000000000000009 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenerPlayer.swift; sourceTree = "<group>"; };
+        A2000000000000000000000A = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenerAccess.swift; sourceTree = "<group>"; };
+        A2000000000000000000000B = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenerReceipt.swift; sourceTree = "<group>"; };
+        A2000000000000000000000C = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenerTransport.swift; sourceTree = "<group>"; };
+        A2000000000000000000000D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenerConnect.swift; sourceTree = "<group>"; };
         A30000000000000000000001 = { isa = PBXBuildFile; fileRef = A20000000000000000000001; };
         A30000000000000000000002 = { isa = PBXBuildFile; fileRef = A20000000000000000000002; };
         A30000000000000000000003 = { isa = PBXBuildFile; fileRef = A20000000000000000000003; };
@@ -52,6 +57,10 @@
         A30000000000000000000007 = { isa = PBXBuildFile; fileRef = A20000000000000000000007; };
         A30000000000000000000008 = { isa = PBXBuildFile; fileRef = A20000000000000000000008; };
         A30000000000000000000009 = { isa = PBXBuildFile; fileRef = A20000000000000000000009; };
+        A3000000000000000000000A = { isa = PBXBuildFile; fileRef = A2000000000000000000000A; };
+        A3000000000000000000000B = { isa = PBXBuildFile; fileRef = A2000000000000000000000B; };
+        A3000000000000000000000C = { isa = PBXBuildFile; fileRef = A2000000000000000000000C; };
+        A3000000000000000000000D = { isa = PBXBuildFile; fileRef = A2000000000000000000000D; };
         A10000000000000000000005 = { isa = PBXNativeTarget;
             buildConfigurationList = A40000000000000000000001;
             buildPhases = (A40000000000000000000002, A40000000000000000000003);
@@ -67,7 +76,8 @@
             files = (A30000000000000000000001, A30000000000000000000002, A30000000000000000000003,
                      A30000000000000000000004, A30000000000000000000005,
                         A30000000000000000000006, A30000000000000000000007,
-                        A30000000000000000000008, A30000000000000000000009);
+                        A30000000000000000000008, A30000000000000000000009,
+                        A3000000000000000000000A, A3000000000000000000000B, A3000000000000000000000C, A3000000000000000000000D);
             runOnlyForDeploymentPostprocessing = 0;
         };
         A40000000000000000000003 = { isa = PBXFrameworksBuildPhase;

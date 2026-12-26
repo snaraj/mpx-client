@@ -1,0 +1,101 @@
+import Foundation
+
+enum ListenerTransportTests {
+    static func run() {
+        let reference = Date(timeIntervalSince1970: 1000)
+        let start = ContinuousClock.now
+        func lifetime(_ issue: UInt64, _ expiry: UInt64) -> ListenerLifetime? {
+            ListenerLifetime(issued: issue, expires: expiry, anchor: reference, start: start,
+                             wall: reference.addingTimeInterval(9), now: start.advanced(by: .seconds(9)))
+        }
+        precondition(lifetime(1001, 1302) == nil && lifetime(1010, 1100) == nil && lifetime(1000, 1009) == nil)
+        let grant = lifetime(1001, 1301)!
+        let end = start.advanced(by: .seconds(301))
+        let wall = reference.addingTimeInterval(299)
+        precondition(grant.valid(end, wall: wall, now: end.advanced(by: .milliseconds(-1))))
+        precondition(!grant.valid(end, wall: wall, now: end))
+        precondition(!grant.valid(end, wall: reference.addingTimeInterval(301), now: start))
+        precondition(!grant.valid(end, wall: reference, now: start))
+        precondition(!grant.valid(start, wall: wall, now: start))
+
+        var pending = ListeningDeadline(wall: reference, start: start)
+        precondition(pending.admit(nil, at: wall, now: start.advanced(by: .seconds(299))))
+        precondition(!pending.admit(nil, at: reference.addingTimeInterval(300), now: start))
+        precondition(!pending.admit(nil, at: wall, now: start))
+        var accepted = ListeningDeadline(wall: reference, start: start)
+        precondition(accepted.admit(grant, at: wall, now: start.advanced(by: .seconds(299))))
+        precondition(!accepted.admit(grant, at: reference.addingTimeInterval(301), now: start))
+        precondition(!accepted.admit(grant, at: wall, now: start))
+        var delayed = ListeningDeadline(wall: reference, start: start)
+        precondition(!delayed.admit(grant, at: wall, now: end))
+        precondition(!delayed.admit(grant, at: wall, now: start))
+
+        let wallNow = Date()
+        let epoch = UInt64(wallNow.timeIntervalSince1970)
+        let live = ListenerLifetime(issued: epoch, expires: epoch + 100,
+                                    anchor: wallNow, start: .now)!
+        for interruption in 0...3 {
+            let gate = ListeningHandshake(live)
+            gate.begin(until: ContinuousClock.now.advanced(by: .seconds(10)))
+            if interruption == 0 { gate.close() }
+            precondition(gate.verify(true) == (interruption > 0))
+            if interruption == 1 { gate.close() }
+            precondition(gate.present() == (interruption > 1))
+            if interruption == 2 { gate.close() }
+            precondition(gate.finish() == (interruption > 2))
+            precondition(!gate.present() && !gate.finish())
+        }
+        let late = ListeningHandshake(live)
+        late.begin(until: .now)
+        precondition(!late.verify(true) && !late.present())
+        let wrong = ListeningHandshake(live)
+        wrong.begin(until: live.end)
+        precondition(!wrong.present() && !wrong.verify(true))
+
+        func admit(_ operation: ListenerRequest.Step, _ body: String, _ limit: Int) -> ListenerRequest? {
+            ListenerRequest(Data((body + "\n").utf8), limit: limit, session: 2, step: operation)
+        }
+        let probe = #"{"op":"capabilities","protocol":1}"#
+        let state = #"{"op":"state","session":2,"protocol":1}"#
+        let query = #"{"op":"search","query":"","limit":32,"protocol":1}"#
+        let detail = #"{"op":"detail","track":"11111111111111111111111111111111","protocol":1,"prepare":true}"#
+        let audio = #"{"op":"read_binary","track":"11111111111111111111111111111111","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","offset":0,"count":256,"protocol":1}"#
+        let bound = ListenerRequest.Step.ranges(String(repeating: "1", count: 32),
+                                                String(repeating: "a", count: 64), 256)
+        precondition(admit(bound, audio.replacingOccurrences(of: "aaaa", with: "bbbb"), 776) == nil)
+        precondition(admit(bound, audio.replacingOccurrences(of: "1111", with: "2222"), 776) == nil)
+        precondition(admit(bound, audio.replacingOccurrences(of: "\"offset\":0", with: "\"offset\":1"), 776) == nil)
+        precondition(admit(.capabilities, probe, 65536)?.next == .state)
+        precondition(admit(.state, state, 65536)?.next == .firstSearch)
+        precondition(admit(.firstSearch, detail, 1048576) == nil)
+        precondition(admit(.firstSearch, query, 1048576)?.next == .search)
+        precondition(admit(.search, query, 1048576)?.seconds == 30)
+        precondition(admit(.search, detail, 1048576)?.seconds == 125)
+        precondition(admit(bound, audio, 776)?.payload == 256)
+        precondition(admit(bound, audio, 775) == nil && admit(bound, detail, 1048576) == nil)
+        precondition(admit(.search, audio, 776) == nil && admit(.state, probe, 65536) == nil)
+        precondition(admit(.capabilities, state, 65536) == nil)
+        precondition(admit(.capabilities, probe + "\n" + state, 65536) == nil)
+        for invalid in [
+            query.replacingOccurrences(of: "32", with: "33"),
+            query.replacingOccurrences(of: "32", with: "true"),
+            query.replacingOccurrences(of: "search", with: "play"),
+            query.replacingOccurrences(of: "32", with: "32,\"client\":1"),
+            query.replacingOccurrences(of: "32", with: "32,\"after\":0"),
+            query.replacingOccurrences(of: "32", with: "32,\"limit\":32"),
+            detail.replacingOccurrences(of: "true", with: "1")
+        ] { precondition(admit(.search, invalid, 1048576) == nil) }
+        let base = #"{"ok":true,"result":{"audio":"MPX1","protocol":1,"library":"demo","session":2,"controller":null,"scopes":"#
+        for (scopes, accepted) in [
+            (#"["session.observe","catalog.read","audio.read"]"#, true),
+            (#"["catalog.read","audio.read","session.observe","art.read","playlist.read"]"#, false),
+            (#"["session.observe","audio.read","audio.read"]"#, false),
+            (#"["session.observe","catalog.read","session.control"]"#, false)
+        ] {
+            var parser = ListenerProbe(library: "demo", session: 2, profile: .listening)
+            parser.receive(Data((base + scopes + "}}\n").utf8))
+            precondition(parser.state == (accepted ? .awaitingSession : .rejected))
+        }
+        print("PASS exact listening scopes, command order, shape, limits and exclusive deadlines")
+    }
+}

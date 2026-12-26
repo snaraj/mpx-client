@@ -103,6 +103,25 @@ final class Player {
         return false
     }
 
+    private(set) var visitingListener = false
+
+    func enterListener() -> Bool {
+        guard canChangeQueue else { return false }
+        visitingListener = true
+        queueRequest = UUID()
+        #if os(iOS)
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        #endif
+        return true
+    }
+
+    func leaveListener() {
+        guard visitingListener else { return }
+        lastDisruption = .now
+        visitingListener = false
+        publish()
+    }
+
     var canRemoveCopy: Bool {
         canChangeQueue
     }
@@ -110,7 +129,7 @@ final class Player {
     enum QueueAction { case save, restore }
     private(set) var queueAction: QueueAction?
     private(set) var queueRequest = UUID()
-    var editingBlocked: Bool { removalBlocked || queueAction != nil }
+    var editingBlocked: Bool { visitingListener || removalBlocked || queueAction != nil }
     var canChangeQueue: Bool {
         !editingBlocked && !active && !importing && !writing && pending == nil && !saveFailed
     }
@@ -431,12 +450,7 @@ final class Player {
     func sample() {
         guard phase == .playing, let cursor = output.position, let format = current?.track.format,
               cursor.isFinite, cursor >= 0, cursor <= format.seconds else { return }
-        // The output samples an integer source frame. Recover that frame
-        // before the seconds checkpoint can truncate it on the next read.
-        let frame = UInt64((cursor * Double(format.rate)).rounded())
-        if frame < format.frames && Double(frame) / Double(format.rate) == cursor {
-            position = Format.time(frame: frame, rate: format.rate)
-        } else { position = cursor }
+        position = format.sampledTime(cursor)
     }
 
     var snapshot: Snapshot {

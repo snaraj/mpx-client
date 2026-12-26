@@ -114,7 +114,7 @@ final class ListenerPlayer {
         guard let stream else { return }
         guard stream.recording.active else { stop(.failed); return }
         if phase == .playing, let value = output.position, value.isFinite {
-            position = min(stream.format.seconds, max(0, value))
+            position = stream.format.sampledTime(value)
         }
     }
 

@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Open **Connect** from the Apple player without disturbing a paused
+  local queue. A private, single-use approval can authorize an explicitly
+  selected read-only library. Standard builds have no server configured.
 - Decode 16/24-bit stereo FLAC progressively in an opt-in Apple listener
   build with the MPX decoder. Standard builds report FLAC as unsupported.
 - Save and restore one queue in the Apple player. Verify the local audio,

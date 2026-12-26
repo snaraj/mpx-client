@@ -2,6 +2,7 @@ import Foundation
 
 /// One short script per grant. No device, transport or media file involved.
 private final class CatalogScript: ListenerChannel, @unchecked Sendable {
+    let profile: ListenerProbe.Profile
     let library: String
     let session: UInt8
     private let lock = NSLock()
@@ -10,12 +11,18 @@ private final class CatalogScript: ListenerChannel, @unchecked Sendable {
     private var live = true
     private var sent = [Data]()
     private var key: UInt64
+    private var step = ListenerRequest.Step.capabilities
+    private let rejectBind: Bool
+    var admission: ListenerRequest.Step { lock.withLock { step } }
     var server: UInt64 { lock.withLock { key } }
     var active: Bool { lock.withLock { live } }
     var requests: [Data] { lock.withLock { sent } }
 
     init(_ replies: [Data], server: UInt64 = 1, library: String = "demo",
-         session: UInt8 = 2, endAt: Int? = nil) {
+         session: UInt8 = 2, endAt: Int? = nil, profile: ListenerProbe.Profile = .observer,
+         rejectBind: Bool = false) {
+        self.profile = profile
+        self.rejectBind = rejectBind
         self.replies = replies
         self.library = library
         self.session = session
@@ -28,9 +35,23 @@ private final class CatalogScript: ListenerChannel, @unchecked Sendable {
             precondition(live && sent.count < replies.count)
             precondition(request.last == 10 && !request.dropLast().contains(10))
             precondition(limit == (sent.count < 2 ? 65_536 : 1_048_576))
+            if profile == .listening {
+                guard let allowed = ListenerRequest(request, limit: limit, session: session, step: step)
+                else { preconditionFailure("Catalog request rejected by listening transport") }
+                step = allowed.next
+            }
             sent.append(request)
             if sent.count == endAt { live = false }
             return replies[sent.count - 1]
+        }
+    }
+
+    func bind(track: String, digest: String, bytes: UInt64) throws {
+        guard profile == .listening else { return }
+        try lock.withLock {
+            precondition(live && step == .preparing(track))
+            if rejectBind { throw ListenerCatalogError.retired }
+            step = .ranges(track, digest, bytes)
         }
     }
 
@@ -168,6 +189,140 @@ enum ListenerCatalogTests {
         precondition(switching.requests.count == 3 && !switching.active)
 
         try checkPages(handshake, page, detail)
+        try checkListening(caps, snapshot)
+    }
+
+    // MPX #92 restricts the observer to an empty session, projected results
+    // and one prepared original. Exercise the real request filter without I/O.
+    private static func checkListening(_ observer: Data, _ snapshot: Data) throws {
+        typealias Fields = [String: Any]
+        func reply(_ result: Fields) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["ok": true, "result": result]) + Data([10])
+        }
+        let caps = try reply(["audio": "MPX1", "controller": NSNull(), "library": "demo",
+                              "protocol": 1, "session": 2, "scopes": ["catalog.read", "session.observe", "audio.read"]])
+        let handshake = [caps, snapshot]
+        let state = (try JSONSerialization.jsonObject(with: snapshot) as! Fields)["result"] as! Fields
+        let id = String(repeating: "1", count: 32)
+        let hash = String(repeating: "a", count: 64)
+        let version = String(repeating: "b", count: 64)
+        let stamp = String(repeating: "c", count: 64)
+        let display = String(repeating: "d", count: 64)
+        let audio: Fields = ["codec": "pcm_s16le", "channels": 2, "bits": 16, "sample_rate": 44100]
+        let copy: Fields = ["id": id, "seq": 99, "version": version, "sha256": hash, "size": 705644,
+                            "mime": "audio/wav", "title": "Silence", "artist": "Test", "album": "Demo", "audio": audio]
+        let row = copy.merging(["catalog_generation": stamp]) { _, new in new }
+        let detail = copy.merging(["tags": NSNull()]) { _, new in new }
+        func page(_ item: Fields) throws -> Data { try reply(["items": [item], "next": NSNull()]) }
+
+        for bad in [CatalogScript([observer], profile: .listening), CatalogScript([caps])] {
+            fails(.invalidReply) { _ = try ListenerCatalog(channel: bad) }
+            precondition(!bad.active && bad.requests.count == 1)
+        }
+        // Each would be legal for a general observer, including an opaque revision.
+        let observerStates: [Fields] = [
+            ["rev": 1, "queue": [id], "session_rev": id + ".1"],
+            ["rev": 1, "occurrence": 1, "track": id, "session_rev": id + ".1"],
+            ["rev": 1, "session_rev": id + ".1"], ["session_rev": "opaque"],
+            ["session_rev": id + ".1"], ["session_rev": String(repeating: "A", count: 32) + ".0"]
+        ]
+        for change in observerStates {
+            let altered = try reply(state.merging(change) { _, new in new })
+            _ = try ListenerCatalog(channel: CatalogScript([observer, altered]))
+            let bad = CatalogScript([caps, altered], profile: .listening)
+            fails(.invalidReply) { _ = try ListenerCatalog(channel: bad) }
+            precondition(!bad.active && bad.requests.count == 2)
+        }
+
+        let full = (1...32).map { index -> Fields in
+            var entry = row
+            entry["id"] = String(format: "%032x", index)
+            entry["seq"] = index * 3
+            return entry
+        }
+        let firstPage = try reply(["items": full, "next": 96])
+        for originalTags in [false, true] {
+            var start = full, selected = row, prepared = detail
+            var first: Fields = ["next": 96], last: Fields = ["next": NSNull()]
+            if originalTags {
+                for index in start.indices { start[index]["source_tags_only"] = true }
+                selected["source_tags_only"] = true
+                prepared["source_tags_only"] = true
+                selected["sha256"] = "" // A digest may be deferred until prepare.
+            } else {
+                first["display_generation"] = display
+                last["display_generation"] = display
+            }
+            first["items"] = start
+            last["items"] = [selected]
+            let script = try CatalogScript(handshake + [reply(first), reply(last), reply(prepared)], profile: .listening)
+            let catalog = try ListenerCatalog(channel: script)
+            let initial = try catalog.load(.search("silence"))
+            let current = try catalog.load(.next(initial))
+            precondition(initial.rows.count == 32 && initial.hasNext && !current.hasNext)
+            precondition(current.rows.count == 1 && current.sourceTagsOnly == originalTags && !current.restarted)
+            fails(.stale) { _ = try catalog.prepare(initial.rows[0]) }
+            precondition(script.admission == .search && script.requests.count == 4)
+            let recording = try catalog.prepare(current.rows[0])
+            precondition(recording.active && recording.row.id == current.rows[0].id && recording.bytes == 705644)
+            precondition(script.admission == .ranges(id, hash, 705644))
+            fails(.retired) { _ = try catalog.prepare(current.rows[0]) }
+            fails(.retired) { _ = try catalog.search("") }
+            let requests = script.requests.map { String(decoding: $0, as: UTF8.self) }
+            precondition(requests == [
+                "{\"op\":\"capabilities\",\"protocol\":1}\n",
+                "{\"op\":\"state\",\"protocol\":1,\"session\":2}\n",
+                "{\"limit\":32,\"op\":\"search\",\"protocol\":1,\"query\":\"silence\"}\n",
+                "{\"after\":96,\"limit\":32,\"op\":\"search\",\"protocol\":1,\"query\":\"silence\"}\n",
+                "{\"op\":\"detail\",\"prepare\":true,\"protocol\":1,\"track\":\"\(id)\"}\n"
+            ])
+        }
+
+        var drift = row
+        drift["catalog_generation"] = display
+        let empty = try reply(["items": [Fields](), "next": NSNull()])
+        for continuation in [false, true] {
+            let between = continuation ? [] : [empty]
+            let script = try CatalogScript(handshake + [firstPage] + between + [page(drift)], profile: .listening)
+            let catalog = try ListenerCatalog(channel: script)
+            let first = try catalog.load(.search(""))
+            if !continuation {
+                let noMatches = try catalog.search("absent")
+                precondition(noMatches.isEmpty)
+            }
+            fails(.changed) { _ = try catalog.load(continuation ? .next(first) : .search("new")) }
+            precondition(!script.active && script.requests.count == 4 + between.count)
+        }
+
+        var extended = audio
+        extended["duration"] = 4
+        var invalid = try [reply(["items": [row], "next": NSNull(), "context": [Fields]()])]
+        let additions: [Fields] = [["tags": NSNull()], ["cover": NSNull()], ["audio": extended]]
+        for change in additions {
+            invalid.append(try page(row.merging(change) { _, new in new }))
+        }
+        for response in invalid {
+            let script = CatalogScript(handshake + [response], profile: .listening)
+            let catalog = try ListenerCatalog(channel: script)
+            fails(.invalidReply) { _ = try catalog.search("") }
+            precondition(!script.active && script.requests.count == 3)
+        }
+        let cases: [(Fields, ListenerCatalogError)] = [
+            (["tags": Fields()], .invalidReply), (["cover": NSNull()], .invalidReply),
+            (["audio": extended], .invalidReply), (["source_tags_only": 1], .invalidReply),
+            (["source_tags_only": true], .stale), (["sha256": version], .stale),
+            (["version": hash], .stale), (["size": 705643], .stale), ([:], .retired)
+        ]
+        for (change, error) in cases {
+            let result = try reply(detail.merging(change) { _, new in new })
+            let script = try CatalogScript(handshake + [page(row), result], profile: .listening, rejectBind: change.isEmpty)
+            let catalog = try ListenerCatalog(channel: script)
+            let selected = try catalog.search("")[0]
+            fails(error) { _ = try catalog.prepare(selected) }
+            fails(.retired) { _ = try catalog.prepare(selected) }
+            precondition(!script.active && script.admission == .preparing(id) && script.requests.count == 4)
+        }
+        print("PASS listening projection, pinned catalog, current-page preparation and single range binding")
     }
 
     private static func checkPages(_ handshake: [Data], _ page: Data, _ detail: Data) throws {

@@ -1,0 +1,365 @@
+import Foundation
+import Network
+import Security
+import os
+
+// Capture both clocks before the approval request. A delayed response or a
+// backward clock change cannot restart a grant. Neither clock can extend it.
+struct ListenerLifetime: Sendable {
+    let issued: TimeInterval
+    let expires: TimeInterval
+    let end: ContinuousClock.Instant
+
+    init?(issued: UInt64, expires: UInt64, anchor: Date, start: ContinuousClock.Instant,
+          wall: Date = Date(), now: ContinuousClock.Instant = .now) {
+        guard issued < expires, expires - issued <= 300, now >= start,
+              wall >= anchor, wall.timeIntervalSince1970 >= Double(issued),
+              wall.timeIntervalSince1970 < Double(expires) else { return nil }
+        let time = Double(expires) - anchor.timeIntervalSince1970
+        guard time > 0, time <= 600 else { return nil }
+        end = min(start.advanced(by: .seconds(time)), now.advanced(by: .seconds(Double(expires) - wall.timeIntervalSince1970)))
+        guard now < end else { return nil }
+        self.issued = Double(issued)
+        self.expires = Double(expires)
+    }
+
+    func valid(_ deadline: ContinuousClock.Instant, wall: Date = Date(),
+               now: ContinuousClock.Instant = .now) -> Bool {
+        now < min(deadline, end) && wall.timeIntervalSince1970 >= issued && wall.timeIntervalSince1970 < expires
+    }
+}
+
+// The listener has no general request API. Reject new operations, scope
+// selectors and surplus fields here even if a future caller constructs them.
+struct ListenerRequest {
+    enum Step: Equatable {
+        case capabilities, state, firstSearch, search
+        case preparing(String)
+        case ranges(String, String, UInt64)
+    }
+    let next: Step
+    let seconds: Int
+    let payload: UInt32
+
+    init?(_ message: Data, limit: Int, session: UInt8, step: Step) {
+        guard (2...65536).contains(message.count), message.last == 10,
+              let fields = ListenerProbe.fieldCount(message.dropLast()),
+              let row = try? JSONSerialization.jsonObject(with: message) as? [String: Any],
+              row.count == fields, let op = row["op"] as? String else { return nil }
+        func number(_ key: String) -> UInt64? {
+            guard let n = row[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+            return UInt64(n.stringValue)
+        }
+        func hex(_ key: String, _ length: Int) -> Bool {
+            guard let value = row[key] as? String, value.utf8.count == length else { return false }
+            return value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        }
+        guard number("protocol") == 1 else { return nil }
+        var count: UInt32 = 0
+        switch (step, op) {
+        case (.capabilities, "capabilities") where fields == 2 && limit == 65536:
+            next = .state
+            seconds = 10
+        case (.state, "state") where fields == 3 && limit == 65536 && number("session") == UInt64(session):
+            next = .firstSearch
+            seconds = 10
+        case (.firstSearch, "search"), (.search, "search"):
+            guard limit == 1048576, number("limit") == 32,
+                  let query = row["query"] as? String, ListenerCatalog.accepts(query),
+                  fields == 4 || (step == .search && fields == 5 && (number("after") ?? 0) > 0) else { return nil }
+            next = .search
+            seconds = 30
+        case (.search, "detail"):
+            guard limit == 1048576, fields == 4, hex("track", 32),
+                  let flag = row["prepare"] as? NSNumber,
+                  CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue else { return nil }
+            guard let selected = row["track"] as? String else { return nil }
+            next = .preparing(selected)
+            seconds = 125
+        case let (.ranges(track, sha, bytes), "read_binary"):
+            guard fields == 6, hex("track", 32), hex("sha256", 64),
+                  row["track"] as? String == track, row["sha256"] as? String == sha,
+                  let offset = number("offset"), offset < bytes,
+                  let size = number("count"), (1...131072).contains(size), size <= bytes - offset,
+                  limit == Int(size) + 520 else { return nil }
+            next = step
+            seconds = 30
+            count = UInt32(size)
+        default: return nil
+        }
+        payload = count
+    }
+}
+
+// Certificate callbacks can finish after cancel. This gate has the same
+// absolute deadline as the opening operation and can never be reopened.
+final class ListeningHandshake: Sendable {
+    private enum Stage { case fresh, authenticating, verified, presented, closed }
+    private struct State: Sendable {
+        var stage = Stage.fresh
+        var until = ContinuousClock.Instant.now
+    }
+    private let gate = OSAllocatedUnfairLock(initialState: State())
+    private let lifetime: ListenerLifetime
+
+    init(_ lifetime: ListenerLifetime) { self.lifetime = lifetime }
+
+    func begin(until deadline: ContinuousClock.Instant) {
+        gate.withLock {
+            guard $0.stage == .fresh else { $0.stage = .closed; return }
+            $0.until = deadline
+            $0.stage = .authenticating
+        }
+    }
+
+    private func transition(_ from: Stage, _ to: Stage, valid: Bool) -> Bool {
+        gate.withLock {
+            guard valid, $0.stage == from, lifetime.valid($0.until) else {
+                $0.stage = .closed
+                return false
+            }
+            $0.stage = to
+            return true
+        }
+    }
+
+    func verify(_ accepted: Bool) -> Bool { transition(.authenticating, .verified, valid: accepted) }
+    func present() -> Bool { transition(.verified, .presented, valid: true) }
+    func finish() -> Bool { transition(.presented, .closed, valid: true) }
+    func close() { gate.withLock { $0.stage = .closed } }
+}
+
+// A channel belongs to one signed grant. The blocking side runs on the
+// listener worker only. Network callbacks never wait for the worker, and
+// cancel wakes an outstanding operation without acquiring its serial queue.
+final class ListenerTransport: ListenerChannel, @unchecked Sendable {
+    let profile = ListenerProbe.Profile.listening
+    let server: UInt64
+    let library: String
+    let session: UInt8
+    private let lifetime: ListenerLifetime
+    private let wire: NWConnection
+    private let events = DispatchQueue(label: "MPX listening events", qos: .userInitiated)
+    private let handshake: ListeningHandshake
+    private let condition = NSCondition()
+    private enum Phase { case new, opening, idle, sending, receiving, closed }
+    private var phase: Phase = .new
+    // Enough for 300 seconds of stereo 192 kHz PCM24 at 32 KiB per
+    // exchange, with room for browsing, metadata and bounded rereads.
+    private var remainingRequests = 16_384
+    private var step: ListenerRequest.Step = .capabilities
+    private var deadline: ContinuousClock.Instant
+    private var retirement: (@Sendable () -> Void)?
+    private var timer: Task<Void, Never>?
+    private var chunk: Data?
+
+    init?(_ receipt: ListenerReceipt, lifetime: ListenerLifetime, key: SecKey) {
+        guard lifetime.valid(lifetime.end),
+              let port = NWEndpoint.Port(rawValue: receipt.port),
+              let cert = SecCertificateCreateWithData(nil, receipt.client as CFData),
+              let identity = SecIdentityCreate(nil, cert, key), let local = sec_identity_create(identity)
+        else { return nil }
+        self.lifetime = lifetime
+        deadline = lifetime.end
+        server = receipt.server
+        library = receipt.library
+        session = receipt.session
+        let handshake = ListeningHandshake(lifetime)
+        self.handshake = handshake
+        let tls = NWProtocolTLS.Options()
+        let options = tls.securityProtocolOptions
+        sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
+        sec_protocol_options_set_max_tls_protocol_version(options, .TLSv13)
+        sec_protocol_options_set_tls_tickets_enabled(options, false)
+        sec_protocol_options_set_tls_resumption_enabled(options, false)
+        sec_protocol_options_set_tls_false_start_enabled(options, false)
+        sec_protocol_options_set_peer_authentication_required(options, true)
+        sec_protocol_options_set_tls_server_name(options, receipt.host)
+        sec_protocol_options_add_tls_application_protocol(options, "mpx-listen/1")
+        let trust = DispatchQueue(label: "MPX peer authentication")
+        sec_protocol_options_set_verify_block(options, { _, certificate, complete in
+            let valid = receipt.accepts(sec_trust_copy_ref(certificate).takeRetainedValue())
+            complete(handshake.verify(valid))
+        }, trust)
+        // A server that never requests the client certificate is not a
+        // listening destination, even when its own identity is correct.
+        sec_protocol_options_set_challenge_block(options, { _, complete in
+            complete(handshake.present() ? local : nil)
+        }, trust)
+        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        parameters.allowFastOpen = false
+        parameters.includePeerToPeer = false
+        parameters.prohibitExpensivePaths = true
+        parameters.prohibitConstrainedPaths = true
+        parameters.prohibitedInterfaceTypes = [.cellular]
+        wire = NWConnection(host: NWEndpoint.Host(receipt.host), port: port, using: parameters)
+    }
+
+    deinit { handshake.close(); timer?.cancel(); wire.cancel() }
+
+    private var live: Bool { phase != .closed && lifetime.valid(deadline) }
+    var active: Bool { condition.withLock { live } }
+
+    // Four queued blocks at most, plus a conservative second for startup
+    // and drain. A device can still report a late or interrupted output.
+    func allowsOutput(_ duration: Duration) -> Bool {
+        condition.withLock {
+            live && lifetime.valid(deadline, wall: Date().addingTimeInterval(1.5),
+                                   now: ContinuousClock.now.advanced(by: duration + .seconds(1)))
+        }
+    }
+
+    func bind(track: String, digest: String, bytes: UInt64) throws {
+        try condition.withLock {
+            guard live, phase == .idle, step == .preparing(track), bytes > 0, digest.utf8.count == 64
+            else { throw ListenerCatalogError.retired }
+            step = .ranges(track, digest, bytes)
+        }
+    }
+
+    func onRetire(_ handler: @escaping @Sendable () -> Void) {
+        let notify = condition.withLock {
+            guard live, retirement == nil else { return true }
+            retirement = handler
+            return false
+        }
+        if notify { handler() }
+    }
+
+    func cancel() {
+        condition.lock()
+        guard phase != .closed else { condition.unlock(); return }
+        handshake.close()
+        phase = .closed
+        timer?.cancel()
+        timer = nil
+        chunk = nil
+        let callback = retirement
+        retirement = nil
+        condition.broadcast()
+        condition.unlock()
+        wire.cancel()
+        callback?()
+    }
+
+    // Caller holds condition. Deadlines are absolute, never per fragment.
+    private func limit(_ seconds: Int) {
+        deadline = min(lifetime.end, ContinuousClock.now.advanced(by: .seconds(seconds)))
+        timer?.cancel()
+        timer = Task.detached { [weak self, deadline] in
+            // A forward wall-clock adjustment may invalidate a grant
+            // while blocked on a read or while the results page is idle.
+            while !Task.isCancelled {
+                let wake = min(deadline, ContinuousClock.now.advanced(by: .milliseconds(250)))
+                do { try await Task.sleep(until: wake, clock: .continuous) } catch { return }
+                guard let self else { return }
+                if !self.active { self.cancel(); return }
+                if self.condition.withLock({ self.deadline != deadline }) { return }
+            }
+        }
+    }
+
+    private func admit() {
+        guard let tls = wire.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
+              sec_protocol_metadata_get_negotiated_tls_protocol_version(tls.securityProtocolMetadata) == .TLSv13,
+              let name = sec_protocol_metadata_get_negotiated_protocol(tls.securityProtocolMetadata),
+              String(cString: name) == "mpx-listen/1", handshake.finish()
+        else { cancel(); return }
+        condition.lock()
+        guard live, phase == .opening else { condition.unlock(); cancel(); return }
+        phase = .idle
+        condition.signal()
+        condition.unlock()
+        receive()
+    }
+
+    // Keep one read outstanding even between requests so an EOF during a
+    // pause or output drain retires the player. Never queue two fragments.
+    private func receive() {
+        wire.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, eof, error in
+            guard let self else { return }
+            self.condition.lock()
+            guard error == nil, !eof, let data, (1...32768).contains(data.count),
+                  self.live, self.phase == .sending || self.phase == .receiving, self.chunk == nil
+            else { self.condition.unlock(); self.cancel(); return }
+            self.chunk = data
+            self.condition.signal()
+            self.condition.unlock()
+        }
+    }
+
+    private func take(_ bytes: UnsafeMutablePointer<UInt8>, _ capacity: UInt32) -> Int32 {
+        condition.lock()
+        while live && phase == .receiving && chunk == nil { condition.wait() }
+        guard live, phase == .receiving, let fragment = chunk, fragment.count <= capacity
+        else { condition.unlock(); return -1 }
+        chunk = nil
+        condition.unlock()
+        fragment.copyBytes(to: bytes, count: fragment.count)
+        receive()
+        return Int32(fragment.count)
+    }
+
+    private static let read: mpx_receive_chunk = { context, bytes, capacity in
+        guard let context, let bytes else { return -1 }
+        return Unmanaged<ListenerTransport>.fromOpaque(context).takeUnretainedValue().take(bytes, capacity)
+    }
+
+    private func start() {
+        phase = .opening
+        limit(10)
+        handshake.begin(until: deadline)
+        wire.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .setup, .preparing: break
+            case .ready: self?.admit()
+            case .failed, .cancelled, .waiting: self?.cancel()
+            @unknown default: self?.cancel()
+            }
+        }
+        wire.start(queue: events)
+    }
+
+    func exchange(_ request: Data, limit capacity: Int) throws -> Data {
+        var delivered = false
+        defer { if !delivered { cancel() } }
+        condition.lock()
+        guard live, remainingRequests > 0, phase == .new || phase == .idle,
+              let operation = ListenerRequest(request, limit: capacity, session: session, step: step)
+        else { condition.unlock(); throw ListenerCatalogError.retired }
+        remainingRequests -= 1
+        if phase == .new { start() }
+        while live && phase == .opening { condition.wait() }
+        guard live, phase == .idle, chunk == nil else { condition.unlock(); throw ListenerCatalogError.retired }
+        phase = .sending
+        limit(operation.seconds)
+        wire.send(content: request, completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            self.condition.lock()
+            guard error == nil, self.live, self.phase == .sending
+            else { self.condition.unlock(); self.cancel(); return }
+            self.phase = .receiving
+            self.condition.signal()
+            self.condition.unlock()
+        })
+        while live && phase == .sending { condition.wait() }
+        let authorized = live && phase == .receiving
+        condition.unlock()
+        guard authorized else { throw ListenerCatalogError.retired }
+        var reply = Data(count: capacity)
+        let count = reply.withUnsafeMutableBytes { raw in
+            mpx_stream_receive(Unmanaged.passUnretained(self).toOpaque(), Self.read, operation.payload,
+                               raw.bindMemory(to: UInt8.self).baseAddress, UInt32(capacity))
+        }
+        condition.lock()
+        defer { condition.unlock() }
+        guard count > 0, count <= capacity, live, phase == .receiving, chunk == nil
+        else { throw ListenerCatalogError.retired }
+        reply.count = Int(count)
+        step = operation.next
+        phase = .idle
+        limit(60)
+        delivered = true
+        return reply
+    }
+}

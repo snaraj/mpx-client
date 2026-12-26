@@ -27,6 +27,12 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
     let release = DispatchSemaphore(value: 0)
 
     var active: Bool { lock.withLock { live } }
+    private var allowance: Duration = .seconds(1)
+    func limit(_ value: Duration) { lock.withLock { allowance = value } }
+    func allowsOutput(_ duration: Duration) -> Bool {
+        lock.withLock { live && allowance >= duration }
+    }
+
     var offsets: [UInt64] { lock.withLock { trace } }
 
     // Twelve fixed 4096-sample FLAC blocks of stereo silence. Verbatim
@@ -599,7 +605,21 @@ enum ListenerStreamTests {
             catch is CancellationError { }
         }
         precondition(first.offsets == [0, 44, 441044] && output.starts.last == 2.5)
+        first.limit(.milliseconds(399))
+        precondition(stream.recording.admits(3) && !stream.recording.admits(4))
+        precondition(!stream.recording.admits(5) && !stream.recording.admits(0))
+        first.limit(.milliseconds(400))
+        precondition(stream.recording.admits(4))
+        output.position = 24256.0 / 44100
         player.pause()
+        player.play()
+        guard let resumed = output.starts.last else { throw LocalError.format }
+        let resumedFrame = stream.format.startFrame(at: resumed)
+        precondition(resumedFrame == 24256)
+        _ = try await stream.read(frame: resumedFrame, attempt: stream.recording.attempt)
+        precondition(first.offsets.last == 44 + 24256 * 4)
+        player.pause()
+        output.position = 0
         let second = try StreamScript(2, fail: 3)
         await player.connect(second, label: "Second")
         await player.load(.search("first only"), source: previous, displayed: player.page?.id)

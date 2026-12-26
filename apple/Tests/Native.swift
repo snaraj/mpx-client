@@ -62,6 +62,10 @@ private final class TestOutput: PlaybackOutput {
 struct Native {
     static func main() async throws {
         try ListenerCatalogTests.run()
+        try await ListenerWorker().run {
+            try ListenerReceiptTests.run()
+            ListenerTransportTests.run()
+        }
         try await ListenerStreamTests.run()
         try verifySeekInput()
         WaveSeriesTests.run()
@@ -109,6 +113,34 @@ struct Native {
         reject { try Library.Writer(library).save(invalid) }
         let valid = Snapshot(version: 1, tracks: items, order: [1, 1, 2], index: 1, position: 0.25)
         try Library.Writer(library).save(valid)
+        do {
+            let output = TestOutput()
+            let paused = try await Player.open(library, output: output)
+            precondition(paused.enterListener() && !paused.enterListener())
+            let old = ContinuousClock.now
+            paused.apply(.play, receivedAt: old)
+            paused.toggle()
+            paused.next()
+            paused.seek(0)
+            paused.enqueue(items[0], play: true)
+            paused.leaveListener()
+            paused.apply(.play, receivedAt: old)
+            precondition(paused.snapshot == valid && output.starts.isEmpty && !paused.visitingListener)
+            precondition(paused.enterListener())
+            let visit = ListenerVisit(paused)
+            visit.choose("listen.example.invalid")
+            visit.request()
+            precondition(visit.selected == nil && !visit.busy && !visit.browsing)
+            let unavailable = visit.access
+            await unavailable.request()
+            precondition(unavailable.host == nil && unavailable.take() == nil)
+            visit.end()
+            precondition(!paused.visitingListener && paused.snapshot == valid)
+            precondition(paused.enterListener())
+            visit.end()
+            precondition(paused.visitingListener)
+            paused.leaveListener()
+        }
         try await verifyExclusiveAccess(root)
         try await verifyAudioChanges(root, valid)
         try await verifyTeardown(root, valid)
@@ -157,7 +189,13 @@ struct Native {
             let saved = Snapshot(version: 1, tracks: tracks, order: [1, 2, 2, 5, 3], index: 1, position: 42)
             try Library.Writer(previewLibrary).save(saved)
             let preview = try await Player.open(previewLibrary)
-            try await capture(Shelf(player: preview), "shelf")
+            try await capture(ListenerHome(player: preview), "shelf")
+            try await capture(ListenerHome(player: preview), "listener-compact", 320, 570)
+            try await capture(ListenerHome(player: preview).dynamicTypeSize(.accessibility5),
+                              "listener-large", 320, 570)
+            let picker = ListenerConnect(visit: ListenerVisit(preview), close: {})
+            try await capture(picker, "listener-empty", 320, 570)
+            try await capture(picker.dynamicTypeSize(.accessibility5), "listener-empty-large", 320, 570)
             try await capture(Shelf(player: preview, showQueue: true), "queue")
             try await capture(Shelf(player: preview).details(tracks[1]), "details")
             let editor = SavedTitleEditor(player: preview, track: tracks[1], done: {})
