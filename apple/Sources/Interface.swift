@@ -1,0 +1,346 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import AVFoundation
+
+private let ink = Color(red: 0.07, green: 0.09, blue: 0.11)
+private let paper = Color(red: 1, green: 0.975, blue: 0.93)
+private let citrus = Color(red: 1, green: 0.73, blue: 0.36)
+
+func clock(_ seconds: Double) -> String {
+    String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60)
+}
+
+private enum Glyph: String {
+    case play = "Play", pause = "Pause", next = "Next", add = "Add to queue"
+    case up = "Move up", down = "Move down", remove = "Remove", mark = "MPX"
+
+    var image: some View {
+        Canvas { context, size in
+            context.scaleBy(x: size.width / 24, y: size.height / 24)
+            var path = Path()
+            func line(_ x: CGFloat, _ y: CGFloat, _ u: CGFloat, _ v: CGFloat) {
+                path.move(to: CGPoint(x: x, y: y))
+                path.addLine(to: CGPoint(x: u, y: v))
+            }
+            switch self {
+            case .play, .next:
+                let left: CGFloat = self == .play ? 6 : 3
+                line(left, 4, left + 13, 12)
+                path.addLine(to: CGPoint(x: left, y: 20))
+                path.closeSubpath()
+                if self == .next { path.addRect(CGRect(x: 19, y: 4, width: 3, height: 16)) }
+            case .pause:
+                for x in [5, 14] { path.addRect(CGRect(x: x, y: 4, width: 5, height: 16)) }
+            case .mark:
+                for (x, h) in [5, 10, 5, 8, 3].enumerated() {
+                    line(CGFloat(2 + x * 5), CGFloat(12 - h), CGFloat(2 + x * 5), CGFloat(12 + h))
+                }
+            case .remove, .add:
+                line(5, 12, 19, 12)
+                if self == .add { line(12, 5, 12, 19) }
+            case .up, .down:
+                let y: CGFloat = self == .up ? 8 : 16
+                line(5, 24 - y, 12, y)
+                path.addLine(to: CGPoint(x: 19, y: 24 - y))
+            }
+            if [.play, .next, .pause].contains(self) {
+                context.fill(path, with: .foreground)
+            } else {
+                context.stroke(path, with: .foreground, style: StrokeStyle(lineWidth: 2.6, lineCap: .round))
+            }
+        }.frame(width: 24, height: 24)
+    }
+
+    @MainActor func button(_ label: String? = nil, primary: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            image.frame(width: 44, height: 44)
+                .foregroundStyle(primary ? ink : paper)
+                .background(primary ? citrus : .clear, in: Circle())
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(label ?? rawValue).help(label ?? rawValue)
+    }
+}
+
+private struct Cover: View {
+    let track: Track
+    let library: Library
+    @ViewState private var artwork: CGImage?
+
+    var body: some View {
+        ZStack {
+            if let artwork {
+                Image(decorative: artwork, scale: 1).resizable().scaledToFill()
+            } else {
+                // A small original print for untagged copies. The pattern belongs
+                // to this copy even when titles or album names collide.
+                Canvas { context, size in
+                    let w = size.width
+                    let seed = track.id.uuid.0
+                    let palette = [Color(red: 0.99, green: 0.42, blue: 0.33), citrus,
+                                   Color(red: 0.47, green: 0.84, blue: 0.76)]
+                    context.fill(Path(CGRect(origin: .zero, size: size)),
+                                 with: .color(palette[Int(seed) % 3]))
+                    context.translateBy(x: w * 0.5, y: w * 0.5)
+                    context.rotate(by: .degrees(Double(seed)))
+                    for i in 1...13 {
+                        let r = CGFloat(i) * w * 0.045
+                        let rect = CGRect(x: w * 0.19 - r, y: -r, width: r * 2, height: r * 2)
+                        context.stroke(Path(ellipseIn: rect), with: .color(ink), lineWidth: w * 0.017)
+                    }
+                    context.fill(Path(ellipseIn: CGRect(x: -w * 0.34, y: -w * 0.1,
+                                                         width: w * 0.2, height: w * 0.2)), with: .color(paper))
+                }
+            }
+        }.aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 7))
+            .accessibilityHidden(true)
+            .task(id: track.id) {
+                artwork = nil
+                let result = await Task.detached(priority: .utility) { [library, track] in
+                    library.thumbnail(track.id)
+                }.value
+                if !Task.isCancelled { artwork = result }
+            }
+    }
+}
+
+private struct Transport: View {
+    let player: Player
+    @ViewState private var drag: Double?
+    var body: some View {
+        if let entry = player.current ?? player.entries.first {
+            VStack(spacing: 8) {
+                HStack {
+                    Cover(track: entry.track, library: player.library).frame(width: 50, height: 50)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.track.title).font(.headline).lineLimit(2)
+                        Text(player.phase.rawValue).font(.caption).foregroundStyle(citrus)
+                    }
+                    Spacer()
+                    (player.active ? Glyph.pause : .play).button(primary: true) { player.toggle() }
+                        .keyboardShortcut(.return, modifiers: .command)
+                    Glyph.next.button { player.next() }.disabled(player.current == nil)
+                }
+                if player.current != nil {
+                    HStack {
+                        Text(clock(drag ?? player.position))
+                        Slider(value: Binding(get: { drag ?? player.position }, set: { drag = $0 }),
+                               in: 0...entry.track.format.seconds, onEditingChanged: { editing in
+                            if !editing, let target = drag { player.seek(target); drag = nil }
+                        }).accessibilityLabel("Playback position")
+                            .accessibilityValue(clock(drag ?? player.position))
+                        Text(clock(entry.track.format.seconds))
+                    }.font(.caption.monospacedDigit()).tint(citrus)
+                }
+                if let route = player.route {
+                    Text(route).font(.caption).foregroundStyle(paper.opacity(0.8))
+                }
+            }.padding(16).background(.white.opacity(0.075))
+                .onChange(of: entry.id) { drag = nil }
+        }
+    }
+}
+
+struct Shelf: View {
+    let player: Player
+    @ViewState private var query = ""
+    @ViewState private var queue = false
+    @ViewState private var picking = false
+    @ViewState private var detail: Track?
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.scenePhase) private var scene
+
+    init(player: Player, showQueue: Bool = false) {
+        self.player = player
+        self._queue = ViewState(initialValue: showQueue)
+    }
+
+    var body: some View {
+        Group {
+            if dynamicType.isAccessibilitySize {
+                // No fixed-height header/footer can displace the whole list.
+                ScrollView {
+                    header
+                    Transport(player: player)
+                    rows
+                }
+            } else {
+                VStack(spacing: 0) {
+                    header
+                    ScrollView { rows }
+                    Transport(player: player)
+                }
+            }
+        }.foregroundStyle(paper).tint(citrus).background(ink.ignoresSafeArea()).preferredColorScheme(.dark)
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.wav], allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls): Task { await player.add(urls) }
+                case .failure: player.notice = "File selection unavailable."
+                }
+            }
+            .sheet(item: $detail) { track in details(track) }
+            .task {
+                var ticks = 0
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    if player.active {
+                        player.sample()
+                        ticks += 1
+                        if ticks == 20 { player.checkpoint(); ticks = 0 }
+                    }
+                }
+            }
+            .onChange(of: scene) { if scene != .active { player.sample(); player.checkpoint() } }
+            #if os(iOS)
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+                player.pause()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
+                if let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                   raw == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { player.pause() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
+                player.pause()
+            }
+            #endif
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ViewThatFits(in: .horizontal) {
+                HStack { brand; Spacer(); picker }
+                VStack(alignment: .leading) { brand; picker }
+            }
+            HStack(spacing: 20) {
+                section("Library", false)
+                section("Queue · \(player.entries.count)", true)
+            }
+            if player.saveFailed {
+                Text("Changes are in memory only. Free space to save this session.")
+            }
+            if let notice = player.notice {
+                HStack {
+                    Text(notice).font(.callout)
+                    Spacer()
+                    Button("Dismiss") { player.notice = nil }
+                }
+            }
+            if !queue && !player.tracks.isEmpty {
+                TextField("Search titles, artists, albums", text: $query)
+                    .textFieldStyle(.plain).padding(12).background(.white.opacity(0.08),
+                                                                in: RoundedRectangle(cornerRadius: 10))
+            }
+        }.padding(20)
+    }
+
+    private var rows: some View {
+        LazyVStack(spacing: 0) {
+            if queue {
+                if player.entries.isEmpty { hint("Queue a song with +. Add it twice to hear it twice.") }
+                ForEach(Array(player.entries.enumerated()), id: \.element.id) { index, entry in
+                    HStack {
+                        Button {
+                            player.select(entry.id)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text("\(index + 1) · \(entry.track.title)").lineLimit(2)
+                                if player.current == entry { Text(player.phase.rawValue).font(.caption) }
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).foregroundStyle(player.current == entry ? citrus : paper)
+                        Glyph.up.button { player.move(entry.id, to: index - 1) }.disabled(index == 0)
+                        Glyph.down.button { player.move(entry.id, to: index + 1) }
+                            .disabled(index + 1 == player.entries.count)
+                        Glyph.remove.button { player.remove(entry.id) }.disabled(player.current == entry)
+                    }.padding(.vertical, 7)
+                    Divider()
+                }
+            } else if player.tracks.isEmpty {
+                hint("Your music, on this device.\nSave a local PCM WAV copy to listen offline.")
+            } else {
+                let matches = player.tracks.filter { $0.matches(query) }
+                if matches.isEmpty { hint("No matches in this library.") }
+                ForEach(matches) { track in row(track) }
+            }
+        }.padding(.horizontal, 20)
+    }
+
+    private var brand: some View {
+        HStack {
+            Glyph.mark.image.foregroundStyle(citrus)
+            Text("MPX").font(.title.bold()).tracking(2)
+        }
+    }
+
+    private var picker: some View {
+        Button(player.importing ? "Saving…" : "Save WAV offline") { picking = true }
+            .buttonStyle(.plain).font(.headline).padding(.horizontal, 16).frame(minHeight: 46)
+            .foregroundStyle(ink).background(citrus, in: Capsule()).disabled(player.importing)
+            .keyboardShortcut("o").help("Save personal copies of selected files. Originals stay unchanged.")
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.title3).foregroundStyle(paper.opacity(0.8)).multilineTextAlignment(.center)
+            .padding(.vertical, 40)
+    }
+
+    private func section(_ title: String, _ showQueue: Bool) -> some View {
+        Button(title) { queue = showQueue }.buttonStyle(.plain).font(.headline)
+            .frame(minHeight: 44).foregroundStyle(queue == showQueue ? citrus : paper)
+            .accessibilityAddTraits(queue == showQueue ? .isSelected : [])
+            .overlay(alignment: .bottom) {
+                if queue == showQueue { Capsule().fill(citrus).frame(height: 3) }
+            }
+    }
+
+    @ViewBuilder private func row(_ track: Track) -> some View {
+        let layout = dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
+                                                      : AnyLayout(HStackLayout(spacing: 4))
+        layout {
+            Button { detail = track } label: {
+                HStack(spacing: 12) {
+                    Cover(track: track, library: player.library).frame(width: 56, height: 56)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(track.title).font(.headline).lineLimit(2)
+                        Text(track.artist ?? "Artist unavailable").font(.subheadline)
+                            .foregroundStyle(paper.opacity(0.8)).lineLimit(1)
+                        Text(clock(track.format.seconds)).font(.caption.monospacedDigit()).foregroundStyle(citrus)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).help("Show recording, album and artist details")
+            HStack(spacing: 4) {
+                Glyph.add.button("Queue \(track.title)") { player.enqueue(track) }
+                Glyph.play.button("Play \(track.title)", primary: true) { player.enqueue(track, play: true) }
+            }
+        }.padding(.vertical, 12)
+        Divider()
+    }
+
+    func details(_ track: Track) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Button("Done") { detail = nil }.keyboardShortcut(.cancelAction)
+                Cover(track: track, library: player.library).frame(maxWidth: 280)
+                Text(track.title).font(.title.bold())
+                Text(track.format.summary)
+                Text("Saved on this device · \(clock(track.format.seconds))").foregroundStyle(paper.opacity(0.8))
+                related("Album", track.album, field: \.album)
+                related("Artist", track.artist, field: \.artist)
+            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+        }.background(ink).foregroundStyle(paper).tint(citrus).preferredColorScheme(.dark)
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 550)
+        #endif
+    }
+
+    @ViewBuilder private func related(_ label: String, _ value: String?, field: KeyPath<Track, String?>) -> some View {
+        Text(label).font(.caption.bold()).foregroundStyle(citrus)
+        if let value {
+            Text(value).font(.headline)
+            ForEach(player.tracks.filter { $0[keyPath: field] == value }) { item in
+                Button(item.title) { detail = item }.buttonStyle(.plain)
+            }
+        } else { Text("Unavailable in this copy") }
+    }
+}
+
+// The command-line SDK can provide the State wrapper without the State macro.
+typealias ViewState<Value> = SwiftUI.State<Value>

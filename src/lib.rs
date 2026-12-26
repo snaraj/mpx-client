@@ -6,3 +6,7 @@ pub mod listener;
 pub mod queue;
 #[cfg(feature = "renderer")]
 pub mod renderer;
+
+#[cfg(all(feature = "apple", target_vendor = "apple"))]
+#[allow(unsafe_code)]
+mod apple;

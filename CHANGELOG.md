@@ -6,3 +6,5 @@
 - Read and seek PCM WAVE locally with an Apple Silicon host output adapter.
 - Check collision, reconnect, conflict, queue and range behavior against
   synthetic examples and the MPX Alpha 6 reference.
+- Add a SwiftUI local player and iPhone target with Rust PCM and queue adapters,
+  device-local copies, searchable tags, duplicate playback and paused recovery.
