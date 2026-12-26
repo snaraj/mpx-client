@@ -1,0 +1,60 @@
+#!/bin/sh
+# Keep test entry points and generated Xcode state out of the normal app.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+usage() {
+    echo 'usage: apple/stage-test <short|background> <simulator|device>' >&2
+    exit 2
+}
+[ "$#" -eq 2 ] || usage
+case "$1" in
+    short) entry=Trial ;;
+    background) entry=BackgroundTrial ;;
+    *) usage ;;
+esac
+case "$2" in
+    simulator) sdk=iphonesimulator ;;
+    device) sdk=iphoneos ;;
+    *) usage ;;
+esac
+# Reject local target overrides before creating or copying a project.
+if [ -n "${XCODE_XCCONFIG_FILE:-}" ] ||
+    grep -Eq 'PRODUCT_BUNDLE_IDENTIFIER|DEVELOPMENT_TEAM|PROVISIONING_PROFILE|CODE_SIGN_IDENTITY' \
+        apple/MPX.xcodeproj/project.pbxproj ||
+    grep -Eq '^[[:space:]]*#include|DEVELOPMENT_TEAM|PROVISIONING_PROFILE|CODE_SIGN_IDENTITY' \
+        apple/Apple.xcconfig ||
+    [ "$(grep 'PRODUCT_BUNDLE_IDENTIFIER' apple/Apple.xcconfig)" != 'PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-local' ]; then
+    echo 'Use a clean, unsigned source checkout to stage tests.' >&2
+    exit 1
+fi
+mkdir -p target
+root=$(mktemp -d "$PWD/target/mpx-test-$1.XXXXXXXX")
+proj=MPX.xcodeproj
+scheme=xcshareddata/xcschemes
+mkdir -p "$root/src" "$root/include" "$root/apple/Sources" "$root/apple/$proj/$scheme"
+cp Cargo.lock Cargo.toml "$root/"
+cp src/*.rs "$root/src/"
+cp include/mpx_client.h "$root/include/"
+cp apple/build apple/Info.plist "$root/apple/"
+cp "apple/$proj/project.pbxproj" "$root/apple/$proj/"
+cp "apple/$proj/$scheme/MPX.xcscheme" "$root/apple/$proj/$scheme/"
+for file in Interface Library Output Player; do
+    cp "apple/Sources/$file.swift" "$root/apple/Sources/"
+done
+cp "apple/Tests/Device/$entry.swift" "$root/apple/Sources/App.swift"
+if [ "$1" = short ]; then
+    cat apple/Tests/Device/MeasuredOutput.swift >> "$root/apple/Sources/App.swift"
+fi
+sed "s/^PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-test-$1/" \
+    apple/Apple.xcconfig > "$root/apple/Apple.xcconfig"
+cd "$root"
+plutil -insert CFBundleDisplayName -string "MPX $1 test" apple/Info.plist
+apple/build "$2" >&2
+app="target/apple/derived/Build/Products/Release-$sdk/MPX.app"
+[ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "org.example.mpx-test-$1" ] &&
+    [ ! -e "$app/embedded.mobileprovision" ] || {
+    echo 'Unexpected test bundle identity or profile. Do not install.' >&2
+    exit 1
+}
+printf '%s\n' "$root"

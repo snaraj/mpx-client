@@ -16,3 +16,5 @@
   output and media-services loss. Require explicit playback after recovery.
 - Recover a missing album name on local WAVE import from an unambiguous
   LIST/INFO product tag, preserving native album metadata when available.
+- Build separate iOS test apps for synthetic playback, import, search and
+  background measurements without adding a test mode to the player.

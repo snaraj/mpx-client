@@ -71,6 +71,53 @@ def cli(binary, renderer):
             == ("missing" if renderer else "output_unavailable"), "missing file")
 
 
+def device_test_apps():
+    source = Path("apple/Sources/App.swift").read_bytes()
+    project = Path("apple/MPX.xcodeproj/project.pbxproj").read_text()
+    require("Trial.swift" not in project, "test entry point in normal target")
+    helper = Path("apple/stage-test").resolve()
+    with TemporaryDirectory() as scratch:
+        test = Path(scratch)
+        project_path = test / "apple/MPX.xcodeproj/project.pbxproj"
+        project_path.parent.mkdir(parents=True)
+        config = Path("apple/Apple.xcconfig").read_text()
+        for filename, override in [
+            ("project", 'PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-local;'),
+            ("settings", 'PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*] = org.example.mpx-local')
+        ]:
+            project_path.write_text(project.replace("buildSettings = {};", "buildSettings = {" + override + "};")
+                                    if filename == "project" else project)
+            (test / "apple/Apple.xcconfig").write_text(config + (override if filename == "settings" else ""))
+            isolated = test / "apple/stage-test"
+            isolated.write_bytes(helper.read_bytes())
+            for flavor in ["short", "background"]:
+                rejection = subprocess.run(["sh", isolated, flavor, "device"], capture_output=True)
+                require(rejection.returncode == 1 and b"clean, unsigned" in rejection.stderr and
+                        not (test / "target").exists(), "test staging accepted local override")
+    for case, target, sdk, entry in [("short", "simulator", "iphonesimulator", "Trial"),
+                                     ("background", "device", "iphoneos", "BackgroundTrial")]:
+        result = subprocess.run(["apple/stage-test", case, target], capture_output=True,
+                                text=True, timeout=300)
+        if result.returncode:
+            for line in result.stderr.splitlines():
+                if "error:" in line:
+                    print(line)
+            raise SystemExit(f"FAIL: unsigned {case} test build")
+        root = Path(result.stdout.strip())
+        require(root.resolve().parent == Path("target").resolve(), "test build outside target")
+        expected = Path(f"apple/Tests/Device/{entry}.swift").read_bytes()
+        if case == "short":
+            expected += Path("apple/Tests/Device/MeasuredOutput.swift").read_bytes()
+        require((root / "apple/Sources/App.swift").read_bytes() == expected, "wrong test entry point")
+        app = root / "target/apple/derived/Build/Products" / ("Release-" + sdk) / "MPX.app"
+        require(output("plutil", "-extract", "CFBundleIdentifier", "raw", app / "Info.plist") ==
+                f"org.example.mpx-test-{case}", "test bundle identity")
+        require(output("lipo", "-archs", app / "MPX") == "arm64" and
+                not (app / "embedded.mobileprovision").exists(), "test target or profile")
+        print(f"Unsigned {case} {sdk} test app built separately", flush=True)
+    require(source == Path("apple/Sources/App.swift").read_bytes(), "normal entry point changed")
+
+
 def profiles():
     require(sys.platform == "darwin" and platform.machine() == "arm64", "requires Apple Silicon")
     for name, flags in [("controller", ["--no-default-features"]), ("player", [])]:
@@ -101,6 +148,7 @@ def profiles():
                 "app missing background audio")
         require(not (app / "embedded.mobileprovision").exists(), "unexpected profile")
         print("Unsigned", sdk, "executable", (app / "MPX").stat().st_size, "bytes", flush=True)
+    device_test_apps()
     subprocess.run(["sh", "scripts/apple-filter.sh", "--parity-only"], check=True)
     for locale in ("en_US", "tr_TR", "sv_SE", "ja_JP"):
         subprocess.run(["target/apple/filter", "--parity-only", "-AppleLocale", locale], check=True)
