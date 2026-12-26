@@ -2,6 +2,10 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Feed an explicitly selected observer WAV to native Apple output in an
+  isolated host. Keep stream state separate from the local shelf, and retire
+  pending reads on stop or source change. Mobile enrollment remains open.
+- Convert PCM16 and PCM24 to planar Float32 in Rust for both Apple inputs.
 - Preserve browser rows when a search keeps the same ordered copies and view.
 - Feed verified, bounded MPX1 ranges into the Rust WAV decoder in offline
   tests. Retire stale reads independently on each source.

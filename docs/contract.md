@@ -134,8 +134,10 @@ After capabilities, a fresh probe and prepared detail, construct a reader
 with that channel and its exact copy ID, SHA-256 and size. Keep the
 retirement handle. Run the decoder on a worker away from the interface
 and output callback. A seek only moves the local offset. Each read asks
-for up to 65,536 bytes, clipped to the remaining length. An empty buffer
-or EOF dispatches nothing.
+for up to 65,536 bytes by default. The Apple bridge permits 131,072
+bytes so even a 100 ms block at 192 kHz stereo PCM24 (115,200 bytes)
+fits a single exchange. Both readers clip at EOF. An empty buffer or EOF
+dispatches nothing.
 
 The adapter must authenticate the peer, maintain the channel binding,
 bound I/O time and return exactly one isolated MPX1 response on the
@@ -157,6 +159,34 @@ Run `cargo test --locked --offline --test stream --test range_errors --test cont
 for the two-source scenario, failure cases and shared frame checks.
 These checks exercise the decoder and its input. They establish no live
 grant, network, hardware output or phone playback.
+
+### Native observer
+
+The [Apple catalog](../apple/Sources/ListenerCatalog.swift) takes one
+already authenticated read-only grant. Negotiate protocol 1 and check
+the bound library, session and observer scopes before searching. Return
+at most 32 results per search. A new query invalidates old rows. Selection
+compares the prepared detail with the original copy, version, format,
+length and any digest present in the search. Rendering requires a full
+digest and an independently parsed WAV layout with matching parameters.
+
+The [stream bridge](../src/apple/stream.rs) borrows a synchronous callback
+for the duration of each decoder operation. It holds no Swift pointer
+between calls. A 64-byte buffered probe covers ordinary 44-byte headers
+and a small padded chunk. Larger layouts use further bounded reads.
+Recheck the complete binding and data bounds before absolute frame reads.
+The first buffer is never saved as a complete recording. The native host
+owns the channel generation, checks it on both sides of a request and
+stops scheduled output on retirement. A seek invalidates the previous
+attempt and any pending replacement. Allow at most one request in flight
+and one pending read. Drop an obsolete reply even on a successful exchange.
+
+For Mac qualification only, a manually injected child adapter checks
+each range against known synthetic bytes. Its test host must verify the
+signed binary and synthetic catalog before launch. It uses private
+standard streams and has no operator commands, control scope or network
+listener. No production transport or automatic server selection is included.
+A live mobile service still requires independent grant and transport review.
 
 ## Offline playlist planning
 
