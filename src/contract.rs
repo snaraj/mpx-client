@@ -1,4 +1,4 @@
-//! In-memory conformance checks for MPX Alpha 6, with no server access.
+//! Offline Alpha 6 conformance checks and shared MPX1 frame validation.
 //! The reference emits sorted JSON without whitespace. Compare the exact
 //! bounded trailer so an unknown field, duplicate key or extra frame fails.
 
@@ -64,6 +64,24 @@ impl AudioRange<'_> {
         if capability != b"{\"ok\":true,\"result\":\"MPX1\"}\n" {
             return Err(ReadError::UnsupportedVersion);
         }
+        self.validate()?;
+        for _ in 0..2 {
+            let id = RequestId(Rc::new(()));
+            let Attempt::Frame(origin, frame) = attempt(self, id.clone()) else {
+                return Err(ReadError::Cancelled);
+            };
+            if !Rc::ptr_eq(&origin.0, &id.0) {
+                return Err(ReadError::Retired);
+            }
+            match self.payload(frame) {
+                Err(ReadError::Truncated) => continue,
+                result => return result,
+            }
+        }
+        Err(ReadError::Truncated)
+    }
+
+    fn validate(self) -> Result<(), ReadError> {
         // The fixture normalizes opaque copy IDs to labels such as track-a.
         // Constrain interpolation to the reference session ID alphabet.
         if !identifier(self.track)
@@ -73,6 +91,12 @@ impl AudioRange<'_> {
         {
             return Err(ReadError::InvalidRequest);
         }
+        Ok(())
+    }
+
+    /// Validate one isolated MPX1 frame. Retry policy belongs to the caller.
+    pub(crate) fn payload(self, frame: &[u8]) -> Result<&[u8], ReadError> {
+        self.validate()?;
         let len = u64::from(self.count).min(self.size - self.offset) as u32;
         let mut header = *b"\0MPX\0\0\0\0";
         header[4..].copy_from_slice(&len.to_be_bytes());
@@ -86,31 +110,23 @@ impl AudioRange<'_> {
             self.offset, self.sha256, self.size, self.track
         );
 
-        for _ in 0..2 {
-            let id = RequestId(Rc::new(()));
-            let Attempt::Frame(origin, frame) = attempt(self, id.clone()) else {
-                return Err(ReadError::Cancelled);
-            };
-            if !Rc::ptr_eq(&origin.0, &id.0) {
-                return Err(ReadError::Retired);
-            }
-            if frame == b"{\"error\":\"changed\",\"ok\":false}\n" {
-                return Err(ReadError::Changed);
-            }
-            let prefix = header.len().min(frame.len());
-            if frame[..prefix] != header[..prefix] {
-                return Err(ReadError::Mismatch);
-            }
-            let Some(tail) = frame.get(end..) else {
-                continue;
-            };
-            if tail == trailer.as_bytes() {
-                return Ok(&frame[header.len()..end]);
-            }
-            if !trailer.as_bytes().starts_with(tail) {
-                return Err(ReadError::Mismatch);
-            }
+        if frame == b"{\"error\":\"changed\",\"ok\":false}\n" {
+            return Err(ReadError::Changed);
         }
-        Err(ReadError::Truncated)
+        let prefix = header.len().min(frame.len());
+        if frame[..prefix] != header[..prefix] {
+            return Err(ReadError::Mismatch);
+        }
+        let Some(tail) = frame.get(end..) else {
+            return Err(ReadError::Truncated);
+        };
+        if tail == trailer.as_bytes() {
+            return Ok(&frame[header.len()..end]);
+        }
+        if trailer.as_bytes().starts_with(tail) {
+            Err(ReadError::Truncated)
+        } else {
+            Err(ReadError::Mismatch)
+        }
     }
 }

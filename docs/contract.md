@@ -122,6 +122,42 @@ on the closed connection. The two-step probe has no retries, persistence
 or networking. The check cannot prove authentication, physical playback,
 a complete media transfer or handoff.
 
+## Bounded WAV input
+
+The [range reader](../src/stream.rs) implements Rust `Read` and `Seek` for
+the [existing WAV decoder](../src/renderer.rs). It has no channel in the
+shipped player. The tests use generated silence, local source identities
+and an independent comparison against known bytes.
+
+A channel represents one negotiated grant on one server and library.
+After capabilities, a fresh probe and prepared detail, construct a reader
+with that channel and its exact copy ID, SHA-256 and size. Keep the
+retirement handle. Run the decoder on a worker away from the interface
+and output callback. A seek only moves the local offset. Each read asks
+for up to 65,536 bytes, clipped to the remaining length. An empty buffer
+or EOF dispatches nothing.
+
+The adapter must authenticate the peer, maintain the channel binding,
+bound I/O time and return exactly one isolated MPX1 response on the
+original request. The reader checks request identity, source, framing
+and the canonical WAV trailer. A separate channel check must verify
+the payload for that range before the reader copies anything. A digest
+field alone cannot do this. There is no production verifier here.
+
+Retire the reader on a switch, disconnect, expiry or revocation. Each
+reader has its own retirement flag and one outstanding exchange at most.
+Retiring prevents later copies. It cannot recall bytes already copied
+or interrupt blocked transport I/O. A failed block retires the reader
+without retry. Discard the entire decoder buffer when a later block
+fails, including earlier successful blocks in that buffer. Reauthorize
+and negotiate again on a fresh channel before reading a replacement.
+Never persist a partial result as a verified offline copy.
+
+Run `cargo test --locked --offline --test stream --test range_errors --test contract`
+for the two-source scenario, failure cases and shared frame checks.
+These checks exercise the decoder and its input. They establish no live
+grant, network, hardware output or phone playback.
+
 ## Offline playlist planning
 
 The [Rust planner](../src/playlist.rs) consumes a typed playlist row from
