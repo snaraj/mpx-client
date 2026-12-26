@@ -42,3 +42,46 @@ cargo test --locked --offline --test renderer -- --ignored --exact host_drain
 ```
 
 Require one passing test. A filtered or missing host test supplies no evidence.
+
+## Receiving PCM from a decoder
+
+`frame_sink::FrameSink` is a synchronous Rust `Write` adapter for a decoder
+worker. It is available with the renderer feature. It does not change which
+files the player can open. The proposed [shared decoder](https://github.com/snaraj/mpx/issues/77)
+still needs reviewed terms, a pinned source and independent replay of the
+same sample vectors before integration.
+
+1. Validate the discovered sample rate, channel layout and output support
+   before decoding. This adapter preserves channel order and signed,
+   interleaved little-endian words. It accepts one to eight channels of
+   16, 20, 24 or 32 bits. For 20 bits, sign extend into three bytes with
+   the sample right aligned. Reject unsupported formats before playback.
+2. Supply a fresh `Cancel` and a whole-frame consumer for each stream.
+   Use `None` for unknown length. A known total must be positive. The client
+   caps either case at 2³⁶ − 1 frames. Supply the decoder with `&mut sink`
+   and use `write_all` for every fragment. A flush inside a frame fails.
+3. Consume each borrowed block synchronously, up to 16 KiB. Return success
+   only after accepting the entire block. `Interrupted` permits retry only
+   when nothing was consumed. A stall backpressures the worker. There is
+   no producer task, queue or allocation per write in the adapter. Partial
+   frames share a single 32-byte array. This excludes the caller's storage,
+   the cancellation flag's shared allocation and device buffers.
+4. Cancellation stops further writes. An in-flight callback can still
+   accept its block. Wake blocked I/O separately, check the generation at
+   output and discard queued samples on cancellation or failure. For
+   asynchronous output, copy into a bounded pool before returning. Never
+   keep a borrowed pointer or block the audio callback.
+5. Call `sink.finish(decoder_result)` at EOF. A decoder error can follow an
+   accepted prefix. Only complete, nonempty output with a matching known
+   total (when supplied) produces a final frame count. This count measures
+   delivery to the consumer. Device drain requires a separate observation.
+
+Run `cargo test --locked --offline --test frame_sink` for fragmentation,
+count, cancellation and error tests. Compare direct handoff with an extra
+reused 16 KiB staging buffer using
+`cargo run --release --offline --locked --example frame_sink`. Append
+`-- --raw` for per-batch nanoseconds. The first measurement averages 128
+fresh sinks per batch. The steady measurement averages 1,024 writes on a
+primed sink. Each path uses the same hot input and minimal consumer. Report
+these as call overhead and logical throughput. They exclude decoding,
+device output, allocation at construction and time to audible playback.
