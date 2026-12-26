@@ -68,7 +68,8 @@ providers operate independently. Choose a local file on the test device.
 
 The portable check compares each local mutation, selected occurrence,
 order and track reference with the actual Rust queue over 6,000 steps.
-It also checks repeated-entry restoration, invalid and truncated sessions,
+It also checks delayed activation after pause, repeated-entry restoration,
+invalid and truncated sessions,
 search, bounded file copying, refusal of replacement, PCM16 eligibility
 and malformed display tags. It does not invoke Android media or UI APIs.
 

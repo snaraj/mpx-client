@@ -59,7 +59,8 @@ public final class PlayerActivity extends Activity {
     private EditText search;
     private LinearLayout controls;
     private ListView list;
-    private boolean showingQueue, importing, foreground, saveFailed;
+    private final Foreground foreground = new Foreground();
+    private boolean showingQueue, importing, saveFailed;
     private String notice = "";
     private Uri picked;
     private SeekBar seek;
@@ -98,7 +99,7 @@ public final class PlayerActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        foreground = true;
+        foreground.resumed = true;
         IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(noisy, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(noisy, filter);
@@ -106,7 +107,7 @@ public final class PlayerActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        foreground = false;
+        foreground.resumed = false;
         dragging = null;
         main.removeCallbacks(tick);
         unregisterReceiver(noisy);
@@ -116,7 +117,7 @@ public final class PlayerActivity extends Activity {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            if (!foreground) return;
+            if (!foreground.resumed) return;
             if (audio != null && audio.phase() == Playback.Phase.PLAYING) {
                 audio.sample();
                 progress();
@@ -151,7 +152,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void pick() {
-        if (importing || !foreground) return;
+        if (importing || !foreground.resumed) return;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
                 .putExtra(Intent.EXTRA_LOCAL_ONLY, true);
@@ -296,12 +297,12 @@ public final class PlayerActivity extends Activity {
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar bar) { dragging = shelf.selected; }
             @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
-                if (user && dragging == null) audio.seek(value);
+                if (user && foreground.resumed && dragging == null) audio.seek(value);
             }
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 Shelf.Entry entry = dragging;
                 dragging = null;
-                if (entry != null && entry == shelf.selected) audio.seek(bar.getProgress());
+                if (foreground.resumed && entry != null && entry == shelf.selected) audio.seek(bar.getProgress());
                 progress();
             }
         });
@@ -424,10 +425,10 @@ public final class PlayerActivity extends Activity {
             titles.addView(caption);
             info.addView(titles, weight());
             info.setFocusable(true);
-            info.setOnClickListener(view -> {
+            info.setOnClickListener(click(() -> {
                 if (entry != null) audio.select(entry);
                 else details(track);
-            });
+            }));
             addView(info);
             LinearLayout actions = line();
             actions.setPadding(0, dp(6), 0, 0);
@@ -532,6 +533,10 @@ public final class PlayerActivity extends Activity {
         view.setTextColor(color);
         return view;
     }
+    private View.OnClickListener click(Runnable action) {
+        return view -> foreground.invoke(action);
+    }
+
     private Button button(String text, String description, boolean primary, Runnable action) {
         Button button = new Button(this);
         button.setText(text);
@@ -549,7 +554,7 @@ public final class PlayerActivity extends Activity {
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 ColorStateList.valueOf(0x44ffffff),
                 new android.graphics.drawable.InsetDrawable(shape, dp(2), 0, dp(2), 0), null));
-        button.setOnClickListener(view -> { if (foreground) action.run(); });
+        button.setOnClickListener(click(action));
         return button;
     }
 }

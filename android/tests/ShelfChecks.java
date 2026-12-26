@@ -65,6 +65,23 @@ public final class ShelfChecks {
         System.out.println("Duplicate resume, title/artist/album matches, missing copy and invalid checkpoints passed.");
     }
 
+    private static void delayedActivation(Shelf shelf) {
+        Foreground foreground = new Foreground();
+        Shelf.Entry first = shelf.append(shelf.tracks.get(0));
+        Shelf.Entry second = shelf.append(shelf.tracks.get(0));
+        check(shelf.select(first));
+        shelf.position = 3500;
+        foreground.resumed = true;
+        Runnable click = () -> foreground.invoke(() -> shelf.select(second));
+        foreground.resumed = false;
+        click.run();
+        check(shelf.selected == first && shelf.position == 3500);
+        foreground.resumed = true;
+        click.run();
+        check(shelf.selected == second && shelf.position == 0);
+        System.out.println("Late row activation ignored after pause. Foreground selection passed.");
+    }
+
     private static void oracle(Shelf shelf) throws IOException {
         IdentityHashMap<Shelf.Entry, Integer> ids = new IdentityHashMap<>();
         DataInputStream in = new DataInputStream(new BufferedInputStream(System.in));
@@ -196,6 +213,7 @@ public final class ShelfChecks {
                     tags(root, data);
                 }
             }
+            delayedActivation(shelf.snapshot());
             oracle(shelf.snapshot());
             restore(shelf, root);
         } finally {
