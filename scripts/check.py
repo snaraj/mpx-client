@@ -35,6 +35,7 @@ def source():
         cargo("test", *flags)
     if sys.platform == "darwin":
         cargo("clippy", "--features", "apple", "--all-targets", "--", "-D", "warnings")
+        cargo("test", "--features", "apple", "--lib")
     print("PASS mpx/source", flush=True)
 
 

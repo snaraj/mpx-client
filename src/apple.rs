@@ -9,7 +9,7 @@ use std::num::NonZeroU64 as Id;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -47,7 +47,46 @@ impl<T> Handles<T> {
     }
 }
 static QUEUES: Handles<Queue> = Handles::new();
-static WAVES: Handles<Wave<File>> = Handles::new();
+// Hold the table lock only long enough to borrow a reader. A slow read,
+// seek or close must not stall a different source. Even a borrower that
+// looked up the ID just before close must check the slot under its own lock.
+type Reader<T> = Arc<Mutex<Option<T>>>;
+struct Readers<T>(Handles<Reader<T>>);
+
+impl<T> Readers<T> {
+    const fn new() -> Self {
+        Self(Handles::new())
+    }
+
+    fn insert(&self, item: T) -> u64 {
+        self.0.insert(Arc::new(Mutex::new(Some(item))))
+    }
+
+    fn lookup(&self, id: u64) -> Option<Reader<T>> {
+        self.0.with(id, |reader| Arc::clone(reader))
+    }
+
+    fn with<R>(&self, id: u64, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let reader = self.lookup(id)?;
+        let mut slot = reader.lock().ok()?;
+        slot.as_mut().map(f)
+    }
+
+    fn close(&self, id: u64) {
+        let Some(reader) = self.lookup(id) else {
+            return;
+        };
+        // Keep the capacity charged until the outstanding operation and
+        // resource destruction finish. No table lock is held while waiting.
+        {
+            let mut slot = reader.lock().unwrap_or_else(|e| e.into_inner());
+            drop(slot.take());
+        }
+        self.0.close(id);
+    }
+}
+
+static WAVES: Readers<Wave<File>> = Readers::new();
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mpx_queue_create() -> u64 {
@@ -192,4 +231,83 @@ pub unsafe extern "C" fn mpx_wave_read(w: u64, data: *mut u8, capacity: u32) -> 
             a.read_frames(output).map_or(-1, |n| n as i64)
         })
         .unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn an_independent_reader_can_finish_while_the_first_is_blocked() {
+        let readers = Readers::new();
+        let first = readers.insert(Cursor::new([1, 2]));
+        let second = readers.insert(Cursor::new([3, 4]));
+        let (entered, busy) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        let timeout = Duration::from_secs(3);
+        std::thread::scope(|scope| {
+            let readers = &readers;
+            scope.spawn(move || {
+                readers
+                    .with(first, |cursor| {
+                        entered.send(()).unwrap();
+                        resume.recv_timeout(timeout * 2).unwrap();
+                        assert_eq!(cursor.position(), 0);
+                    })
+                    .unwrap();
+            });
+            busy.recv_timeout(timeout).unwrap();
+            scope.spawn(move || {
+                let byte = readers.with(second, |cursor| {
+                    cursor.seek(SeekFrom::Start(1)).unwrap();
+                    let mut buf = [0];
+                    cursor.read_exact(&mut buf).unwrap();
+                    buf[0]
+                });
+                readers.close(second);
+                let third = readers.insert(Cursor::new([5, 6]));
+                readers.close(third);
+                done.send((byte, third)).ok();
+            });
+            // Always release the blocked operation, even on a regression.
+            let observed = result.recv_timeout(timeout);
+            release.send(()).unwrap();
+            let (byte, third) = observed.expect("second reader blocked on the first");
+            assert_eq!(byte, Some(4));
+            assert!(third > second);
+        });
+        assert_eq!(readers.with(second, |_| ()), None);
+        assert_eq!(readers.with(first, |cursor| cursor.position()), Some(0));
+        readers.close(first);
+    }
+
+    #[test]
+    fn close_retires_pending_lookups_without_reusing_handles() {
+        let readers = Readers::new();
+        let handles: Vec<_> = (0..32).map(|i| readers.insert(i)).collect();
+        assert!(handles.iter().all(|id| *id != 0));
+        assert_eq!(readers.insert(32), 0);
+        let id = handles[3];
+        let pending = readers.lookup(id).unwrap();
+        readers
+            .with(id, |value| {
+                assert!(matches!(
+                    pending.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                *value += 1;
+            })
+            .unwrap();
+        readers.close(id);
+        let fresh = readers.insert(99);
+        assert!(fresh > handles[31]);
+        readers.close(id);
+        assert!(pending.lock().unwrap().is_none());
+        assert!(readers.with(id, |_| ()).is_none());
+        assert_eq!(readers.with(fresh, |value| *value), Some(99));
+    }
 }
