@@ -26,6 +26,31 @@ bool mpx_move(uint64_t q, uint64_t occurrence, uint64_t to_index);
 bool mpx_remove(uint64_t q, uint64_t occurrence);
 bool mpx_advance(uint64_t q);
 
+// One local saved queue, independent of listener sessions and grants. Both
+// calls borrow all buffers only until return. Pass valid, aligned, disjoint
+// storage, immutable inputs and exclusive writable outputs. Serialize edits.
+// Supply exactly one verified WAV per distinct queued copy, in any order
+// (1..500 copies). Distinct local keys in 1..500 may change across restarts.
+// Use the actual file size, decoded frame count and full SHA-256 of each
+// stable local copy. UUIDs are uppercase hyphenated ASCII, hashes lowercase
+// hex ASCII. Both fields have fixed widths without NUL terminators.
+typedef struct {
+    uint64_t track, bytes, frames;
+    uint8_t uuid[36], sha256[64];
+} mpx_local_copy;
+// selected must match mpx_current(q). Supply a zero-based frame strictly
+// before EOF, or zero if unselected. Returns bytes written (1..70000), or
+// zero without changing output. Supply capacity in 1..70000 bytes.
+uint32_t mpx_playlist_encode(uint64_t q, uint64_t selected, uint64_t frame,
+                             const mpx_local_copy *copies, uint32_t count,
+                             uint8_t *output, uint32_t capacity);
+// Set verified only after checking all length bytes (1..70000) against
+// independently retained evidence for this local save. On success, returns
+// a new queue to destroy and sets *frame (zero if unselected). Occurrence IDs
+// belong only to that queue. Returns zero without changing *frame on failure.
+uint64_t mpx_playlist_restore(const uint8_t *data, uint32_t length, bool verified,
+                              const mpx_local_copy *copies, uint32_t count, uint64_t *frame);
+
 // Wave operations serialize on each handle independently. Close waits for
 // any operation using the reader. After close, stale handles fail. Close
 // cannot interrupt a read already in progress.

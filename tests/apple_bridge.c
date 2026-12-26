@@ -105,6 +105,129 @@ static void check_copy_removal(void) {
     mpx_queue_destroy(kept);
 }
 
+static mpx_local_copy local_copy(uint64_t track, unsigned label) {
+    mpx_local_copy copy = {.track = track, .bytes = 444, .frames = 100};
+    char text[37];
+    assert(snprintf(text, sizeof text, "00000000-0000-4000-8000-%012X", label) == 36);
+    memcpy(copy.uuid, text, sizeof copy.uuid);
+    memset(copy.sha256, 'a', sizeof copy.sha256); // Distinct copies of equal bytes.
+    return copy;
+}
+
+static void reject_restore(const uint8_t *data, uint32_t length,
+                           const mpx_local_copy *copies, uint32_t count) {
+    uint64_t frame = 123;
+    assert(!mpx_playlist_restore(data, length, true, copies, count, &frame));
+    assert(frame == 123);
+}
+
+static void check_playlist(void) {
+    static uint8_t data[70001], short_output[70000];
+    static mpx_local_copy copies[501];
+    copies[0] = local_copy(500, 10);
+    copies[1] = local_copy(1, 11);
+    copies[2] = local_copy(3, 12);
+    uint64_t q = mpx_queue_create(), frame = 123;
+    assert(q && !mpx_playlist_encode(q, 0, 0, copies, 2, data, 70000));
+    uint64_t first = mpx_enqueue(q, 1);
+    assert(first && mpx_enqueue(q, 500) && mpx_enqueue(q, 1));
+    assert(!mpx_playlist_encode(q, 0, 1, copies, 2, data, 70000));
+    uint32_t n = mpx_playlist_encode(q, 0, 0, copies, 2, data, 70000);
+    assert(n && n < 70000);
+    uint64_t other = mpx_playlist_restore(data, n, true, copies, 2, &frame);
+    assert(other && other != q && !mpx_current(other) && !frame);
+    mpx_queue_destroy(other);
+
+    // Move the original first occurrence behind the other copy of its track.
+    assert(mpx_select(q, first) && mpx_move(q, first, 2));
+    assert(!mpx_playlist_encode(q, 0, 0, copies, 2, data, 70000));
+    assert(!mpx_playlist_encode(q, mpx_occurrence(q, 1), 99, copies, 2, data, 70000));
+    assert(!mpx_playlist_encode(q, first, 100, copies, 2, data, 70000));
+    assert(!mpx_playlist_encode(q, first, 99, copies, 2, NULL, 70000));
+    assert(!mpx_playlist_encode(q, first, 99, copies, 2, data, 70001));
+    assert(!mpx_playlist_encode(q, first, 99, NULL, 2, data, 70000));
+    for (uint32_t count = 0; count <= 3; ++count) {
+        if (count != 2) assert(!mpx_playlist_encode(q, first, 99, copies, count, data, 70000));
+    }
+    n = mpx_playlist_encode(q, first, 99, copies, 2, data, 70000);
+    assert(n > 19 && n < 70000);
+    short_output[0] = 123;
+    assert(!mpx_playlist_encode(q, first, 99, copies, 2, short_output, n - 1));
+    assert(short_output[0] == 123);
+    assert(mpx_playlist_encode(q, first, 99, copies, 2, short_output, n) == n);
+    assert(!memcmp(data, short_output, n));
+    mpx_local_copy remapped[] = {copies[1], copies[0]};
+    remapped[0].track = 2;
+    remapped[1].track = 4;
+    other = mpx_playlist_restore(data, n, true, remapped, 2, &frame);
+    assert(other && other != q && mpx_count(other) == 3 && frame == 99);
+    assert(mpx_track_at(other, 0) == 4 && mpx_track_at(other, 1) == 2);
+    assert(mpx_track_at(other, 2) == 2 && mpx_current(other) == mpx_occurrence(other, 2));
+    assert(!mpx_advance(other) && !mpx_current(other) && mpx_current(q) == first);
+    mpx_queue_destroy(other);
+    assert(!mpx_playlist_encode(other, first, 99, copies, 2, data, 70000));
+    assert(!mpx_playlist_restore(data, n, false, copies, 2, &frame) && frame == 99);
+    assert(!mpx_playlist_restore(data, n, true, copies, 2, NULL));
+    reject_restore(NULL, n, copies, 2);
+    reject_restore(data, n, NULL, 2);
+    reject_restore(data, n, copies, 1);
+    reject_restore(data, n, copies, 3);
+    reject_restore(data, n, copies, 501);
+    reject_restore(data, n - 1, copies, 2);
+    reject_restore(data, n + 1, copies, 2);
+    reject_restore(data, 70001, copies, 2);
+    assert(data[13] == 5 && !memcmp(data + 14, "local", 5));
+    data[14] = 'L';
+    reject_restore(data, n, copies, 2);
+    data[14] = 'l';
+
+    mpx_local_copy bad[] = {copies[0], copies[1]};
+    for (unsigned fault = 0; fault < 10; ++fault) {
+        bad[1] = copies[1];
+        switch (fault) {
+        case 0: bad[1].track = 0; break;
+        case 1: bad[1].track = 501; break;
+        case 2: bad[1].track = bad[0].track; break;
+        case 3: memcpy(bad[1].uuid, bad[0].uuid, 36); break;
+        case 4: bad[1].uuid[35] = 'b'; break;
+        case 5: bad[1].uuid[8] = '0'; break;
+        case 6: bad[1].sha256[63] = 'A'; break;
+        case 7: bad[1].frames = 99; break;
+        case 8: bad[1].frames = 0; break;
+        case 9: bad[1].bytes = UINT64_MAX; break;
+        }
+        assert(!mpx_playlist_encode(q, first, 99, bad, 2, short_output, 70000));
+        reject_restore(data, n, bad, 2);
+    }
+    bad[1] = copies[1];
+    bad[1].sha256[63] = 'f';
+    reject_restore(data, n, bad, 2);
+    bad[1] = copies[1];
+    bad[1].bytes += 2;
+    reject_restore(data, n, bad, 2);
+
+    // Failed operations must leave all remaining handle slots available.
+    uint64_t handles[31];
+    for (unsigned i = 0; i < 31; ++i) assert((handles[i] = mpx_queue_create()) != 0);
+    reject_restore(data, n, copies, 2);
+    for (unsigned i = 0; i < 31; ++i) mpx_queue_destroy(handles[i]);
+    mpx_queue_destroy(q);
+    q = mpx_queue_create();
+    for (unsigned i = 0; i < 500; ++i) {
+        copies[i] = local_copy(500 - i, i);
+        assert(mpx_enqueue(q, i + 1));
+    }
+    uint64_t last = mpx_occurrence(q, 499);
+    assert(mpx_select(q, last));
+    n = mpx_playlist_encode(q, last, 0, copies, 500, data, 70000);
+    mpx_queue_destroy(q);
+    other = mpx_playlist_restore(data, n, true, copies, 500, &frame);
+    assert(n && other && !frame && mpx_count(other) == 500);
+    assert(mpx_current(other) == mpx_occurrence(other, 499));
+    for (unsigned i = 0; i < 500; ++i) assert(mpx_track_at(other, i) == i + 1);
+    mpx_queue_destroy(other);
+}
+
 // 200 ms of synthetic stereo PCM24 at 192 kHz, split across two ranges.
 enum { PCM = 230400, LENGTH = PCM + 44 };
 static const char track[] = "00000000000000000000000000000042";
@@ -196,6 +319,7 @@ int main(void) {
     check_pcm();
     check_queue();
     check_copy_removal();
+    check_playlist();
     check_stream();
     static const unsigned char sample[] = {
         'R','I','F','F',40,0,0,0,'W','A','V','E','f','m','t',' ',

@@ -367,6 +367,10 @@ struct OfflineHelp: View {
                     topic("Play or queue",
                           "Play beside a title adds it and starts it. Use + to queue it without starting. " +
                           "Add a song twice to hear it twice.")
+                    topic("Save and restore a queue",
+                          "Pause, then open Queue. Save Queue keeps one list on this device, including repeats " +
+                          "and your selected position. Restore Saved Queue replaces the working queue without playing. " +
+                          "Removing or changing a referenced audio file prevents restoration.")
                     topic("Continue listening",
                           "A saved selection reopens paused. Use Play in the player to resume. " +
                           "Choosing a title in Queue starts that entry from the beginning.")
@@ -384,6 +388,49 @@ struct OfflineHelp: View {
             Text(heading).font(.headline).foregroundStyle(citrus).accessibilityAddTraits(.isHeader)
             Text(content).fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+private struct SavedQueueControls: View {
+    let player: Player
+    @ViewState private var prompt = false
+    @ViewState private var action = Player.QueueAction.save
+    @ViewState private var token = UUID()
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if player.active { Text("Pause to save or restore a queue.").font(.callout) }
+            let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) :
+                AnyLayout(HStackLayout())
+            layout {
+                Button("Save Queue") { confirm(.save) }.disabled(player.entries.isEmpty)
+                Button("Restore Saved Queue") { confirm(.restore) }
+            }.buttonStyle(.bordered).controlSize(.large).disabled(!player.canChangeQueue)
+        }.padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
+            .confirmationDialog(action == .save ? "Save this queue?" : "Restore the saved queue?",
+                                isPresented: $prompt, titleVisibility: .visible) {
+                Button(action == .save ? "Save Queue" : "Restore Saved Queue", role: .destructive) {
+                    let request = token, choice = action
+                    Task {
+                        if choice == .save { _ = await player.saveQueue(request) }
+                        else { _ = await player.restoreQueue(request) }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                if action == .save {
+                    Text("This replaces any queue saved on this device. It does not save extra copies of the audio.")
+                } else {
+                    Text("This replaces the current queue and position. Playback will not start.")
+                }
+            }
+    }
+
+    private func confirm(_ choice: Player.QueueAction) {
+        token = player.queueRequest
+        action = choice
+        prompt = true
     }
 }
 
@@ -420,7 +467,7 @@ struct Shelf: View {
                 }
             }
         }.foregroundStyle(paper).tint(citrus).background(ink.ignoresSafeArea()).preferredColorScheme(.dark)
-            .disabled(player.removalBlocked)
+            .disabled(player.editingBlocked)
             .overlay {
                 if player.reopenRequired {
                     Text("Could not verify the saved session. Reopen MPX to check this library before making changes.")
@@ -434,6 +481,9 @@ struct Shelf: View {
                             Button("Retry cleanup") { Task { await player.retryRemoval() } }
                         }.padding()
                     }.background(ink).foregroundStyle(paper)
+                } else if let action = player.queueAction {
+                    ProgressView(action == .save ? "Checking and saving queue…" : "Checking saved queue…")
+                        .padding().background(ink).foregroundStyle(paper)
                 } else if player.removalBlocked {
                     ProgressView("Removing copy…")
                 }
@@ -501,6 +551,7 @@ struct Shelf: View {
     private var rows: some View {
         LazyVStack(spacing: 0) {
             if queue {
+                SavedQueueControls(player: player)
                 if player.entries.isEmpty { hint("Queue a song with +. Add it twice to hear it twice.") }
                 ForEach(Array(player.entries.enumerated()), id: \.element.id) { index, entry in
                     queueItem(entry, at: index)

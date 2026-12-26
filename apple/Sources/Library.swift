@@ -1,4 +1,5 @@
 import AudioToolbox
+import CryptoKit
 import Foundation
 import ImageIO
 
@@ -241,6 +242,8 @@ struct Library: Sendable {
     func file(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".wav") }
     func cover(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".png") }
     var state: URL { folder.appendingPathComponent("session.json") }
+    var queueIndex: URL { folder.appendingPathComponent("saved-queue.json") }
+    func queueFile(_ second: Bool) -> URL { folder.appendingPathComponent(second ? "queue-b" : "queue-a") }
 
     private func read(_ path: URL, limit: Int) throws -> Data? {
         let descriptor = open(path.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
@@ -334,6 +337,167 @@ struct Library: Sendable {
             let data = try JSONEncoder().encode(snapshot)
             guard data.count <= Library.maxSnapshot else { throw LocalError.session }
             try data.write(to: library.state, options: .atomic)
+        }
+
+        // One local slot. Publish the selector last, leaving the prior record
+        // in place. This digest checks consistency inside a private library,
+        // not authenticity against someone able to replace both files.
+        private struct SavedQueue: Codable, Equatable {
+            let version: Int
+            let second: Bool
+            let digest: Data
+            let copies: [UUID]
+        }
+
+        private func savedQueue(_ folder: Int32) throws -> SavedQueue? {
+            guard try identity(folder, library.queueIndex) != nil else { return nil }
+            guard let data = try library.read(library.queueIndex, limit: 32_768) else { throw LocalError.file }
+            let saved = try JSONDecoder().decode(SavedQueue.self, from: data)
+            guard saved.version == 1, saved.digest.count == 32, (1...500).contains(saved.copies.count),
+                  Set(saved.copies).count == saved.copies.count else { throw LocalError.session }
+            return saved
+        }
+
+        // Read each referenced WAV once, even when the queue repeats it.
+        // Keep only the digest and file identity after each bounded read.
+        private func localCopies(_ ids: [UUID], _ tracks: [Track], _ folder: Int32) throws -> [mpx_local_copy] {
+            let numbers = Dictionary(uniqueKeysWithValues: tracks.enumerated().map { ($0.element.id, $0.offset) })
+            let hex = Array("0123456789abcdef".utf8)
+            var pins = [PendingRemoval.Identity]()
+            let copies = try ids.map { id -> mpx_local_copy in
+                let path = library.file(id)
+                guard let index = numbers[id], let pin = try identity(folder, path),
+                      pin.bytes == tracks[index].bytes else { throw LocalError.file }
+                let fd = openat(folder, path.lastPathComponent, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+                guard fd >= 0 else { throw LocalError.file }
+                defer { close(fd) }
+                let input = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+                var info = stat()
+                guard fstat(fd, &info) == 0, info.st_ino == pin.inode, info.st_size == pin.bytes,
+                      info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == geteuid()
+                else { throw LocalError.file }
+                let handle = mpx_wave_open(path.path)
+                guard handle != 0 else { throw LocalError.format }
+                defer { mpx_wave_close(handle) }
+                guard try Format(handle: handle) == tracks[index].format else { throw LocalError.format }
+                var remaining = pin.bytes
+                var hash = SHA256()
+                while remaining > 0 {
+                    guard let block = try input.read(upToCount: min(Int(remaining), 65_536)),
+                          !block.isEmpty else { throw LocalError.file }
+                    hash.update(data: block)
+                    remaining -= Int64(block.count)
+                }
+                var end = stat()
+                guard fstat(fd, &end) == 0, end.st_size == info.st_size, end.st_nlink == 1,
+                      end.st_ctimespec.tv_sec == info.st_ctimespec.tv_sec,
+                      end.st_ctimespec.tv_nsec == info.st_ctimespec.tv_nsec,
+                      try identity(folder, path) == pin else { throw LocalError.file }
+                pins.append(pin)
+                var copy = mpx_local_copy()
+                copy.track = UInt64(index + 1)
+                copy.bytes = UInt64(pin.bytes)
+                copy.frames = tracks[index].format.frames
+                let digest = hash.finalize().flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] }
+                withUnsafeMutableBytes(of: &copy.uuid) { $0.copyBytes(from: id.uuidString.utf8) }
+                withUnsafeMutableBytes(of: &copy.sha256) { $0.copyBytes(from: digest) }
+                return copy
+            }
+            for (id, pin) in zip(ids, pins) {
+                guard try identity(folder, library.file(id)) == pin else { throw LocalError.file }
+            }
+            return copies
+        }
+
+        func saveQueue(_ state: Snapshot, queue: UInt64) throws {
+            try operation.withLock {
+                let folder = try lockedFolder()
+                defer { close(folder) }
+                guard !cleanupPending, state.version == 1, !state.order.isEmpty, try library.restore() == state,
+                      mpx_count(queue) == state.order.count else { throw LocalError.session }
+                let selected = mpx_current(queue)
+                var frame: UInt64 = 0
+                for (index, number) in state.order.enumerated() {
+                    guard mpx_track_at(queue, UInt64(index)) == number,
+                          (mpx_occurrence(queue, UInt64(index)) == selected) == (index == state.index)
+                    else { throw LocalError.session }
+                    if index == state.index {
+                        let format = state.tracks[Int(number) - 1].format
+                        guard state.position < format.seconds else { throw LocalError.session }
+                        frame = format.startFrame(at: state.position)
+                    }
+                }
+                let old = try savedQueue(folder)
+                let ids = Set(state.order).sorted().map { state.tracks[Int($0) - 1].id }
+                let copies = try localCopies(ids, state.tracks, folder)
+                var bytes = [UInt8](repeating: 0, count: 70_000)
+                let n = mpx_playlist_encode(queue, selected, frame, copies, UInt32(copies.count), &bytes, 70_000)
+                guard n > 0, n <= bytes.count else { throw LocalError.session }
+                let data = Data(bytes.prefix(Int(n)))
+                let saved = SavedQueue(version: 1, second: !(old?.second ?? true),
+                                       digest: Data(SHA256.hash(data: data)), copies: ids)
+                let target = library.queueFile(saved.second)
+                _ = try identity(folder, target)
+                try data.write(to: target, options: .atomic)
+                guard try library.read(target, limit: 70_000) == data, try savedQueue(folder) == old,
+                      try library.restore() == state else { throw LocalError.session }
+                do {
+                    try JSONEncoder().encode(saved).write(to: library.queueIndex, options: .atomic)
+                } catch {
+                    let disk: SavedQueue?
+                    do { disk = try savedQueue(folder) }
+                    catch { throw LocalError.uncertainCommit }
+                    if disk == old { throw error }
+                    guard disk == saved else { throw LocalError.uncertainCommit }
+                }
+            }
+        }
+
+        // Return a new Rust handle only after the working session commits.
+        func restoreQueue(_ before: Snapshot) throws -> (UInt64, Double) {
+            try operation.withLock {
+                let folder = try lockedFolder()
+                defer { close(folder) }
+                guard !cleanupPending, before.version == 1, try library.restore() == before,
+                      let saved = try savedQueue(folder) else { throw LocalError.session }
+                let path = library.queueFile(saved.second)
+                guard try identity(folder, path) != nil,
+                      let data = try library.read(path, limit: 70_000),
+                      Data(SHA256.hash(data: data)) == saved.digest else { throw LocalError.session }
+                let copies = try localCopies(saved.copies, before.tracks, folder)
+                var frame: UInt64 = 0
+                let raw = data.withUnsafeBytes { input in
+                    mpx_playlist_restore(input.bindMemory(to: UInt8.self).baseAddress, UInt32(data.count),
+                                         true, copies, UInt32(copies.count), &frame)
+                }
+                guard raw != 0 else { throw LocalError.session }
+                var committed = false
+                defer { if !committed { mpx_queue_destroy(raw) } }
+                let order = (0..<mpx_count(raw)).map { mpx_track_at(raw, $0) }
+                let current = mpx_current(raw)
+                let index = order.indices.first { mpx_occurrence(raw, UInt64($0)) == current }
+                guard !order.isEmpty, order.allSatisfy({ $0 > 0 && $0 <= before.tracks.count }),
+                      index != nil || (current == 0 && frame == 0) else { throw LocalError.session }
+                var seconds = 0.0
+                if let index {
+                    let format = before.tracks[Int(order[index]) - 1].format
+                    seconds = Double(frame) / Double(format.rate)
+                    if format.startFrame(at: seconds) < frame { seconds = seconds.nextUp }
+                    guard format.startFrame(at: seconds) == frame else { throw LocalError.session }
+                }
+                let next = Snapshot(version: 1, tracks: before.tracks, order: order, index: index, position: seconds)
+                guard try savedQueue(folder) == saved, try library.read(path, limit: 70_000) == data,
+                      try library.restore() == before else { throw LocalError.session }
+                do {
+                    try write(next)
+                } catch {
+                    let disk = try? library.restore()
+                    if disk == before { throw error }
+                    guard disk == next else { throw LocalError.uncertainCommit }
+                }
+                committed = true
+                return (raw, seconds)
+            }
         }
 
         // Check the proposed queue independently of the live player. Keep

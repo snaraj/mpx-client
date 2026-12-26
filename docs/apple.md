@@ -40,6 +40,28 @@ original files and embedded tags stay unchanged. The next successful
 checkpoint saves the edit. If saving fails, the library reports the change
 as in memory only. Free space and allow a new checkpoint before quitting.
 
+To keep a queue while you try a different order, pause and open **Queue**.
+Choose **Save Queue** and confirm. One queue fits on this device, with up
+to 500 entries including repeats. A later save replaces it. If the cursor
+is at the end, seek back before saving. **Restore Saved Queue** replaces
+the working order and brings back the selected occurrence and frame.
+Playback stays paused until you press **Play**. A queue saved before
+selection reopens with no song selected.
+
+Each operation reads every distinct queued WAV in 64 KiB blocks to verify
+its length, format and SHA-256. A repeated entry costs one file check.
+The saved queue references the private copies. Renaming a copy keeps the
+queue usable. Removing or changing a referenced copy prevents restoration,
+even if you import the same original again. In that case, the working
+queue is preserved. Save a new queue when ready.
+
+The app alternates between two bounded records and atomically publishes a
+small selector with the chosen record's digest. This checks consistency
+within private app storage. A writer able to change both files could
+replace the saved queue. Older builds ignore these files and can still
+read a completed version 1 working session. Verify restoration after
+reopening and keep original media backed up separately.
+
 To remove one saved recording, pause playback and wait for changes to
 finish saving. Open its details and choose **Remove this copy…**. Check
 the title and the number of queue entries. **Cancel** keeps everything.
