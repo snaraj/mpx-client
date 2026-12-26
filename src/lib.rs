@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 pub mod contract;
 pub mod fixture;
+pub mod listener;
 pub mod queue;
 #[cfg(feature = "renderer")]
 pub mod renderer;
