@@ -45,7 +45,8 @@ object goes to standard output on success or standard error on failure.
 | iPhone and iPad | iPhone SwiftUI target in development. See [device checks](docs/apple.md). iPad remains planned |
 | Android, Linux, Windows, appliances and small controllers | Planned platform work. No package or device qualification |
 | MPX v0.3.0-alpha.6 | [Offline reference](docs/contract.md) with 55 observed server exchanges |
-| Earlier servers and proposed listener v1 | No live client compatibility established |
+| Listener v1 development build | 50 recorded local exchanges. Typed capabilities, state, seek and ownership transfer tested in memory |
+| Earlier servers | No live client compatibility established |
 
 The client owns the local queue, renderer, native integration, offline store
 and command surface. MPX owns connected sessions, grant enforcement and

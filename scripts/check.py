@@ -111,7 +111,8 @@ def package():
         entries = {"mpx": Path("target", name, "release/mpx"), "README.md": Path("README.md"),
                    "CHANGELOG.md": Path("CHANGELOG.md")}
         for doc in map(Path, ["AGENTS.md", "docs/contract.md", "docs/renderer.md", "docs/apple.md",
-                              "fixtures/alpha6.jsonl", "fixtures/listener-v1-proposal.jsonl"]):
+                              "fixtures/alpha6.jsonl", "fixtures/listener-v1-proposal.jsonl",
+                              "fixtures/listener-v1.jsonl"]):
             entries[doc.as_posix()] = doc
         archive = Path("target", f"{name}.tar")
         with tarfile.open(archive, "w", format=tarfile.USTAR_FORMAT) as tar:
@@ -151,7 +152,7 @@ def playback():
 
 def contract():
     subprocess.run([sys.executable, "-IB", "fixtures/verify.py"], check=True)
-    cargo("test", "--test", "contract", "--test", "topology")
+    cargo("test", "--test", "contract", "--test", "topology", "--test", "listener")
     print("PASS mpx/contract", flush=True)
 
 
