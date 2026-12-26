@@ -94,13 +94,18 @@ impl AudioRange<'_> {
         Ok(())
     }
 
-    /// Validate one isolated MPX1 frame. Retry policy belongs to the caller.
-    pub(crate) fn payload(self, frame: &[u8]) -> Result<&[u8], ReadError> {
+    /// Derive the wire header and trailer offset from the outstanding request.
+    pub(crate) fn layout(self) -> Result<([u8; 8], usize), ReadError> {
         self.validate()?;
         let len = u64::from(self.count).min(self.size - self.offset) as u32;
         let mut header = *b"\0MPX\0\0\0\0";
         header[4..].copy_from_slice(&len.to_be_bytes());
-        let end = header.len() + len as usize;
+        Ok((header, header.len() + len as usize))
+    }
+
+    /// Validate one isolated MPX1 frame. Retry policy belongs to the caller.
+    pub(crate) fn payload(self, frame: &[u8]) -> Result<&[u8], ReadError> {
+        let (header, end) = self.layout()?;
         let mime = match self.format {
             AudioFormat::Flac => "audio/flac",
             AudioFormat::Wave => "audio/wav",
