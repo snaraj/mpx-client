@@ -150,9 +150,9 @@ private func saved(_ player: Player) async throws -> Snapshot {
 
 @MainActor
 private func prepare(_ library: Library, files: [Fixture], report: Report) async throws -> Snapshot {
-    let player = try await Player.open(library)
+    let meter = MeasuredOutput(Output())
+    let player = try await Player.open(library, output: meter)
     defer { player.pause() }
-    player.installControls()
     let start = ContinuousClock.now
     await player.add(files.map(\.source))
     let importTime = elapsed(start)
@@ -184,6 +184,8 @@ private func prepare(_ library: Library, files: [Fixture], report: Report) async
     }
     try await waitUntil(player) { player.phase == .playing && player.current == first }
     try await checkRoute(player, report: report)
+    let leadEvents: [MeasuredOutput.Event] = [.requested(16, 0), .started, .ended, .requested(24, 0), .started]
+    guard meter.matches(leadEvents) else { throw BenchError.phase }
     try await report.record("pcm16_advanced=ok pcm24_first_playing=ok")
     try await waitUntil(player) {
         player.sample()
@@ -196,24 +198,24 @@ private func prepare(_ library: Library, files: [Fixture], report: Report) async
         throw BenchError.phase
     }
     let snapshot = try await saved(player)
-    guard snapshot.index == 1, snapshot.order == [2, 1, 1] else { throw BenchError.saved }
+    guard meter.matches(leadEvents), snapshot.index == 1, snapshot.order == [2, 1, 1] else { throw BenchError.saved }
     try await report.record("pause_ms=\(decimal(before * 1000)) seek_ms=500 saved_index=1")
     return snapshot
 }
 
 @MainActor
-private func reopen(_ library: Library) async throws -> Player {
+private func reopen(_ library: Library, meter: MeasuredOutput) async throws -> Player {
     // The prior save task may be releasing the exclusive writer.
     for _ in 0..<20 {
-        do { return try await Player.open(library) }
+        do { return try await Player.open(library, output: meter) }
         catch LocalError.busy { try await Task.sleep(for: .milliseconds(50)) }
     }
     throw LocalError.busy
 }
 
 @MainActor
-private func finishPlayback(_ player: Player, expected: Snapshot, report: Report) async throws {
-    player.installControls()
+private func finishPlayback(_ player: Player, meter: MeasuredOutput, expected: Snapshot,
+                            report: Report) async throws {
     guard player.phase == .paused, player.route == nil,
           player.snapshot == expected, player.entries.count == 3 else {
         throw BenchError.saved
@@ -233,13 +235,16 @@ private func finishPlayback(_ player: Player, expected: Snapshot, report: Report
     try await waitUntil(player) { player.phase == .playing && player.current == second }
     let advanced = elapsed(start)
     try await checkRoute(player, report: report)
+    let firstEvents: [MeasuredOutput.Event] = [.requested(24, 0.5), .started, .ended, .requested(24, 0), .started]
+    guard meter.matches(firstEvents) else { throw BenchError.phase }
     try await report.record("first_duplicate_completed=ok second_duplicate_playing=ok advance_ms=\(decimal(advanced))")
     try await waitUntil(player) {
         player.sample()
         return player.phase == .playing && player.current == second && player.position > 1.5
     }
     try await waitUntil(player) { player.phase == .ended && player.current == nil }
-    guard player.route == nil, !player.active else { throw BenchError.phase }
+    let completed = firstEvents + [.ended]
+    guard player.route == nil, !player.active, meter.matches(completed) else { throw BenchError.phase }
     try await report.record("second_duplicate_completed=ok queue_ended=ok resumed_pair_ms=\(decimal(elapsed(start)))")
     _ = try await saved(player)
     // Cancel immediately before any queued decoder task can deliver output.
@@ -249,7 +254,7 @@ private func finishPlayback(_ player: Player, expected: Snapshot, report: Report
     let final = try await saved(player)
     try await Task.sleep(for: .milliseconds(120))
     guard final.index == 2, player.phase == .paused, player.current == second, final.position == 0.5,
-          player.route == nil, player.snapshot == final
+          player.route == nil, player.snapshot == final, meter.matches(completed + [.requested(24, 0)])
         else { throw BenchError.saved }
     try await report.record("final_selection=second_duplicate paused_ms=500")
 }
@@ -405,12 +410,13 @@ struct MPX: App {
     // synthetic still image remains visible during the independent scale test.
     private func resume(_ library: Library, files: [Fixture], expected: Snapshot,
                         report: Report) async throws -> (Format, Bool) {
-        let live = try await reopen(library)
+        let meter = MeasuredOutput(Output())
+        let live = try await reopen(library, meter: meter)
         defer {
             player = nil
             live.pause()
         }
-        try await finishPlayback(live, expected: expected, report: report)
+        try await finishPlayback(live, meter: meter, expected: expected, report: report)
         try await verifyCopies(files, library, live.tracks)
         try await report.record("after_playback=exact")
         player = live

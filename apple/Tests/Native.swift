@@ -100,6 +100,7 @@ struct Native {
         try await verifyExclusiveAccess(root)
         try await verifyAudioChanges(root, valid)
         try await verifyTeardown(root, valid)
+        try await verifyCompletionEvidence(root, valid)
         let player = try await Player.open(library)
         precondition(player.phase == .paused && player.snapshot == valid)
         let current = player.entries[1].id
@@ -209,6 +210,32 @@ struct Native {
         costs.sort()
         print("1000 seeded queue edits/seeks with validation in \(start.duration(to: .now)).")
         print("Model operation µs, p50 \(costs[499]), p95 \(costs[949]), worst \(costs[999]).")
+    }
+
+    private static func verifyCompletionEvidence(_ root: URL, _ saved: Snapshot) async throws {
+        for skipped in [-1, 0, 1] {
+            let folder = root.appendingPathComponent("completion-\(skipped)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let library = Library(folder: folder)
+            try Library.Writer(library).save(saved)
+            let output = TestOutput()
+            let meter = MeasuredOutput(output)
+            let player = try await Player.open(library, output: meter)
+            output.canSample = true
+            let wanted: [MeasuredOutput.Event] = [.requested(16, 0.25), .started, .ended,
+                                                 .requested(16, 0), .started, .ended]
+            player.toggle()
+            for index in 0..<2 {
+                output.callbacks[index](.started("Synthetic"))
+                output.cursor = 0.4 // Past the three-quarter progress check.
+                player.sample()
+                if index == skipped { player.apply(.next, receivedAt: .now) }
+                else { output.callbacks[index](.ended) }
+            }
+            precondition(player.phase == .ended && meter.matches(wanted) == (skipped < 0))
+            while player.writing { await Task.yield() }
+        }
+        print("Skipped occurrences do not qualify as natural completions.")
     }
 
     private static func verifyAlbumImport(_ library: Library, _ pcm: Data) throws {

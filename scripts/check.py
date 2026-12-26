@@ -75,6 +75,25 @@ def device_test_apps():
     source = Path("apple/Sources/App.swift").read_bytes()
     project = Path("apple/MPX.xcodeproj/project.pbxproj").read_text()
     require("Trial.swift" not in project, "test entry point in normal target")
+    helper = Path("apple/stage-test").resolve()
+    with TemporaryDirectory() as scratch:
+        test = Path(scratch)
+        project_path = test / "apple/MPX.xcodeproj/project.pbxproj"
+        project_path.parent.mkdir(parents=True)
+        config = Path("apple/Apple.xcconfig").read_text()
+        for filename, override in [
+            ("project", 'PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-local;'),
+            ("settings", 'PRODUCT_BUNDLE_IDENTIFIER[sdk=iphoneos*] = org.example.mpx-local')
+        ]:
+            project_path.write_text(project.replace("buildSettings = {};", "buildSettings = {" + override + "};")
+                                    if filename == "project" else project)
+            (test / "apple/Apple.xcconfig").write_text(config + (override if filename == "settings" else ""))
+            isolated = test / "apple/stage-test"
+            isolated.write_bytes(helper.read_bytes())
+            for flavor in ["short", "background"]:
+                rejection = subprocess.run(["sh", isolated, flavor, "device"], capture_output=True)
+                require(rejection.returncode == 1 and b"clean, unsigned" in rejection.stderr and
+                        not (test / "target").exists(), "test staging accepted local override")
     for case, target, sdk, entry in [("short", "simulator", "iphonesimulator", "Trial"),
                                      ("background", "device", "iphoneos", "BackgroundTrial")]:
         result = subprocess.run(["apple/stage-test", case, target], capture_output=True,
@@ -86,8 +105,10 @@ def device_test_apps():
             raise SystemExit(f"FAIL: unsigned {case} test build")
         root = Path(result.stdout.strip())
         require(root.resolve().parent == Path("target").resolve(), "test build outside target")
-        require((root / "apple/Sources/App.swift").read_bytes() ==
-                Path(f"apple/Tests/Device/{entry}.swift").read_bytes(), "wrong test entry point")
+        expected = Path(f"apple/Tests/Device/{entry}.swift").read_bytes()
+        if case == "short":
+            expected += Path("apple/Tests/Device/MeasuredOutput.swift").read_bytes()
+        require((root / "apple/Sources/App.swift").read_bytes() == expected, "wrong test entry point")
         app = root / "target/apple/derived/Build/Products" / ("Release-" + sdk) / "MPX.app"
         require(output("plutil", "-extract", "CFBundleIdentifier", "raw", app / "Info.plist") ==
                 f"org.example.mpx-test-{case}", "test bundle identity")

@@ -14,9 +14,20 @@ case "$1" in
     *) usage ;;
 esac
 case "$2" in
-    simulator|device) ;;
+    simulator) sdk=iphonesimulator ;;
+    device) sdk=iphoneos ;;
     *) usage ;;
 esac
+# Reject local target overrides before creating or copying a project.
+if [ -n "${XCODE_XCCONFIG_FILE:-}" ] ||
+    grep -Eq 'PRODUCT_BUNDLE_IDENTIFIER|DEVELOPMENT_TEAM|PROVISIONING_PROFILE|CODE_SIGN_IDENTITY' \
+        apple/MPX.xcodeproj/project.pbxproj ||
+    grep -Eq '^[[:space:]]*#include|DEVELOPMENT_TEAM|PROVISIONING_PROFILE|CODE_SIGN_IDENTITY' \
+        apple/Apple.xcconfig ||
+    [ "$(grep 'PRODUCT_BUNDLE_IDENTIFIER' apple/Apple.xcconfig)" != 'PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-local' ]; then
+    echo 'Use a clean, unsigned source checkout to stage tests.' >&2
+    exit 1
+fi
 mkdir -p target
 root=$(mktemp -d "$PWD/target/mpx-test-$1.XXXXXXXX")
 proj=MPX.xcodeproj
@@ -32,14 +43,18 @@ for file in Interface Library Output Player; do
     cp "apple/Sources/$file.swift" "$root/apple/Sources/"
 done
 cp "apple/Tests/Device/$entry.swift" "$root/apple/Sources/App.swift"
-# Do not reuse a developer's local bundle ID or silently append a second one.
-grep -Fxq 'PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-local' apple/Apple.xcconfig || {
-    echo 'Use a clean, unsigned source checkout to stage tests.' >&2
-    exit 1
-}
+if [ "$1" = short ]; then
+    cat apple/Tests/Device/MeasuredOutput.swift >> "$root/apple/Sources/App.swift"
+fi
 sed "s/^PRODUCT_BUNDLE_IDENTIFIER = .*/PRODUCT_BUNDLE_IDENTIFIER = org.example.mpx-test-$1/" \
     apple/Apple.xcconfig > "$root/apple/Apple.xcconfig"
 cd "$root"
 plutil -insert CFBundleDisplayName -string "MPX $1 test" apple/Info.plist
 apple/build "$2" >&2
+app="target/apple/derived/Build/Products/Release-$sdk/MPX.app"
+[ "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "org.example.mpx-test-$1" ] &&
+    [ ! -e "$app/embedded.mobileprovision" ] || {
+    echo 'Unexpected test bundle identity or profile. Do not install.' >&2
+    exit 1
+}
 printf '%s\n' "$root"
