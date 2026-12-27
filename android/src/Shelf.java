@@ -7,7 +7,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -74,6 +76,20 @@ final class Shelf {
     final ArrayList<Entry> entries = new ArrayList<>();
     Entry selected;
     int position;
+
+    // Compute once on restore or import, before filtering. A repeated title
+    // stays qualified even when a search leaves just one matching row.
+    IdentityHashMap<Track, String> libraryTitles() {
+        HashMap<String, Integer> counts = new HashMap<>();
+        for (Track track : tracks) counts.put(track.title, counts.getOrDefault(track.title, 0) + 1);
+        IdentityHashMap<Track, String> titles = new IdentityHashMap<>();
+        for (int i = 0; i < tracks.size(); i++) {
+            Track track = tracks.get(i);
+            titles.put(track, counts.get(track.title) > 1
+                    ? track.title + ", library item " + (i + 1) : track.title);
+        }
+        return titles;
+    }
 
     Shelf snapshot() {
         Shelf copy = new Shelf();

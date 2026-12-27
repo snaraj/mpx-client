@@ -111,6 +111,7 @@ struct Native {
         let silent = wave(16, silent: true)
         try verifyAlbumImport(library, silent)
         try await verifyTitleEdits(root, silent)
+        try await verifyLibraryNames(root, silent)
         try await verifyRemoval(root, silent)
         try await verifySavedQueue(root, silent)
         try await verifyQueueCapacity(root, silent)
@@ -443,6 +444,35 @@ struct Native {
         print("WAVE album import, source preservation, truncation, ambiguity and tag bounds passed.")
     }
 
+    private static func verifyLibraryNames(_ root: URL, _ silent: Data) async throws {
+        let library = Library(folder: root.appendingPathComponent("labels"))
+        try FileManager.default.createDirectory(at: library.folder, withIntermediateDirectories: false)
+        let file = root.appendingPathComponent("Quiet.wav")
+        try silent.write(to: file)
+        let tracks = try (0..<4).map { index in
+            let copy = try library.copy(file, available: Library.quota)
+            return Track(id: copy.id, title: index == 0 ? "Solo" : "Quiet",
+                         artist: index == 3 ? "Ridge" : "Inlet", album: "Fog",
+                         format: copy.format, bytes: copy.bytes)
+        }
+        try Library.Writer(library).save(Snapshot(version: 1, tracks: tracks, order: [],
+                                                 index: nil, position: 0))
+        let player = try await Player.open(library, output: TestOutput())
+        precondition(player.libraryName(tracks[0]) == "Solo")
+        precondition(player.tracks.map { player.libraryName($0) } ==
+                     ["Solo", "Quiet, library item 2", "Quiet, library item 3", "Quiet, library item 4"])
+        let filtered = player.catalog.filter("Ridge")
+        precondition(filtered.count == 1 && player.libraryName(filtered[0]) == "Quiet, library item 4")
+        let removed = await player.removeCopy(tracks[0])
+        precondition(removed && player.libraryName(tracks[3]) == "Quiet, library item 3")
+        player.enqueue(tracks[2])
+        player.enqueue(tracks[1], play: true)
+        player.pause()
+        while player.writing { await Task.yield() }
+        precondition(player.current?.track == tracks[1] && player.entries.map(\.track) == [tracks[2], tracks[1]])
+        print("PASS library action labels after restore, filtering, removal and selection")
+    }
+
     private static func verifyTitleEdits(_ root: URL, _ silent: Data) async throws {
         let files = FileManager.default
         let library = Library(folder: root.appendingPathComponent("titles"))
@@ -457,6 +487,8 @@ struct Native {
             precondition(player.tracks.count == 2)
             let a = player.tracks[0], b = player.tracks[1]
             precondition(a.id != b.id && player.catalog.filter("Harbor") == [a, b])
+            precondition(player.libraryName(a) == "Quiet Harbor, library item 1")
+            precondition(player.libraryName(b) == "Quiet Harbor, library item 2")
             player.enqueue(a)
             player.enqueue(b)
             player.enqueue(a, play: true)
@@ -474,6 +506,7 @@ struct Native {
             let edited = Track(id: a.id, title: "Silver Orchard", artist: a.artist,
                                album: a.album, format: a.format, bytes: a.bytes)
             precondition(player.catalog.filter("Harbor") == [b] && player.catalog.filter("Orchard") == [edited])
+            precondition(player.libraryName(edited) == edited.title && player.libraryName(b) == b.title)
             precondition(player.entries.map(\.id) == ids && player.entries.map(\.track) == [edited, b, edited])
             precondition(player.phase == .paused && player.current == player.entries[2])
             saved = Snapshot(version: 1, tracks: [edited, b], order: [1, 2, 1], index: 2, position: 0.25)
@@ -694,6 +727,7 @@ struct Native {
             await player.add([source, source, source])
             let a = player.tracks[0], b = player.tracks[1], unrelated = player.tracks[2]
             precondition(a.title == b.title && a.id != b.id)
+            precondition(player.libraryName(b) == b.title + ", library item 2")
             player.enqueue(a)
             player.enqueue(a)
             await wait(player)
@@ -726,6 +760,7 @@ struct Native {
             await attempt(player, a, true)
             remaining = Snapshot(version: 1, tracks: [b], order: [1], index: 0, position: 0.25)
             precondition(player.snapshot == remaining && !files.fileExists(atPath: store.file(a.id).path))
+            precondition(player.libraryName(b) == b.title)
             let accepted = await player.restoreQueue(player.queueRequest)
             precondition(!accepted && player.snapshot == remaining)
         }

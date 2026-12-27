@@ -8,6 +8,31 @@ struct Entry: Identifiable, Equatable {
     let track: Track
 }
 
+// Accessibility labels use the position in the full local library, never
+// the filtered result or queue. Track identity and displayed titles stay intact.
+private struct LibraryLabels {
+    private var first: [String: (UUID, Int)] = [:]
+    private var duplicate: [UUID: Int] = [:]
+
+    init(_ tracks: [Track] = []) {
+        for (index, track) in tracks.enumerated() { add(track, number: index + 1) }
+    }
+
+    mutating func add(_ track: Track, number: Int) {
+        if let (id, original) = first[track.title] {
+            duplicate[id] = original
+            duplicate[track.id] = number
+        } else {
+            first[track.title] = (track.id, number)
+        }
+    }
+
+    func name(_ track: Track) -> String {
+        guard let number = duplicate[track.id] else { return track.title }
+        return "\(track.title), library item \(number)"
+    }
+}
+
 private final class LocalQueue {
     let value: UInt64
     init(_ value: UInt64) { self.value = value }
@@ -38,6 +63,8 @@ final class Player {
     #endif
     private(set) var catalog = TrackCatalog()
     var tracks: [Track] { catalog.tracks }
+    private var labels = LibraryLabels()
+    func libraryName(_ track: Track) -> String { labels.name(track) }
     private(set) var entries: [Entry] = []
     private(set) var current: Entry?
     private(set) var phase = Phase.ready
@@ -71,6 +98,7 @@ final class Player {
         guard let saved else { return }
         if saved.removal != nil { removal = .retry(saved) }
         catalog = TrackCatalog(saved.tracks)
+        labels = LibraryLabels(saved.tracks)
         for (index, number) in saved.order.enumerated() {
             let id = mpx_enqueue(queue, number)
             guard id != 0 else { throw LocalError.session }
@@ -216,6 +244,7 @@ final class Player {
             return false
         }
         catalog.remove(at: index)
+        labels = LibraryLabels(tracks)
         handle = reduced
         refresh()
         if current == nil {
@@ -263,6 +292,7 @@ final class Player {
                     try library.copy(source, available: available)
                 }.value
                 catalog.append(track)
+                labels.add(track, number: tracks.count)
                 checkpoint()
             } catch { failed += 1 }
         }
@@ -275,6 +305,7 @@ final class Player {
     // metadata without stopping output or selecting another occurrence.
     func rename(_ track: Track, to draft: String) -> Bool {
         guard !editingBlocked, catalog.rename(track, to: draft) else { return false }
+        labels = LibraryLabels(tracks)
         refresh()
         checkpoint()
         return true

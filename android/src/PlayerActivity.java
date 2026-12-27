@@ -37,6 +37,7 @@ import android.widget.TextView;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -80,6 +81,7 @@ public final class PlayerActivity extends Activity {
                     if (isDestroyed() || isFinishing()) return;
                     storage = files;
                     shelf = saved;
+                    rows.titles = shelf.libraryTitles();
                     audio = new Playback(this, saved, main, this::changed);
                     build();
                     refresh();
@@ -192,6 +194,7 @@ public final class PlayerActivity extends Activity {
                     importing = false;
                     add.setEnabled(true);
                     shelf.tracks.add(track);
+                    rows.titles = shelf.libraryTitles();
                     say("Saved on this device.");
                     search.setText("");
                     showingQueue = false;
@@ -388,6 +391,7 @@ public final class PlayerActivity extends Activity {
 
     private final class Rows extends BaseAdapter {
         final ArrayList<Shelf.Track> visible = new ArrayList<>();
+        IdentityHashMap<Shelf.Track, String> titles;
         @Override public int getCount() { return showingQueue ? shelf.entries.size() : visible.size(); }
         @Override public Shelf.Track getItem(int i) {
             return showingQueue ? shelf.entries.get(i).track : visible.get(i);
@@ -466,9 +470,10 @@ public final class PlayerActivity extends Activity {
             caption.setText((current ? audio.phase().label : by) + "  ·  " + clock(track.duration));
             info.setSelected(current);
             if (row == null) {
-                info.setContentDescription("Details for " + track.title + ", " + by + ", " + clock(track.duration));
-                first.setContentDescription("Queue " + track.title);
-                second.setContentDescription("Play " + track.title);
+                String label = rows.titles.get(track);
+                info.setContentDescription("Details for " + label + ", " + by + ", " + clock(track.duration));
+                first.setContentDescription("Queue " + label);
+                second.setContentDescription("Play " + label);
             } else {
                 String item = "queue item " + (index + 1) + " of " + shelf.entries.size() + ", " + track.title;
                 info.setContentDescription("Play " + item + " from the beginning"

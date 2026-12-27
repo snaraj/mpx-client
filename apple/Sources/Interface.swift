@@ -676,6 +676,7 @@ struct Shelf: View {
     }
 
     @ViewBuilder private func row(_ track: Track) -> some View {
+        let name = player.libraryName(track)
         let layout = dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
                                                       : AnyLayout(HStackLayout(spacing: 4))
         layout {
@@ -684,6 +685,7 @@ struct Shelf: View {
                     Cover(track: track, library: player.library).frame(width: 56, height: 56)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(track.title).font(.headline).lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
+                            .accessibilityLabel(name)
                         Text(track.artist ?? "Artist unavailable").font(.subheadline)
                             .foregroundStyle(paper.opacity(0.8)).lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
                         Text(clock(track.format.seconds)).font(.caption.monospacedDigit()).foregroundStyle(citrus)
@@ -691,8 +693,8 @@ struct Shelf: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).help("Show recording, album and artist details")
             HStack(spacing: 4) {
-                Glyph.add.button("Queue \(track.title)") { player.enqueue(track) }
-                Glyph.play.button("Play \(track.title)", primary: true) { player.enqueue(track, play: true) }
+                Glyph.add.button("Queue \(name)") { player.enqueue(track) }
+                Glyph.play.button("Play \(name)", primary: true) { player.enqueue(track, play: true) }
             }
         }.padding(.vertical, 12)
         Divider()
@@ -726,6 +728,7 @@ struct Shelf: View {
             Text(value).font(.headline)
             ForEach(player.tracks.filter { $0[keyPath: field] == value }) { item in
                 Button(item.title) { sheet = .recording(item) }.buttonStyle(.plain)
+                    .accessibilityLabel(player.libraryName(item))
             }
         } else { Text("Unavailable in this copy") }
     }

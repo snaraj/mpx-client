@@ -40,6 +40,14 @@ fn main() -> io::Result<()> {
             3 => q.remove(entry),
             _ => q.advance(),
         };
+        if i == 2 {
+            // Two occurrences of copy one, second selected. Removing that
+            // copy from a snapshot must not change the live selection.
+            let snapshot = q.without_copy(Id::MIN, 3).unwrap();
+            assert!(snapshot.entries().is_empty() && snapshot.current().is_none());
+            assert_eq!(q.current(), Some(entry));
+            assert_eq!(q.entries().len(), 2);
+        }
         word(op)?;
         word(from)?;
         word(to)?;

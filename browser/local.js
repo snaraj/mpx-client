@@ -52,6 +52,20 @@ function matches(track, query) {
     return [track.title, track.album, track.artist].some(label => label.toLocaleLowerCase().includes(needle));
 }
 
+// Read the whole library on import. Filtering or grouping must never
+// renumber a copy or hide the fact that another track shares its title.
+function libraryIndex(tracks) {
+    const counts = new Map();
+    for (const {title} of tracks) counts.set(title, (counts.get(title) || 0) + 1);
+    const index = new Map();
+    tracks.forEach((track, position) => {
+        const title = counts.get(track.title) > 1
+            ? track.title + ", library item " + (position + 1) : track.title;
+        index.set(track, {position, title});
+    });
+    return index;
+}
+
 // Imported labels never change in a tab. Equal labels can belong to
 // different files, so compare the actual rows in display order.
 function sameShelf(previous, section, group, visible) {
@@ -206,4 +220,4 @@ class LocalDeck {
 }
 
 // Load as a classic script for local files. Node uses the same logic in tests.
-if (typeof module !== "undefined") module.exports = {LocalDeck, matches, recording, readBatch, sameShelf};
+if (typeof module !== "undefined") module.exports = {LocalDeck, matches, recording, readBatch, sameShelf, libraryIndex};
