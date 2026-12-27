@@ -68,10 +68,10 @@ public final class ShelfChecks {
 
     private static void libraryTitles() throws IOException {
         Shelf shelf = new Shelf();
-        Shelf.Track solo = new Shelf.Track(UUID.randomUUID(), "Solo", "", "", 44, 44100, 2, 1000);
-        Shelf.Track first = new Shelf.Track(UUID.randomUUID(), "Quiet", "Inlet", "Fog", 44, 44100, 2, 1000);
-        Shelf.Track second = new Shelf.Track(UUID.randomUUID(), "Quiet", "Inlet", "Fog", 44, 44100, 2, 1000);
-        Shelf.Track third = new Shelf.Track(UUID.randomUUID(), "Quiet", "Ridge", "Sun", 44, 44100, 2, 1000);
+        Shelf.Track solo = new Shelf.Track(UUID.randomUUID(), "Solo", "", "", 44, 44100, 2, 1000, null);
+        Shelf.Track first = new Shelf.Track(UUID.randomUUID(), "Quiet", "Inlet", "Fog", 44, 44100, 2, 1000, null);
+        Shelf.Track second = new Shelf.Track(UUID.randomUUID(), "Quiet", "Inlet", "Fog", 44, 44100, 2, 1000, null);
+        Shelf.Track third = new Shelf.Track(UUID.randomUUID(), "Quiet", "Ridge", "Sun", 44, 44100, 2, 1000, null);
         shelf.tracks.addAll(Arrays.asList(solo, first));
         check(shelf.libraryTitles().get(first).equals("Quiet"));
         shelf.tracks.addAll(Arrays.asList(second, third));
@@ -98,7 +98,7 @@ public final class ShelfChecks {
         for (int i = 0; i < names.length; i++) {
             Shelf.Track wav = source.tracks.get(i % 3);
             shelf.tracks.add(new Shelf.Track(i == 3 ? UUID.randomUUID() : wav.id,
-                    names[i], i == 1 ? "Ridge" : "Inlet", "", wav.bytes, wav.rate, wav.channels, wav.duration));
+                    names[i], i == 1 ? "Ridge" : "Inlet", "", wav.bytes, wav.rate, wav.channels, wav.duration, null));
             if (i == 2) check(shelf.libraryTitles().get(shelf.tracks.get(1)).equals(base + ", label 2"));
         }
         Shelf.Track target = shelf.tracks.get(1);
@@ -128,7 +128,7 @@ public final class ShelfChecks {
         }
         for (int n = 3; shelf.tracks.size() < Shelf.LIMIT; n++) {
             shelf.tracks.add(new Shelf.Track(UUID.randomUUID(), base + ", label " + n,
-                    "", "", 44, 44100, 2, 1000));
+                    "", "", 44, 44100, 2, 1000, null));
         }
         IdentityHashMap<Shelf.Track, String> labels = shelf.libraryTitles();
         check(labels.get(target).equals(base + ", label 499"));
@@ -268,12 +268,13 @@ public final class ShelfChecks {
         try {
             for (int i = 0; i < 3; i++) {
                 byte[] data = Files.readAllBytes(new File(args[0], "Field " + (i + 1) + ".wav").toPath());
-                Shelf.Track track = new Shelf.Track(UUID.randomUUID(), TITLES[i],
-                        i == 2 ? "Ridge" : "Paper Glass", i == 2 ? "Wind" : "Inlet",
-                        data.length, 44100, i % 2 + 1, (11 + i) * 1000);
-                shelf.tracks.add(track);
+                UUID id = UUID.randomUUID();
                 WavCopy format = WavCopy.save(new ByteArrayInputStream(data), data.length,
-                        Shelf.QUOTA, track.file(root));
+                        Shelf.QUOTA, new File(root, id + ".wav"));
+                Shelf.Track track = new Shelf.Track(id, TITLES[i],
+                        i == 2 ? "Ridge" : "Paper Glass", i == 2 ? "Wind" : "Inlet",
+                        data.length, 44100, i % 2 + 1, (11 + i) * 1000, format.pin());
+                shelf.tracks.add(track);
                 check(format.channels == track.channels && format.rate == track.rate);
                 check(Arrays.equals(data, Files.readAllBytes(track.file(root).toPath())));
                 DisplayTags parsed = DisplayTags.read(track.file(root));

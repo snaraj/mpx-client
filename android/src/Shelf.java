@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -16,6 +17,10 @@ import java.util.UUID;
 // Local UI state only. Object identity distinguishes repeated rows during a
 // session. The saved selected index distinguishes them after process death.
 final class Shelf {
+    private static final int LEGACY = 0x4d505801, PINNED = 0x4d505802;
+    // Zero-filled storage must never silently convert a digest into a legacy row.
+    private static final int LEGACY_ROW = 'L', HASHED_ROW = 1;
+    private static final byte[] UNVERIFIED = new byte[32];
     static final int LIMIT = 500;
     static final long MAX_FILE = 512L << 20;
     static final long QUOTA = 2L << 30;
@@ -26,9 +31,12 @@ final class Shelf {
         final String title, artist, album;
         final long bytes;
         final int rate, channels, duration;
+        private final byte[] sha256;
 
         Track(UUID id, String title, String artist, String album, long bytes,
-              int rate, int channels, int duration) throws IOException {
+              int rate, int channels, int duration, byte[] pin) throws IOException {
+            if (pin != null && pin.length != 32) throw new IOException();
+            sha256 = pin == null ? null : pin.clone();
             if (title.isEmpty() || !title.equals(clean(title)) || !artist.equals(clean(artist))
                     || !album.equals(clean(album)) || bytes < 44 || bytes > MAX_FILE
                     || rate < 8000 || rate > 192000 || channels < 1 || channels > 2
@@ -44,6 +52,8 @@ final class Shelf {
         }
 
         File file(File root) { return new File(root, id + ".wav"); }
+
+        boolean legacy() { return sha256 == null; }
 
         boolean matches(String lower) {
             return title.toLowerCase(Locale.ROOT).contains(lower)
@@ -142,7 +152,7 @@ final class Shelf {
     // Internal, bounded, versioned app checkpoint. No path or provider URI is stored.
     void write(OutputStream stream) throws IOException {
         DataOutputStream out = new DataOutputStream(stream);
-        out.writeInt(0x4d505801);
+        out.writeInt(PINNED);
         out.writeInt(tracks.size());
         for (Track t : tracks) {
             out.writeLong(t.id.getMostSignificantBits());
@@ -154,6 +164,9 @@ final class Shelf {
             out.writeInt(t.rate);
             out.writeInt(t.channels);
             out.writeInt(t.duration);
+            // A legacy row never acquires a pin by resaving the current disk contents.
+            out.writeByte(t.legacy() ? LEGACY_ROW : HASHED_ROW);
+            out.write(t.legacy() ? UNVERIFIED : t.sha256);
         }
         out.writeInt(entries.size());
         for (Entry entry : entries) out.writeInt(tracks.indexOf(entry.track));
@@ -164,7 +177,8 @@ final class Shelf {
 
     static Shelf read(InputStream stream, File root) throws IOException {
         DataInputStream in = new DataInputStream(stream);
-        if (in.readInt() != 0x4d505801) throw new IOException();
+        int version = in.readInt();
+        if (version != LEGACY && version != PINNED) throw new IOException();
         Shelf shelf = new Shelf();
         int count = in.readInt();
         if (count < 0 || count > LIMIT) throw new IOException();
@@ -173,7 +187,8 @@ final class Shelf {
         for (int i = 0; i < count; i++) {
             UUID id = new UUID(in.readLong(), in.readLong());
             Track track = new Track(id, in.readUTF(), in.readUTF(), in.readUTF(),
-                    in.readLong(), in.readInt(), in.readInt(), in.readInt());
+                    in.readLong(), in.readInt(), in.readInt(), in.readInt(),
+                    version == LEGACY ? null : readPin(in));
             File file = track.file(root);
             remaining -= track.bytes;
             if (remaining < 0 || !ids.add(id) || !file.isFile() || file.length() != track.bytes
@@ -195,6 +210,20 @@ final class Shelf {
             if (time >= shelf.selected.track.duration) throw new IOException();
         } else if (time != 0) throw new IOException();
         shelf.position = time;
+        // Reject malformed sessions and missing files before any full-file reads.
+        byte[] scratch = new byte[WavCopy.BUFFER];
+        for (Track track : shelf.tracks) {
+            if (!track.legacy()) WavCopy.verify(track.file(root), track.bytes, track.sha256, scratch);
+        }
         return shelf;
+    }
+
+    private static byte[] readPin(DataInputStream in) throws IOException {
+        int kind = in.readUnsignedByte();
+        byte[] pin = new byte[32];
+        in.readFully(pin);
+        if (kind == HASHED_ROW) return pin;
+        if (kind == LEGACY_ROW && Arrays.equals(pin, UNVERIFIED)) return null;
+        throw new IOException();
     }
 }
