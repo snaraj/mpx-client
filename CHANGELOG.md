@@ -6,6 +6,8 @@
   on Apple, Android and the local browser. Filtering keeps library numbers stable.
 - The Apple player now warns when removing a copy could prevent you
   from restoring your saved queue.
+- Add native Apple storage for one independently verified source playlist.
+  Local queue saves remain separate. Download and sync are still pending.
 - Recognize a remembered server on iPhone when its configuration still
   matches. Forget it offline. Every visit still requires approval.
 - Open **Connect** from the Apple player without disturbing a paused

@@ -51,6 +51,29 @@ uint32_t mpx_playlist_encode(uint64_t q, uint64_t selected, uint64_t frame,
 uint64_t mpx_playlist_restore(const uint8_t *data, uint32_t length, bool verified,
                               const mpx_local_copy *copies, uint32_t count, uint64_t *frame);
 
+// Source playlist backed by independently verified local WAVs. Supply a
+// trusted nonzero server key, exact library, playlist ID and revision.
+// Initialize all fields. Each length counts 1..64 ASCII letters, digits
+// or hyphens. Bytes past each length are ignored.
+typedef struct {
+    uint64_t server, revision;
+    uint8_t library_len, playlist_len, library[64], playlist[64];
+} mpx_playlist_source;
+typedef struct {
+    mpx_local_copy local;
+    uint8_t id_len, id[64];
+} mpx_source_copy;
+// Borrow all inputs for the call only. Apply the local restore buffer,
+// evidence and ownership rules above. Supply one mapping per distinct source
+// copy (1..500), with distinct local UUIDs and track numbers. Set verified
+// only after independently checking the exact record AND the ID-to-UUID
+// mapping for this selection. No listener access or automatic playback.
+// Returns a new queue and writes the paused frame (0 if unselected), or
+// returns zero and leaves *frame unchanged.
+uint64_t mpx_source_playlist_restore(const uint8_t *data, uint32_t length, bool verified,
+                                     const mpx_playlist_source *source,
+                                     const mpx_source_copy *copies, uint32_t count, uint64_t *frame);
+
 // Wave operations serialize on each handle independently. Close waits for
 // any operation using the reader. After close, stale handles fail. Close
 // cannot interrupt a read already in progress.

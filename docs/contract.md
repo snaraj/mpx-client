@@ -348,8 +348,9 @@ separate responsibilities.
 ### Reopening a paused playlist
 
 The [Rust record](../src/playlist_record.rs) lets a host reopen an ordered
-playlist without contacting its server. The Apple player uses this format for one local
-WAV queue. Storage of synchronized server playlists is still pending. No existing session or listener format changes.
+playlist without contacting its server. The Apple player uses this format for
+one local WAV queue. A separate Apple storage API can hold one prepared
+source playlist. Both paths leave session and listener formats unchanged.
 
 1. Call `playlist_record::encode` on a complete plan. Pass the zero-based
    occurrence index and the next source PCM frame, or no selection. Clear
@@ -394,3 +395,33 @@ resolves each unique copy. Both build and drop a queue. Repeated entries
 cost two bytes each after the first table entry. A list of all distinct
 copies pays for the index in addition to the table. Measurements exclude
 storage, media verification, audio and UI.
+
+### Apple storage for a prepared source playlist
+
+The host must already have permission to retain the recording and a trusted
+selection for this save. Keep the server key, library, playlist ID, revision,
+full record SHA-256 and the complete ordered mapping from source copy ID to
+local UUID independently of the stored file. Sort the mapping by ASCII copy
+ID, with each ID and UUID used once. Repeat entries in the playlist order
+only. Identical WAV bytes do not establish copy identity.
+
+Call `saveSourcePlaylist` with the current queue request, that selection, the
+portable record and the expected previous selection (nil for an empty slot).
+The writer verifies the media, resolves the playlist through Rust, discards
+the candidate handle and replaces a single private JSON file atomically.
+Its 224 KiB limit covers the mapping for 500 copies and a base64 record of
+up to 70,000 bytes. The ordinary saved queue has separate storage.
+
+On `restoreSourcePlaylist`, supply the independent selection again. The
+writer compares the entire binding, hashes each distinct WAV in 64 KiB
+blocks and checks the format. Rust validates the source and revision,
+reconstructs the order, and resolves the exact paused frame against the
+current library numbers. The working snapshot commits before playback
+state changes. Missing evidence, malformed storage or an unavailable
+copy prevents restoration. A corrupt slot also blocks replacement. Keep
+it for recovery instead of overwriting it as an empty slot.
+
+The native host tests use generated inputs. No download or authorization
+provider is wired into the player for this slot. The current listening
+profile has no playlist permission. A reconnect still requires a fresh
+comparison of the authorized row and prepared media.

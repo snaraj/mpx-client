@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import SwiftUI
 
 // Synthetic vectors only. All writable state lives in a fresh temporary folder.
@@ -114,6 +115,7 @@ struct Native {
         try await verifyLibraryNames(root, silent)
         try await verifyRemoval(root, silent)
         try await verifySavedQueue(root, silent)
+        try await verifySourcePlaylist(root, silent)
         try await verifyQueueCapacity(root, silent)
         let items = try ["Still Water", "Quiet Roads", "Last Light", "Cloud Study", "Night Window"].map { name in
             let url = root.appendingPathComponent(name + ".wav")
@@ -583,6 +585,22 @@ struct Native {
             let record = try Data(contentsOf: library.queueFile(false))
             print("Native queue copies=\(count) checked=\(count * silent.count) record=\(record.count) " +
                   "save=\(start.duration(to: middle)) restore=\(middle.duration(to: end))")
+
+            // Reuse the same MPXP and verified files to compare the two
+            // storage paths, including encoding the UUID map and disk I/O.
+            let binding = SourcePlaylist(server: 1, library: "local", id: "saved-queue", revision: 0,
+                                         digest: Data(SHA256.hash(data: record)),
+                                         copies: copies.map { .init(id: $0.id.uuidString, uuid: $0.id) }
+                                            .sorted { $0.id < $1.id })
+            let t0 = ContinuousClock.now
+            let stored = await player.saveSourcePlaylist(player.queueRequest, binding, record: record, replacing: nil)
+            let t1 = ContinuousClock.now
+            let replayed = await player.restoreSourcePlaylist(player.queueRequest, binding)
+            let t2 = ContinuousClock.now
+            precondition(stored && replayed && player.snapshot == snapshot && player.phase == .paused)
+            let envelope = try Data(contentsOf: library.sourceQueue)
+            print("Source playlist copies=\(count) bytes=\(envelope.count) " +
+                  "save=\(t0.duration(to: t1)) restore=\(t1.duration(to: t2))")
         }
     }
 
@@ -693,6 +711,144 @@ struct Native {
         let original = try Data(contentsOf: source), surviving = try Data(contentsOf: wav)
         precondition(original == silent && surviving == silent)
         print("Saved queue replacement, duplicate resume, file checks, stale actions and UUID remapping passed.")
+    }
+
+    private static func verifySourcePlaylist(_ root: URL, _ silent: Data) async throws {
+        let library = Library(folder: root.appendingPathComponent("source-playlist"))
+        try FileManager.default.createDirectory(at: library.folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        let file = root.appendingPathComponent("Offline.wav")
+        try silent.write(to: file)
+
+        // MPXP v1, server 7, library laKe, playlist mix, revision 9.
+        // A and B have identical bytes. Only the independent binding can
+        // detect an exchange of their local UUIDs.
+        let hash = SHA256.hash(data: silent).map { String(format: "%02x", $0) }.joined()
+        func fixture(frame: UInt64) -> Data {
+            var record = Data("MPXP\u{1}".utf8)
+            func put<T: FixedWidthInteger>(_ value: T) {
+                withUnsafeBytes(of: value.littleEndian) { record.append(contentsOf: $0) }
+            }
+            put(UInt64(7))
+            record.append(contentsOf: "\u{4}laKe\u{3}mix\u{3}\0Mix".utf8)
+            put(UInt64(9))
+            record.append(1)
+            put(UInt16(2))
+            put(frame)
+            put(UInt16(2))
+            for id in ["A", "B"] {
+                record.append(contentsOf: ("\u{1}" + id + hash).utf8)
+                put(UInt64(silent.count))
+            }
+            for value in [UInt16(3), 0, 1, 0] { put(value) }
+            return record
+        }
+
+        let prior = fixture(frame: 1000), record = fixture(frame: 1001)
+        let source: SourcePlaylist
+        let localBytes: Data, sourceBytes: Data
+        do {
+            let player = try await Player.open(library, output: TestOutput())
+            await player.add([file, file, file])
+            let a = player.tracks[1], b = player.tracks[2]
+            source = SourcePlaylist(server: 7, library: "laKe", id: "mix", revision: 9,
+                                    digest: Data(SHA256.hash(data: record)),
+                                    copies: [.init(id: "A", uuid: a.id), .init(id: "B", uuid: b.id)])
+            player.enqueue(b)
+            while player.writing { await Task.yield() }
+            let local = await player.saveQueue(player.queueRequest)
+            precondition(local)
+            localBytes = try Data(contentsOf: library.queueFile(false))
+            var old = source
+            old.digest = Data(SHA256.hash(data: prior))
+            let first = await player.saveSourcePlaylist(player.queueRequest, old, record: prior, replacing: nil)
+            let conflict = await player.saveSourcePlaylist(player.queueRequest, source, record: record, replacing: source)
+            precondition(first && !conflict)
+            var alias = old
+            alias.library = "la\u{212A}e"
+            precondition(alias == old)
+            let invalid = await player.saveSourcePlaylist(player.queueRequest, source, record: record, replacing: alias)
+            precondition(!invalid)
+            let token = player.queueRequest
+            let saved = await player.saveSourcePlaylist(token, source, record: record, replacing: old)
+            let stale = await player.restoreSourcePlaylist(token, source)
+            precondition(saved && !stale && player.snapshot.order == [3])
+            sourceBytes = try Data(contentsOf: library.sourceQueue)
+            // The old bytes are valid and the revision did not change. Only
+            // the independent digest distinguishes the two frame positions.
+            let rollback = await player.saveSourcePlaylist(player.queueRequest, source, record: prior, replacing: source)
+            let failed = await player.saveSourcePlaylist(player.queueRequest, source,
+                                                         record: record.dropLast(), replacing: source)
+            let retained = try Data(contentsOf: library.sourceQueue)
+            precondition(!rollback && !failed && retained == sourceBytes)
+            let removed = await player.removeCopy(player.tracks[0])
+            precondition(removed && player.rename(a, to: "Edited locally"))
+            while player.writing { await Task.yield() }
+        }
+
+        do {
+            let output = TestOutput()
+            let player = try await Player.open(library, output: output)
+            precondition(player.snapshot.order == [2])
+            func refuse(_ change: (inout SourcePlaylist) -> Void = { _ in }) async throws {
+                var candidate = source
+                change(&candidate)
+                let before = player.snapshot, ids = player.entries.map(\.id)
+                let ok = await player.restoreSourcePlaylist(player.queueRequest, candidate)
+                let disk = try library.restore()
+                precondition(!ok && !player.editingBlocked && player.entries.map(\.id) == ids)
+                precondition(player.snapshot == before && disk == before && output.starts.isEmpty)
+            }
+            try await refuse {
+                $0.copies[0].uuid = source.copies[1].uuid
+                $0.copies[1].uuid = source.copies[0].uuid
+            }
+            try await refuse { $0.copies.reverse() }
+            try await refuse { $0.digest[0] ^= 1 }
+            try await refuse { $0.server += 1 }
+            try await refuse { $0.library = "ridge" }
+            try await refuse { $0.library = "la\u{212A}e" }
+            try await refuse { $0.id = "other" }
+            try await refuse { $0.revision += 1 }
+            try sourceBytes.dropLast().write(to: library.sourceQueue, options: .atomic)
+            try await refuse()
+            let corrupt = try Data(contentsOf: library.sourceQueue)
+            let overwrite = await player.saveSourcePlaylist(player.queueRequest, source, record: record, replacing: nil)
+            let unchanged = try Data(contentsOf: library.sourceQueue)
+            precondition(!overwrite && unchanged == corrupt)
+            try sourceBytes.write(to: library.sourceQueue, options: .atomic)
+            let wav = library.file(source.copies[0].uuid)
+            var altered = silent
+            altered[altered.count - 1] ^= 1
+            try altered.write(to: wav, options: .atomic)
+            try await refuse()
+            try silent.write(to: wav, options: .atomic)
+
+            let restored = await player.restoreSourcePlaylist(player.queueRequest, source)
+            let disk = try library.restore()
+            precondition(restored && disk == player.snapshot && player.snapshot.order == [1, 2, 1])
+            precondition(player.snapshot.index == 2 && player.current?.track.title == "Edited locally")
+            precondition(player.phase == .paused && output.starts.isEmpty &&
+                         player.position == Format.time(frame: 1001, rate: 8000))
+        }
+        let output = TestOutput()
+        let player = try await Player.open(library, output: output)
+        precondition(player.snapshot.order == [1, 2, 1] && player.snapshot.index == 2)
+        precondition(player.phase == .paused && output.starts.isEmpty &&
+                     player.position == Format.time(frame: 1001, rate: 8000))
+        let removed = await player.removeCopy(player.tracks[0])
+        precondition(removed && player.snapshot.order == [1] && player.current == nil)
+        let before = player.snapshot
+        let missing = await player.restoreSourcePlaylist(player.queueRequest, source)
+        let disk = try library.restore()
+        precondition(!missing && disk == before && player.snapshot == before && output.starts.isEmpty)
+        let local = await player.restoreQueue(player.queueRequest)
+        let saved = try Data(contentsOf: library.queueFile(false))
+        let bound = try Data(contentsOf: library.sourceQueue)
+        let original = try Data(contentsOf: file)
+        precondition(local && player.entries.map(\.track.id) == [source.copies[1].uuid])
+        precondition(saved == localBytes && bound == sourceBytes && original == silent)
+        print("Offline playlist remapping, equal-byte copy identity, paused repeat and local queue isolation passed.")
     }
 
     private static func verifyRemoval(_ root: URL, _ silent: Data) async throws {

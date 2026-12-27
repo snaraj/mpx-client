@@ -121,6 +121,60 @@ static void reject_restore(const uint8_t *data, uint32_t length,
     assert(frame == 123);
 }
 
+static void check_source_playlist(uint8_t *data, uint32_t n, const mpx_local_copy *original) {
+    // Reuse the encoded duplicate selection with a different server and
+    // same-length library. Map the two original IDs to new local UUIDs.
+    assert(n > 19 && data[5] == 1 && data[13] == 5);
+    data[5] = 7;
+    memcpy(data + 14, "inlet", 5);
+    const mpx_playlist_source selected = {
+        .server = 7, .revision = 0, .library_len = 5, .playlist_len = 11,
+        .library = "inlet", .playlist = "saved-queue",
+    };
+    mpx_source_copy mapped[2] = {
+        {.local = local_copy(2, 20), .id_len = 36},
+        {.local = local_copy(4, 21), .id_len = 36},
+    };
+    memcpy(mapped[0].id, original[1].uuid, 36);
+    memcpy(mapped[1].id, original[0].uuid, 36);
+    mapped[1].id[36] = 'x'; // Outside the declared ID.
+    uint64_t frame = 123;
+    uint64_t q = mpx_source_playlist_restore(data, n, true, &selected, mapped, 2, &frame);
+    assert(q && frame == 99 && mpx_count(q) == 3);
+    assert(mpx_track_at(q, 0) == 4 && mpx_track_at(q, 1) == 2 && mpx_track_at(q, 2) == 2);
+    assert(mpx_current(q) == mpx_occurrence(q, 2));
+    mpx_queue_destroy(q);
+
+    frame = 123;
+    assert(!mpx_source_playlist_restore(data, n, false, &selected, mapped, 2, &frame));
+    assert(!mpx_source_playlist_restore(data, n, true, NULL, mapped, 2, &frame));
+    assert(!mpx_source_playlist_restore(data, n, true, &selected, NULL, 2, &frame));
+    assert(!mpx_source_playlist_restore(data, n, true, &selected, mapped, 2, NULL));
+    assert(!mpx_source_playlist_restore(data, n, true, &selected, mapped, 1, &frame));
+    assert(frame == 123);
+    for (unsigned fault = 0; fault < 13; ++fault) {
+        mpx_playlist_source source = selected;
+        mpx_source_copy bad[] = {mapped[0], mapped[1]};
+        switch (fault) {
+        case 0: source.server++; break;
+        case 1: source.revision++; break;
+        case 2: source.library[0] = 'I'; break;
+        case 3: source.playlist[0] = 'S'; break;
+        case 4: source.library_len = 0; break;
+        case 5: source.playlist_len = 65; break;
+        case 6: bad[1].id_len = 65; break;
+        case 7: memcpy(bad[1].id, bad[0].id, 36); break;
+        case 8: memcpy(bad[1].local.uuid, bad[0].local.uuid, 36); break;
+        case 9: bad[1].local.track = bad[0].local.track; break;
+        case 10: bad[1].local.bytes += 2; break;
+        case 11: bad[1].local.sha256[0] = 'b'; break;
+        case 12: bad[0].local.frames = 99; break;
+        }
+        assert(!mpx_source_playlist_restore(data, n, true, &source, bad, 2, &frame));
+        assert(frame == 123);
+    }
+}
+
 static void check_playlist(void) {
     static uint8_t data[70001], short_output[70000];
     static mpx_local_copy copies[501];
@@ -156,6 +210,7 @@ static void check_playlist(void) {
     assert(short_output[0] == 123);
     assert(mpx_playlist_encode(q, first, 99, copies, 2, short_output, n) == n);
     assert(!memcmp(data, short_output, n));
+    check_source_playlist(short_output, n, copies);
     mpx_local_copy remapped[] = {copies[1], copies[0]};
     remapped[0].track = 2;
     remapped[1].track = 4;

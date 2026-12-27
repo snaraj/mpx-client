@@ -243,6 +243,40 @@ struct Snapshot: Codable, Equatable, Sendable {
     }
 }
 
+// The download host supplies this binding independently on every operation.
+// A stored record alone cannot choose a server or map two byte-identical files.
+struct SourcePlaylist: Codable, Equatable, Sendable {
+    struct Copy: Codable, Equatable, Sendable {
+        var id: String
+        var uuid: UUID
+    }
+    var server: UInt64
+    var library: String
+    var id: String
+    var revision: UInt64
+    var digest: Data
+    var copies: [Copy]
+
+    // Swift String equality allows canonical Unicode equivalents. Validate
+    // both sides before comparing identifiers, including replacement guards.
+    fileprivate var valid: Bool {
+        func identifier(_ text: String) -> Bool {
+            (1...64).contains(text.utf8.count) && text.utf8.allSatisfy {
+                (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45
+            }
+        }
+        return server != 0 && identifier(library) && identifier(id) && revision < (1 << 53)
+            && digest.count == 32 && (1...Library.maxTracks).contains(copies.count)
+            && copies.allSatisfy { identifier($0.id) }
+            && Set(copies.map(\.uuid)).count == copies.count
+            && zip(copies, copies.dropFirst()).allSatisfy { $0.id < $1.id }
+    }
+
+    fileprivate func matches(_ record: Data) -> Bool {
+        (1...70_000).contains(record.count) && valid && Data(SHA256.hash(data: record)) == digest
+    }
+}
+
 struct Library: Sendable {
     static let maxTracks = 500
     static let maxBytes: Int64 = 512 * 1024 * 1024
@@ -265,6 +299,7 @@ struct Library: Sendable {
     func file(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".wav") }
     func cover(_ id: UUID) -> URL { folder.appendingPathComponent(id.uuidString + ".png") }
     var state: URL { folder.appendingPathComponent("session.json") }
+    var sourceQueue: URL { folder.appendingPathComponent("source-playlist.json") }
     var queueIndex: URL { folder.appendingPathComponent("saved-queue.json") }
     func queueFile(_ second: Bool) -> URL { folder.appendingPathComponent(second ? "queue-b" : "queue-a") }
 
@@ -493,32 +528,122 @@ struct Library: Sendable {
                     mpx_playlist_restore(input.bindMemory(to: UInt8.self).baseAddress, UInt32(data.count),
                                          true, copies, UInt32(copies.count), &frame)
                 }
-                guard raw != 0 else { throw LocalError.session }
-                var committed = false
-                defer { if !committed { mpx_queue_destroy(raw) } }
-                let order = (0..<mpx_count(raw)).map { mpx_track_at(raw, $0) }
-                let current = mpx_current(raw)
-                let index = order.indices.first { mpx_occurrence(raw, UInt64($0)) == current }
-                guard !order.isEmpty, order.allSatisfy({ $0 > 0 && $0 <= before.tracks.count }),
-                      index != nil || (current == 0 && frame == 0) else { throw LocalError.session }
-                var seconds = 0.0
-                if let index {
-                    let format = before.tracks[Int(order[index]) - 1].format
-                    seconds = Format.time(frame: frame, rate: format.rate)
-                    guard format.startFrame(at: seconds) == frame else { throw LocalError.session }
+                return try commitQueue(raw, frame, before) {
+                    try savedQueue(folder) == saved && library.read(path, limit: 70_000) == data
                 }
-                let next = Snapshot(version: 1, tracks: before.tracks, order: order, index: index, position: seconds)
-                guard try savedQueue(folder) == saved, try library.read(path, limit: 70_000) == data,
+            }
+        }
+
+        private func commitQueue(_ raw: UInt64, _ frame: UInt64, _ before: Snapshot,
+                                 unchanged: () throws -> Bool) throws -> (UInt64, Double) {
+            guard raw != 0 else { throw LocalError.session }
+            var committed = false
+            defer { if !committed { mpx_queue_destroy(raw) } }
+            let order = (0..<mpx_count(raw)).map { mpx_track_at(raw, $0) }
+            let current = mpx_current(raw)
+            let index = order.indices.first { mpx_occurrence(raw, UInt64($0)) == current }
+            guard !order.isEmpty, order.allSatisfy({ $0 > 0 && $0 <= before.tracks.count }),
+                  index != nil || (current == 0 && frame == 0) else { throw LocalError.session }
+            var seconds = 0.0
+            if let index {
+                let format = before.tracks[Int(order[index]) - 1].format
+                seconds = Format.time(frame: frame, rate: format.rate)
+                guard format.startFrame(at: seconds) == frame else { throw LocalError.session }
+            }
+            let next = Snapshot(version: 1, tracks: before.tracks, order: order, index: index, position: seconds)
+            guard try unchanged(), try library.restore() == before else { throw LocalError.session }
+            do {
+                try write(next)
+            } catch {
+                let disk = try? library.restore()
+                if disk == before { throw error }
+                guard disk == next else { throw LocalError.uncertainCommit }
+            }
+            committed = true
+            return (raw, seconds)
+        }
+
+        // The record and its complete mapping move together. Compare both with
+        // independent evidence, never with a digest obtained from this file.
+        private struct SourceSave: Codable, Equatable {
+            let source: SourcePlaylist
+            let record: Data
+            static let limit = 224 * 1024
+        }
+
+        private func sourceSave(_ folder: Int32) throws -> SourceSave? {
+            let path = library.sourceQueue
+            guard try identity(folder, path) != nil else { return nil }
+            guard let data = try library.read(path, limit: SourceSave.limit) else { throw LocalError.file }
+            let saved = try JSONDecoder().decode(SourceSave.self, from: data)
+            guard saved.source.matches(saved.record) else { throw LocalError.session }
+            return saved
+        }
+
+        private func openSource(_ saved: SourceSave, _ before: Snapshot, _ folder: Int32) throws -> (UInt64, UInt64) {
+            let source = saved.source
+            var selection = mpx_playlist_source()
+            selection.server = source.server
+            selection.revision = source.revision
+            selection.library_len = UInt8(source.library.utf8.count)
+            selection.playlist_len = UInt8(source.id.utf8.count)
+            withUnsafeMutableBytes(of: &selection.library) { $0.copyBytes(from: source.library.utf8) }
+            withUnsafeMutableBytes(of: &selection.playlist) { $0.copyBytes(from: source.id.utf8) }
+            let local = try localCopies(source.copies.map(\.uuid), before.tracks, folder)
+            let copies = zip(local, source.copies).map { wav, binding in
+                var copy = mpx_source_copy()
+                copy.local = wav
+                copy.id_len = UInt8(binding.id.utf8.count)
+                withUnsafeMutableBytes(of: &copy.id) { $0.copyBytes(from: binding.id.utf8) }
+                return copy
+            }
+            var frame: UInt64 = 0
+            let raw = saved.record.withUnsafeBytes { bytes in
+                mpx_source_playlist_restore(bytes.bindMemory(to: UInt8.self).baseAddress,
+                    UInt32(bytes.count), true, &selection, copies, UInt32(copies.count), &frame)
+            }
+            guard raw != 0 else { throw LocalError.session }
+            return (raw, frame)
+        }
+
+        func saveSourcePlaylist(_ before: Snapshot, _ source: SourcePlaylist, record: Data,
+                                replacing previous: SourcePlaylist?) throws {
+            try operation.withLock {
+                let folder = try lockedFolder()
+                defer { close(folder) }
+                guard !cleanupPending, before.version == 1, try library.restore() == before,
+                      source.matches(record), previous?.valid != false,
+                      try sourceSave(folder)?.source == previous
+                else { throw LocalError.session }
+                let saved = SourceSave(source: source, record: record)
+                let (raw, _) = try openSource(saved, before, folder)
+                mpx_queue_destroy(raw)
+                let data = try JSONEncoder().encode(saved)
+                guard data.count <= SourceSave.limit, try sourceSave(folder)?.source == previous,
                       try library.restore() == before else { throw LocalError.session }
                 do {
-                    try write(next)
+                    try data.write(to: library.sourceQueue, options: .atomic)
                 } catch {
-                    let disk = try? library.restore()
-                    if disk == before { throw error }
-                    guard disk == next else { throw LocalError.uncertainCommit }
+                    let disk: SourceSave?
+                    do { disk = try sourceSave(folder) }
+                    catch { throw LocalError.uncertainCommit }
+                    if disk?.source == previous { throw error }
+                    guard disk == saved else { throw LocalError.uncertainCommit }
                 }
-                committed = true
-                return (raw, seconds)
+            }
+        }
+
+        func restoreSourcePlaylist(_ before: Snapshot, _ expected: SourcePlaylist) throws -> (UInt64, Double) {
+            try operation.withLock {
+                let folder = try lockedFolder()
+                defer { close(folder) }
+                guard !cleanupPending, before.version == 1, try library.restore() == before,
+                      expected.valid, let saved = try sourceSave(folder), saved.source == expected
+                else { throw LocalError.session }
+                let (raw, frame) = try openSource(saved, before, folder)
+                return try commitQueue(raw, frame, before) {
+                    try sourceSave(folder) == saved
+                }
             }
         }
 
