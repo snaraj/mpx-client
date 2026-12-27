@@ -262,6 +262,11 @@ These build Rust first, then compile the selected Xcode target **unsigned**.
 The shared project links the matching archive under `target/` and contains
 no network fetch phase. Rebuild the relevant archive after Rust changes.
 
+The app icon is `apple/MPX.icon`. Open it in Icon Composer to see all six
+Home Screen looks. Its layers are flat shapes. The system adds light,
+shadow and glass, so keep painted highlights out of them. His colors,
+sources and origin are on [the wizard's page](https://github.com/snaraj/mpx/blob/main/docs/icon.md) in MPX.
+
 For a local device installation, open `apple/MPX.xcodeproj` in Xcode. The
 owner controls account sign-in, development team selection, trust and
 Developer Mode. Use a free local development team where supported. Set a

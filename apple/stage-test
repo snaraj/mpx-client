@@ -42,6 +42,7 @@ for module in apple apple/stream stream; do
 done
 cp include/mpx_client.h "$root/include/"
 cp apple/build apple/Info.plist "$root/apple/"
+cp -R apple/MPX.icon "$root/apple/"
 cp "apple/$proj/project.pbxproj" "$root/apple/$proj/"
 cp "apple/$proj/$scheme/MPX.xcscheme" "$root/apple/$proj/$scheme/"
 for file in Interface Library LocalFLAC Output Player ListenerProbe ListenerStream ListenerCatalog ListenerPlayer ListenerAccess ListenerReceipt ListenerTransport ListenerConnect ListenerBookmark; do
