@@ -57,8 +57,8 @@ fn png(bytes: &[u8]) -> Option<()> {
             if name != b"IHDR" || size != 13 || !matches!(data[8..], [8, 2 | 6, 0, 0, 0]) {
                 return None;
             }
-            for field in data[..8].chunks_exact(4) {
-                if !(1..=4096).contains(&u32::from_be_bytes(field.try_into().ok()?)) {
+            for field in data[..8].as_chunks::<4>().0 {
+                if !(1..=4096).contains(&u32::from_be_bytes(*field)) {
                     return None;
                 }
             }
