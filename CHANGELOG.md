@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Recognize a remembered server on iPhone when its configuration still
+  matches. Forget it offline. Every visit still requires approval.
 - Open **Connect** from the Apple player without disturbing a paused
   local queue. A private, single-use approval can authorize an explicitly
   selected read-only library. Standard builds have no server configured.

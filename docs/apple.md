@@ -156,8 +156,16 @@ Pause local playback and finish any pending edits. Choose **Connect**.
 Standard builds show **No server configured**. Use **Back to library**
 to return to the local player. Opening the screen sends nothing.
 
-In an authorized private iPhone test build, choose the displayed server
-and tap **Request approval**. After the operator approves the request,
+In an authorized private iPhone test build, select the displayed server.
+**Remember server** is optional. Next time you open **Connect**, the
+saved marker appears only if both the server name and its approval key
+still match. MPX stores a fingerprint on this device. It cannot use that
+marker to connect or approve a visit. If the configuration changes, the
+old choice appears as unavailable. Use **Forget server** to remove the
+choice offline, even without a configured server. This leaves server
+access and your local queue unchanged.
+
+Tap **Request approval**. After the operator approves the request,
 choose **Check approval**. Check the selected library and expiry before
 choosing **Connect and browse**. Select a recording to start listening.
 This session can read audio and browse one library. It cannot change the

@@ -30,11 +30,12 @@ struct ListenerHome: View {
 }
 
 /// A visit has one source choice, one approval and at most one connection.
-/// No operation is launched by rendering a screen or receiving a receipt.
+/// Rendering a screen can read a local preference but never requests access.
 @MainActor @Observable
 final class ListenerVisit: Identifiable {
     let local: Player
-    let access = ListenerAccess()
+    let access: ListenerAccess
+    let bookmark: ListenerBookmark
     let remote = ListenerPlayer()
     private(set) var selected: String?
     private(set) var browsing = false
@@ -43,7 +44,12 @@ final class ListenerVisit: Identifiable {
     private var ended = false
     @ObservationIgnored private var work: Task<Void, Never>?
 
-    init(_ local: Player) { self.local = local }
+    init(_ local: Player) {
+        self.local = local
+        let access = ListenerAccess()
+        self.access = access
+        bookmark = ListenerBookmark(configured: access.bookmark)
+    }
 
     func choose(_ host: String) {
         guard !ended, selected == nil, access.host == host else { return }
@@ -100,6 +106,7 @@ final class ListenerVisit: Identifiable {
         ended = true
         work?.cancel()
         work = nil
+        bookmark.close()
         remote.stop()
         access.cancel()
         local.leaveListener()
@@ -126,6 +133,7 @@ struct ListenerConnect: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         Text("Listen from a server").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        if visit.selected == nil { savedChoice }
                         if let host = visit.access.host {
                             if let selected = visit.selected {
                                 label("Selected server", selected)
@@ -136,11 +144,13 @@ struct ListenerConnect: View {
                                 Button { visit.choose(host) } label: {
                                     VStack(alignment: .leading, spacing: 10) {
                                         Text(verbatim: host).font(.headline)
-                                        Text("Select server").font(.subheadline.bold()).foregroundStyle(citrus)
+                                        Text(visit.bookmark.state == .saved ? "Select saved server" : "Select server")
+                                            .font(.subheadline.bold()).foregroundStyle(citrus)
                                     }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
                                         .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
                                         .contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityIdentifier("listener.choose")
+                                .disabled(visit.bookmark.state == .idle || visit.bookmark.state == .working)
                             }
                         } else {
                             Text("No server configured").font(.title2.bold()).foregroundStyle(citrus)
@@ -153,6 +163,9 @@ struct ListenerConnect: View {
             }
         }
         .foregroundStyle(paper).tint(citrus).background(ink.ignoresSafeArea()).preferredColorScheme(.dark)
+        #if os(iOS)
+        .onAppear { visit.bookmark.load() }
+        #endif
         .onChange(of: scene) { if scene != .active { close() } }
         #if os(macOS)
         .frame(minWidth: 300, idealWidth: 390, minHeight: 380, idealHeight: 510)
@@ -170,11 +183,50 @@ struct ListenerConnect: View {
         Text("Approval unavailable. Return to your library and choose the server again for a fresh request.")
     }
 
+    @ViewBuilder private var savedChoice: some View {
+        switch visit.bookmark.state {
+        case .idle, .closed: EmptyView()
+        case .working: ProgressView("Checking server choice")
+        case .empty, .forgotten:
+            if visit.bookmark.state == .forgotten {
+                Text("Server choice removed from this device.")
+                    .accessibilityIdentifier("bookmark.removed")
+            }
+            if visit.selected != nil {
+                Text("Mark this server so you can recognize it next time. Each visit needs approval.")
+                preference("Remember server", id: "bookmark.save", visit.bookmark.remember)
+            }
+        case .saved, .different, .unavailable:
+            switch visit.bookmark.state {
+            case .saved:
+                Text("Saved on this device · Approval required").font(.headline)
+                    .accessibilityIdentifier("bookmark.saved")
+            case .different:
+                Text("The saved server is unavailable in this configuration.")
+            default:
+                Text("Could not verify the saved server choice.")
+            }
+            Text("Forgetting removes the choice here. It does not revoke access on the server.")
+            preference("Forget server", id: "bookmark.forget", visit.bookmark.forget)
+        }
+    }
+
+    private func preference(_ title: String, id: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Text(title).font(.headline).foregroundStyle(citrus)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier(id)
+    }
+
     @ViewBuilder private var actions: some View {
         switch visit.access.state {
         case .idle:
             Text("Request read-only access for one session. You choose when to connect and what to play.")
             action("Request approval", id: "listener.request", visit.request)
+                .disabled(visit.bookmark.state == .working)
+            savedChoice
         case .preparing:
             ProgressView("Preparing request")
         case .waiting:

@@ -112,6 +112,9 @@ final class ListenerAccess {
     private(set) var state = State.idle
     private(set) var receipt: ListenerReceipt?
     var host: String? { policy?.host }
+    var bookmark: ServerBookmark? {
+        policy.map { ServerBookmark(host: $0.host, approval: $0.approval) }
+    }
 
     func request() async {
         guard state == .idle, policy != nil else { return }
