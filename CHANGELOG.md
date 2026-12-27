@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Allow an approved Apple listening session to open when the system repeats
+  a matching certificate request. Send the client identity only once.
 - Check newly saved Android recordings for changes when reopening the
   library. Older recordings remain available and show “Unverified copy”.
 - Preview a selected local stereo FLAC up to 32 MiB in Apple builds with

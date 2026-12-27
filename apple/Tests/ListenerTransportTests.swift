@@ -34,23 +34,7 @@ enum ListenerTransportTests {
         let epoch = UInt64(wallNow.timeIntervalSince1970)
         let live = ListenerLifetime(issued: epoch, expires: epoch + 100,
                                     anchor: wallNow, start: .now)!
-        for interruption in 0...3 {
-            let gate = ListeningHandshake(live)
-            gate.begin(until: ContinuousClock.now.advanced(by: .seconds(10)))
-            if interruption == 0 { gate.close() }
-            precondition(gate.verify(true) == (interruption > 0))
-            if interruption == 1 { gate.close() }
-            precondition(gate.present() == (interruption > 1))
-            if interruption == 2 { gate.close() }
-            precondition(gate.finish() == (interruption > 2))
-            precondition(!gate.present() && !gate.finish())
-        }
-        let late = ListeningHandshake(live)
-        late.begin(until: .now)
-        precondition(!late.verify(true) && !late.present())
-        let wrong = ListeningHandshake(live)
-        wrong.begin(until: live.end)
-        precondition(!wrong.present() && !wrong.verify(true))
+        checkHandshakes(live)
 
         func admit(_ operation: ListenerRequest.Step, _ body: String, _ limit: Int) -> ListenerRequest? {
             ListenerRequest(Data((body + "\n").utf8), limit: limit, session: 2, step: operation)
@@ -97,5 +81,155 @@ enum ListenerTransportTests {
             precondition(parser.state == (accepted ? .awaitingSession : .rejected))
         }
         print("PASS exact listening scopes, command order, shape, limits and exclusive deadlines")
+    }
+
+    private struct Evidence: ListeningChallenge {
+        let peer: Int?
+        let parameters: Int?
+
+        func samePeer(as other: Self) -> Bool { peer != nil && peer == other.peer }
+        func sameParameters(as other: Self) -> Bool { parameters != nil && parameters == other.parameters }
+    }
+
+    private static func checkHandshakes(_ live: ListenerLifetime) {
+        typealias Gate = ListeningHandshake<Evidence>
+        enum Reply { case identity, empty, refused }
+        let first = Evidence(peer: 1, parameters: 2)
+        let matching = Evidence(peer: 1, parameters: 2)
+        let changedPeer = Evidence(peer: 3, parameters: 2)
+        let missingPeer = Evidence(peer: nil, parameters: 2)
+
+        // An accepted repeat and a terminal refusal both complete with no identity.
+        // Check the return value separately and require exactly one completion.
+        func expect(_ gate: Gate, _ evidence: Evidence, _ reply: Reply, current: () -> Bool = { true }) {
+            var supplied = [Bool]()
+            let accepted = gate.respond(evidence, current: current) { supplied.append($0) }
+            precondition(accepted == (reply != .refused) && supplied == [reply == .identity])
+        }
+        func started() -> Gate {
+            let gate = Gate(live)
+            gate.begin(until: live.end)
+            return gate
+        }
+        func verified(responses: Int = 0) -> Gate {
+            let gate = started()
+            precondition(gate.verify(true))
+            if responses >= 1 { expect(gate, first, .identity) }
+            if responses == 2 { expect(gate, matching, .empty) }
+            return gate
+        }
+        func terminal(_ gate: Gate) {
+            precondition(!gate.finish { matching })
+            expect(gate, first, .refused)
+            gate.begin(until: live.end)
+            precondition(!gate.verify(true))
+        }
+
+        for count in 1...2 {
+            let ready = verified(responses: count)
+            precondition(ready.finish { matching })
+            terminal(ready)
+
+            let canceled = verified(responses: count)
+            canceled.close()
+            terminal(canceled)
+
+            let late = verified(responses: count)
+            precondition(!late.verify(true))
+            terminal(late)
+
+            for evidence in [nil, missingPeer, changedPeer] {
+                let gate = verified(responses: count)
+                precondition(!gate.finish { evidence })
+                terminal(gate)
+            }
+            let closing = verified(responses: count)
+            precondition(!closing.finish {
+                closing.close()
+                return matching
+            })
+            terminal(closing)
+        }
+
+        for evidence in [changedPeer, missingPeer, Evidence(peer: 1, parameters: nil),
+                         Evidence(peer: 1, parameters: 3), Evidence(peer: nil, parameters: nil)] {
+            let gate = verified(responses: 1)
+            expect(gate, evidence, .refused)
+            terminal(gate)
+        }
+        let third = verified(responses: 2)
+        expect(third, matching, .refused)
+        terminal(third)
+
+        // Losing eligibility on either side of a comparison must prevent release.
+        // Reentrant callbacks must invalidate the operation already in progress.
+        for prior in 0...1 {
+            for failure in 1...2 {
+                let gate = verified(responses: prior)
+                var calls = 0
+                expect(gate, matching, .refused) {
+                    calls += 1
+                    return calls != failure
+                }
+                precondition(calls == failure)
+                terminal(gate)
+            }
+            let canceled = verified(responses: prior)
+            var calls = 0
+            expect(canceled, matching, .refused) {
+                calls += 1
+                if calls == 2 { canceled.close() }
+                return true
+            }
+            precondition(calls == 2)
+            terminal(canceled)
+
+            let early = verified(responses: prior)
+            expect(early, matching, .refused) {
+                precondition(!early.finish { first })
+                return true
+            }
+            terminal(early)
+
+            // The outer completion already got its answer. A nested challenge
+            // gets no identity and neither call can advance the handshake.
+            let nested = verified(responses: prior)
+            var answers = [Bool]()
+            let advanced = nested.respond(matching, current: { true }) { supplied in
+                answers.append(supplied)
+                expect(nested, matching, .refused)
+            }
+            precondition(!advanced && answers == [prior == 0])
+            terminal(nested)
+        }
+
+        let expired = Gate(live)
+        expired.begin(until: .now)
+        precondition(!expired.verify(true))
+        terminal(expired)
+        let earlyVerify = Gate(live)
+        precondition(!earlyVerify.verify(true))
+        earlyVerify.begin(until: live.end)
+        precondition(!earlyVerify.verify(true))
+        let restarted = started()
+        restarted.begin(until: live.end)
+        precondition(!restarted.verify(true))
+        let untrusted = started()
+        precondition(!untrusted.verify(false) && !untrusted.verify(true))
+        let duplicate = verified()
+        precondition(!duplicate.verify(true))
+        expect(duplicate, first, .refused)
+        let beforeVerification = started()
+        expect(beforeVerification, first, .refused)
+        precondition(!beforeVerification.verify(true))
+        let beforeChallenge = verified()
+        precondition(!beforeChallenge.finish { matching })
+        expect(beforeChallenge, first, .refused)
+        let beforeTrust = started()
+        beforeTrust.close()
+        precondition(!beforeTrust.verify(true))
+        let beforeRelease = verified()
+        beforeRelease.close()
+        expect(beforeRelease, first, .refused)
     }
 }
