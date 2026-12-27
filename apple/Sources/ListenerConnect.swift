@@ -34,7 +34,10 @@ final class PreviewPlayer: Identifiable {
         self.local = local
         self.output = output
         #if os(iOS)
-        disruptions = AudioDisruptions { [weak self] in self?.receive($0) }
+        // A digital-only output never owns the system audio session.
+        if output is Output {
+            disruptions = AudioDisruptions { [weak self] in self?.receive($0) }
+        }
         #endif
     }
 
@@ -150,6 +153,7 @@ final class PreviewPlayer: Identifiable {
 
     private func releaseSession() {
         #if os(iOS)
+        guard output is Output else { return }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
     }
