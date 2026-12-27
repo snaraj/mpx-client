@@ -27,6 +27,13 @@ enum AppIcon: String, CaseIterable, Identifiable {
     let current: () -> String?
     let change: (String?) async throws -> Void
 
+    /// Ask for an icon. The answer is the one really in use, also after a refusal.
+    func choose(_ icon: AppIcon) async -> (used: AppIcon, failed: Bool) {
+        var failed = false
+        do { try await change(icon.file) } catch { failed = true }
+        return (AppIcon(file: current()), failed)
+    }
+
     static var device: IconSystem? {
         #if os(iOS)
         let app = UIApplication.shared
@@ -94,8 +101,7 @@ struct AppSettings: View {
     private func choose(_ icon: AppIcon) async {
         guard !changing, icon != used else { return }
         changing = true
-        do { try await icons.change(icon.file); failed = false } catch { failed = true }
-        used = AppIcon(file: icons.current())
+        (used, failed) = await icons.choose(icon)
         changing = false
     }
 }

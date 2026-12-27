@@ -78,7 +78,7 @@ struct Native {
             ListenerTransportTests.run()
         }
         try await ListenerBookmarkTests.presentation()
-        iconChecks()
+        await iconChecks()
         try await ListenerStreamTests.run()
         try verifySeekInput()
         WaveSeriesTests.run()
@@ -1419,7 +1419,7 @@ struct Native {
 
     /// The system may refuse a change or keep a name from another version. The
     /// drawing has to be whole, or Settings would show an empty tile.
-    @MainActor private static func iconChecks() {
+    @MainActor private static func iconChecks() async {
         precondition(AppIcon.allCases.map(\.rawValue) ==
             ["Cobalt", "Night", "Silver", "Graphite", "Amethyst", "Ultraviolet"])
         precondition(AppIcon.cobalt.file == nil && AppIcon.night.file == "Night")
@@ -1430,7 +1430,16 @@ struct Native {
         let corners = pictures.map { [$0.first!, $0.last!] }
         precondition(corners[0] == [0xd5, 0xcb] && corners[1] == [0x0d, 0x17], "Sky of Cobalt and Night")
         precondition(IconSystem.device == nil, "A Mac has no Home Screen")
-        print("Six icons: names, unknown names and drawings passed.")
+        var file: String? = "Silver", refuse = false
+        let icons = IconSystem(current: { file }, change: { if refuse { throw LocalError.busy }; file = $0 })
+        for icon in [AppIcon.graphite, .cobalt, .night] {
+            let answer = await icons.choose(icon)
+            precondition(answer.used == icon && !answer.failed && file == icon.file)
+        }
+        refuse = true
+        let refused = await icons.choose(.silver)
+        precondition(refused.used == .night && refused.failed, "After a refusal Settings must keep the icon in use")
+        print("Six icons: names, unknown names, drawings, choice and refusal passed.")
     }
 
     private static func capture<V: View>(_ view: V, _ name: String, _ width: CGFloat = 430,
