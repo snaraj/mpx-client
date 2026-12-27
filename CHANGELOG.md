@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Distinguish same-title recordings in accessible Play and Queue labels
+  on Apple, Android and the local browser. Filtering keeps library numbers stable.
 - The Apple player now warns when removing a copy could prevent you
   from restoring your saved queue.
 - Recognize a remembered server on iPhone when its configuration still

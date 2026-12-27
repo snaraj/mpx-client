@@ -2,6 +2,7 @@
 
 const $ = id => document.getElementById(id);
 const tracks = [];
+let library = libraryIndex(tracks);
 const views = [...$("views").children];
 const dialog = $("panel");
 let showingQueue = false;
@@ -38,7 +39,7 @@ function control(name, label, action) {
 
 function cover(track) {
     const print = element("span");
-    print.className = ["cover", "cover mint", "cover coral"][tracks.indexOf(track) % 3];
+    print.className = ["cover", "cover mint", "cover coral"][library.get(track).position % 3];
     print.setAttribute("aria-hidden", "true");
     return print;
 }
@@ -218,13 +219,16 @@ function details(track) {
 function trackRow(track) {
     const row = element("div");
     row.className = "row";
+    const {title} = library.get(track);
+    const subtitle = info(track);
     const button = element("button");
     button.className = "description";
     button.title = "Track details";
-    button.append(cover(track), label(track, info(track)));
+    if (title !== track.title) button.setAttribute("aria-label", "Details for " + title + ", " + subtitle);
+    button.append(cover(track), label(track, subtitle));
     button.onclick = () => details(track);
-    const add = control("add", "Queue " + track.title, () => enqueue(track, false));
-    const play = control("play", "Play " + track.title, () => enqueue(track, true));
+    const add = control("add", "Queue " + title, () => enqueue(track, false));
+    const play = control("play", "Play " + title, () => enqueue(track, true));
     play.classList.add("primary");
     row.append(button, add, play);
     return row;
@@ -294,6 +298,8 @@ async function addFiles(selection) {
         const {accepted, skipped} = batch;
         if (accepted.length) {
             tracks.push(...accepted);
+            library = libraryIndex(tracks);
+            renderedShelf = null;
             showQueue(false);
             browse("Tracks");
         }

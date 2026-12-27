@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {readFileSync} = require("node:fs");
 const {join} = require("node:path");
-const {LocalDeck, recording, matches, readBatch, sameShelf} = require("./local.js");
+const {LocalDeck, recording, matches, readBatch, sameShelf, libraryIndex} = require("./local.js");
 
 test("each view control and inline icon resolves to one distinct element", () => {
     const html = readFileSync(join(__dirname, "index.html"), "utf8");
@@ -110,6 +110,29 @@ function bench() {
     }, () => {});
     return {deck, live};
 }
+
+test("same-title actions use library positions across imports, filters and queue edits", async () => {
+    const file = silence("Inlet - Fog - Quiet.wav");
+    const {accepted: tracks} = await readBatch([silence("Solo.wav"), file], []);
+    assert.equal(libraryIndex(tracks).get(tracks[1]).title, "Quiet");
+    tracks.push(...(await readBatch([file, silence("Ridge - Sun - Quiet.wav")], tracks)).accepted);
+    const index = libraryIndex(tracks);
+    const names = query => tracks.filter(track => matches(track, query)).map(track => index.get(track).title);
+    assert.deepEqual(names(""), ["Solo", "Quiet, library item 2", "Quiet, library item 3", "Quiet, library item 4"]);
+    assert.deepEqual(names("fog"), ["Quiet, library item 2", "Quiet, library item 3"]);
+    assert.deepEqual(names("ridge"), ["Quiet, library item 4"]);
+    const {deck} = bench();
+    const a = deck.append(tracks[2]);
+    const b = deck.append(tracks[1]);
+    const c = deck.append(tracks[2]);
+    deck.select(c, false);
+    deck.move(c, -1);
+    assert.equal(deck.current, c);
+    [a, c, b].forEach((entry, i) => assert.equal(deck.entries[i], entry));
+    assert.deepEqual(deck.entries.map(entry => index.get(entry.track).position), [2, 2, 1]);
+    assert.deepEqual(tracks.map(track => track.title), ["Solo", "Quiet", "Quiet", "Quiet"]);
+    deck.stop();
+});
 
 test("a repeated track keeps its own cursor and order, including across a paused Next", async () => {
     const {deck, live} = bench();

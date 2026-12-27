@@ -65,6 +65,31 @@ public final class ShelfChecks {
         System.out.println("Duplicate resume, title/artist/album matches, missing copy and invalid checkpoints passed.");
     }
 
+    private static void libraryTitles() throws IOException {
+        Shelf shelf = new Shelf();
+        Shelf.Track solo = new Shelf.Track(UUID.randomUUID(), "Solo", "", "", 44, 44100, 2, 1000);
+        Shelf.Track first = new Shelf.Track(UUID.randomUUID(), "Quiet", "Inlet", "Fog", 44, 44100, 2, 1000);
+        Shelf.Track second = new Shelf.Track(UUID.randomUUID(), "Quiet", "Inlet", "Fog", 44, 44100, 2, 1000);
+        Shelf.Track third = new Shelf.Track(UUID.randomUUID(), "Quiet", "Ridge", "Sun", 44, 44100, 2, 1000);
+        shelf.tracks.addAll(Arrays.asList(solo, first));
+        check(shelf.libraryTitles().get(first).equals("Quiet"));
+        shelf.tracks.addAll(Arrays.asList(second, third));
+        IdentityHashMap<Shelf.Track, String> titles = shelf.libraryTitles();
+        check(titles.get(solo).equals("Solo"));
+        check(first.matches("fog") && second.matches("fog") && !third.matches("fog"));
+        check(titles.get(first).equals("Quiet, library item 2"));
+        check(titles.get(second).equals("Quiet, library item 3"));
+        check(!first.matches("ridge") && !second.matches("ridge") && third.matches("ridge"));
+        check(titles.get(third).equals("Quiet, library item 4"));
+        Shelf.Entry a = shelf.append(second);
+        Shelf.Entry b = shelf.append(first);
+        Shelf.Entry c = shelf.append(second);
+        check(a != c && shelf.select(c) && shelf.move(c, 1));
+        check(shelf.selected == c && shelf.entries.equals(Arrays.asList(a, c, b)));
+        check(c.track == second && b.track == first && c.track.title.equals("Quiet"));
+        System.out.println("Duplicate action titles, filters and queue selection passed.");
+    }
+
     private static void delayedActivation(Shelf shelf) {
         Foreground foreground = new Foreground();
         Shelf.Entry first = shelf.append(shelf.tracks.get(0));
@@ -213,6 +238,7 @@ public final class ShelfChecks {
                     tags(root, data);
                 }
             }
+            libraryTitles();
             delayedActivation(shelf.snapshot());
             oracle(shelf.snapshot());
             restore(shelf, root);
