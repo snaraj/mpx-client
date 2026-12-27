@@ -617,20 +617,29 @@ struct Native {
         }
         func restore(_ player: Player, succeeds: Bool) async throws {
             let before = player.snapshot
+            let ids = player.entries.map(\.id)
             let ok = await player.restoreQueue(player.queueRequest)
             let disk = try library.restore()
             precondition(ok == succeeds && disk == player.snapshot && !player.editingBlocked)
-            if !ok { precondition(player.snapshot == before) }
+            if !ok { precondition(player.snapshot == before && player.entries.map(\.id) == ids) }
         }
 
         // The source and both referenced copies are byte-identical.
         do {
             let sampling = TestOutput()
             let player = try await Player.open(library, output: sampling)
+            let empty = await player.restoreQueue(player.queueRequest)
+            let session = try library.restore()
+            precondition(!empty && session == nil && player.entries.isEmpty && sampling.starts.isEmpty)
+            precondition(player.notice == "No saved queue. Add songs, then choose Save Queue.")
             await player.add([source, source, source])
             let a = player.tracks[1], b = player.tracks[2]
             player.enqueue(a)
             player.enqueue(b)
+            await settle(player)
+            try await restore(player, succeeds: false)
+            precondition(player.notice == "No saved queue. Choose Save Queue to keep this one.")
+            precondition(sampling.starts.isEmpty)
             player.enqueue(a, play: true)
             await settle(player)
             let active = await player.saveQueue(player.queueRequest)
@@ -671,14 +680,21 @@ struct Native {
         let command = ContinuousClock.now
         let record = library.queueFile(false)
         let bytes = try Data(contentsOf: record)
+        let selector = try Data(contentsOf: library.queueIndex)
+        try Data(selector.dropLast()).write(to: library.queueIndex, options: .atomic)
+        try await restore(player, succeeds: false)
+        precondition(player.notice?.hasPrefix("Could not restore the queue.") == true)
+        try selector.write(to: library.queueIndex, options: .atomic)
         try Data(bytes.dropLast()).write(to: record, options: .atomic)
         try await restore(player, succeeds: false)
+        precondition(player.notice?.hasPrefix("Could not restore the queue.") == true)
         try bytes.write(to: record, options: .atomic)
         let wav = library.file(player.tracks[1].id)
         var altered = silent
         altered[altered.count - 1] = 1
         try altered.write(to: wav, options: .atomic)
         try await restore(player, succeeds: false)
+        precondition(player.notice?.hasPrefix("Could not restore the queue.") == true)
         try silent.write(to: wav, options: .atomic)
         try await restore(player, succeeds: true)
         precondition(player.snapshot.order == [1, 2, 1] && player.snapshot.index == 2)
@@ -702,6 +718,7 @@ struct Native {
         let removed = await player.removeCopy(player.tracks[0])
         precondition(removed && player.snapshot.index == nil && player.snapshot.order == [1])
         try await restore(player, succeeds: false)
+        precondition(player.notice == "A saved copy is missing. Choose Save Queue to replace the saved list.")
         let saved = await player.saveQueue(player.queueRequest)
         precondition(saved)
         player.enqueue(player.tracks[0])
@@ -710,6 +727,29 @@ struct Native {
         precondition(player.phase == .ready && player.current == nil && player.snapshot.order == [1])
         let original = try Data(contentsOf: source), surviving = try Data(contentsOf: wav)
         precondition(original == silent && surviving == silent)
+        // A later missing ID must be found even if an earlier WAV cannot
+        // be opened. An identical new import must not satisfy the old ID.
+        await player.add([source])
+        player.enqueue(player.tracks[1])
+        await settle(player)
+        let pair = await player.saveQueue(player.queueRequest)
+        precondition(pair)
+        let absent = await player.removeCopy(player.tracks[1])
+        precondition(absent)
+        let moved = library.folder.appendingPathComponent("withheld.wav")
+        try files.moveItem(at: wav, to: moved)
+        try await restore(player, succeeds: false)
+        precondition(player.notice == "A saved copy is missing. Choose Save Queue to replace the saved list.")
+        try files.moveItem(at: moved, to: wav)
+        await player.add([source])
+        await settle(player)
+        try await restore(player, succeeds: false)
+        precondition(player.notice == "A saved copy is missing. Choose Save Queue to replace the saved list.")
+        player.remove(player.entries[0].id)
+        await settle(player)
+        try await restore(player, succeeds: false)
+        precondition(player.notice == "A saved copy is missing. Add songs, then choose Save Queue to replace the saved list.")
+        precondition(output.starts.count == 1)
         print("Saved queue replacement, duplicate resume, file checks, stale actions and UUID remapping passed.")
     }
 
@@ -919,12 +959,14 @@ struct Native {
             precondition(player.libraryName(b) == b.title)
             let accepted = await player.restoreQueue(player.queueRequest)
             precondition(!accepted && player.snapshot == remaining)
+            precondition(player.notice == "A saved copy is missing. Choose Save Queue to replace the saved list.")
         }
         do {
             let reopened = try await Player.open(store, output: TestOutput())
             precondition(reopened.snapshot == remaining && reopened.phase == .paused)
             let accepted = await reopened.restoreQueue(reopened.queueRequest)
             precondition(!accepted && reopened.snapshot == remaining && reopened.canChangeQueue)
+            precondition(reopened.notice == "A saved copy is missing. Choose Save Queue to replace the saved list.")
             try exact(store.queueIndex, selector)
             try exact(store.queueFile(false), record)
             try exact(store.file(remaining.tracks[0].id), silent)

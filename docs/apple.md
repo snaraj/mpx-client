@@ -80,7 +80,9 @@ its length, format and SHA-256. A repeated entry costs one file check.
 The saved queue references the private copies. Renaming a copy keeps the
 queue usable. Removing or changing a referenced copy prevents restoration,
 even if you import the same original again. In that case, the working
-queue is preserved. Save a new queue when ready.
+queue is preserved. If no queue was saved or the saved list needs a copy
+that is no longer in the library, add songs if needed and choose **Save
+Queue**. Review the replacement prompt. **Cancel** keeps the previous save.
 
 The app alternates between two bounded records and atomically publishes a
 small selector with the chosen record's digest. This checks consistency
