@@ -194,7 +194,7 @@ mod engine {
         };
         let stride = usize::from(layout.bits / 8) * 2;
         let mut position = 0_u64;
-        let result = session.run(
+        let result = session.native_flac(start, layout.rate).run(
             2,
             layout.bits as u8,
             Some(layout.frames),

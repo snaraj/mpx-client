@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod decode;
+#[cfg(test)]
+mod seek_tests;
 pub use decode::{DecodeSession, PendingDrain};
 
 const LIMIT: usize = 65_536;
@@ -152,13 +154,13 @@ impl<'a, C: Channel<'a>> RangeReader<'a, C> {
         self
     }
 
-    fn refill(&mut self, requested: usize) -> io::Result<()> {
+    fn refill(&mut self, requested: usize, floor: usize) -> io::Result<()> {
         if self.channel.source() != self.detail.source {
             return Err(ErrorKind::InvalidData.into());
         }
         let (format, target) = match self.mode {
             Mode::DirectWave => (AudioFormat::Wave, requested),
-            Mode::Sequential(format) => (format, requested.max(REFILL)),
+            Mode::Sequential(format) => (format, requested.max(floor)),
         };
         let count = (target.min(self.limit) as u64).min(self.detail.bytes - self.offset) as usize;
         let request = Arc::new(Request {
@@ -198,17 +200,15 @@ impl<'a, C: Channel<'a>> RangeReader<'a, C> {
         self.unread = MPX1_HEADER_LEN..MPX1_HEADER_LEN + payload.len();
         Ok(())
     }
-}
 
-impl<'a, C: Channel<'a>> Read for RangeReader<'a, C> {
-    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+    fn read_with_floor(&mut self, output: &mut [u8], floor: usize) -> io::Result<usize> {
         if output.is_empty() || self.offset == self.detail.bytes {
             drop(self.stop.active()?);
             return Ok(0);
         }
         if self.unread.is_empty() {
             drop(self.stop.active()?);
-            self.refill(output.len())
+            self.refill(output.len(), floor)
                 .inspect_err(|_| self.stop.retire())?;
         }
         if self.channel.source() != self.detail.source {
@@ -224,6 +224,12 @@ impl<'a, C: Channel<'a>> Read for RangeReader<'a, C> {
         self.unread.start = end;
         self.offset += count as u64;
         Ok(count)
+    }
+}
+
+impl<'a, C: Channel<'a>> Read for RangeReader<'a, C> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        self.read_with_floor(output, REFILL)
     }
 }
 

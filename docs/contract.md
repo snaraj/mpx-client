@@ -184,9 +184,19 @@ buffer (up to 65,536 payload bytes plus 520 framing bytes). No background
 fetch or second payload allocation is needed. A short read can end at the
 current range boundary. The position counts bytes delivered. Every
 successful seek discards the remainder, even within that range.
-After a completed read at most 32,767 unused bytes remain. Repeated seeks
-can waste that amount repeatedly. Cancellation during an exchange can
-discard its entire payload.
+Normally a completed read leaves at most 32,767 unused bytes.
+
+When the optional native FLAC decoder starts at least one second into a
+source larger than 65,536 bytes, it requests 64 KiB while decoding from
+byte zero through the skipped prefix. This includes the repeated header
+read during that decode. The separate metadata probe stays unchanged.
+Once the decoder accepts enough whole PCM frames to reach the requested
+frame, the next refill uses the ordinary floor. The verified tail remains
+usable under the same checks, without fetching that range twice. A
+one-byte read can now leave up to 65,535 unused bytes on this path.
+Repeated seeks can waste that amount repeatedly. Cancellation during
+an exchange can discard the entire payload. The absolute deadline and
+single outstanding request are unchanged.
 
 An outer `BufReader` could serve old bytes without visiting the grant
 check. Keep buffering inside the reader instead. A buffered hit checks
