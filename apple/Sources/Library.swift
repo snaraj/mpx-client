@@ -832,8 +832,10 @@ struct Library: Sendable {
         }
         var art: Unmanaged<CFData>?
         size = UInt32(MemoryLayout<CFData?>.size)
-        if AudioFileGetProperty(audio, kAudioFilePropertyAlbumArtwork, &size, &art) == noErr,
-           let data = art?.takeRetainedValue(), CFDataGetLength(data) <= 4_194_304,
+        let status = AudioFileGetProperty(audio, kAudioFilePropertyAlbumArtwork, &size, &art)
+        let native = status == noErr ? art?.takeRetainedValue() : nil
+        if let data = native ?? WaveCover.read(audio).map({ $0 as CFData }),
+           CFDataGetLength(data) <= 4_194_304,
            let source = CGImageSourceCreateWithData(data, nil), validSize(source, maxSide: 4096),
            let type = CGImageSourceGetType(source) as String?, ["public.jpeg", "public.png"].contains(type),
            let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -844,6 +846,36 @@ struct Library: Sendable {
             CGImageDestinationFinalize(destination)
         }
         return result
+    }
+}
+
+// Some WAVE files expose their ID3 tag only as RIFF user data. Ask for one
+// complete chunk on import, never a scan of audio samples or a URL.
+enum WaveCover {
+    static func read(_ audio: AudioFileID) -> Data? {
+        var selected: UInt32?
+        for id: UInt32 in [0x6964_3320, 0x4944_3320] { // "id3 " or "ID3 "
+            var count: UInt32 = 0
+            guard AudioFileCountUserData(audio, id, &count) == noErr else { return nil }
+            if count == 0 { continue }
+            guard count == 1, selected == nil else { return nil }
+            selected = id
+        }
+        var size: UInt32 = 0
+        guard let id = selected, AudioFileGetUserDataSize(audio, id, 0, &size) == noErr,
+              (10...4_194_304).contains(size) else { return nil }
+        var tag = Data(count: Int(size))
+        let complete = tag.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress else { return false }
+            return AudioFileGetUserData(audio, id, 0, &size, base) == noErr
+        }
+        guard complete, size == tag.count else { return nil }
+        let span = tag.withUnsafeBytes { bytes in
+            mpx_wave_front_cover(bytes.bindMemory(to: UInt8.self).baseAddress, size)
+        }
+        let offset = Int(span.offset), length = Int(span.length)
+        guard length > 0, offset <= tag.count - length else { return nil }
+        return tag[offset..<(offset + length)]
     }
 }
 

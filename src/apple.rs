@@ -52,6 +52,7 @@ impl<T> Handles<T> {
     }
 }
 static QUEUES: Handles<Queue> = Handles::new();
+
 // Hold the table lock only long enough to borrow a reader. A slow read,
 // seek or close must not stall a different source. Even a borrower that
 // looked up the ID just before close must check the slot under its own lock.
@@ -184,6 +185,31 @@ pub extern "C" fn mpx_remove(q: u64, occurrence: u64) -> bool {
         .unwrap_or(false)
 }
 
+#[repr(C)]
+#[derive(Default)]
+pub struct CoverSpan {
+    offset: u32,
+    length: u32,
+}
+
+/// # Safety
+/// A non-null tag must be readable and immutable for length bytes for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpx_wave_front_cover(tag: *const u8, length: u32) -> CoverSpan {
+    if tag.is_null() || !(10..=crate::cover::MAX_TAG).contains(&(length as usize)) {
+        return CoverSpan::default();
+    }
+    // SAFETY: the native caller lends one complete, bounded metadata chunk.
+    let bytes = unsafe { std::slice::from_raw_parts(tag, length as usize) };
+    match crate::cover::front(bytes) {
+        Some(range) => CoverSpan {
+            offset: range.start as u32,
+            length: range.len() as u32,
+        },
+        None => CoverSpan::default(),
+    }
+}
+
 /// # Safety
 /// The caller provides a valid NUL-terminated path until the function returns.
 #[unsafe(no_mangle)]
@@ -259,6 +285,20 @@ mod tests {
     use std::io::{Cursor, Read, Seek, SeekFrom};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn missing_or_empty_picture_input_returns_an_empty_range() {
+        let tag = [0; 10];
+        for (ptr, size) in [
+            (std::ptr::null(), 10),
+            (tag.as_ptr(), 0),
+            (tag.as_ptr(), 10),
+        ] {
+            // SAFETY: immutable buffers live through the call. Null means absent.
+            let cover = unsafe { mpx_wave_front_cover(ptr, size) };
+            assert_eq!((cover.offset, cover.length), (0, 0));
+        }
+    }
 
     #[test]
     fn an_independent_reader_can_finish_while_the_first_is_blocked() {

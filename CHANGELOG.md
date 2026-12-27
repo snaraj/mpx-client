@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Show embedded front covers on new Apple WAVE imports when the system
+  only exposes the picture inside an ID3 tag.
 - Keep local bytecode creation times out of the unsigned Android package.
 - Keep accessible recording names distinct when a title already contains
   the library number used to identify another copy.

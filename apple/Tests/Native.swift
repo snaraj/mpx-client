@@ -1,5 +1,6 @@
 import AVFoundation
 import CryptoKit
+import ImageIO
 import SwiftUI
 
 // Synthetic vectors only. All writable state lives in a fresh temporary folder.
@@ -111,6 +112,7 @@ struct Native {
         try FileManager.default.removeItem(at: library.state)
         let silent = wave(16, silent: true)
         try verifyAlbumImport(library, silent)
+        try verifyCoverImport(library)
         try await verifyTitleEdits(root, silent)
         try await verifyLibraryNames(root, silent)
         try await verifyLiteralNames(root, silent)
@@ -395,14 +397,84 @@ struct Native {
         print("Skipped occurrences do not qualify as natural completions.")
     }
 
-    private static func verifyAlbumImport(_ library: Library, _ pcm: Data) throws {
-        func chunk(_ name: String, _ bytes: [UInt8]) -> [UInt8] {
-            var result = Array(name.utf8)
-            withUnsafeBytes(of: UInt32(bytes.count).littleEndian) { result += $0 }
-            result += bytes
-            if !bytes.count.isMultiple(of: 2) { result.append(0) }
-            return result
+    private static func chunk(_ name: String, _ bytes: [UInt8]) -> [UInt8] {
+        var result = Array(name.utf8)
+        withUnsafeBytes(of: UInt32(bytes.count).littleEndian) { result += $0 }
+        result += bytes
+        if !bytes.count.isMultiple(of: 2) { result.append(0) }
+        return result
+    }
+
+    private static func verifyCoverImport(_ library: Library) throws {
+        // A generated 2:1 cover must survive import at half size.
+        let png = NSMutableData()
+        guard let context = CGContext(data: nil, width: 768, height: 384, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let destination = CGImageDestinationCreateWithData(png as CFMutableData, "public.png" as CFString, 1, nil)
+            else { throw LocalError.file }
+        context.setFillColor(red: 0.9, green: 0.3, blue: 0.1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 768, height: 384))
+        guard let image = context.makeImage() else { throw LocalError.file }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw LocalError.file }
+        let picture = png as Data
+        let body = Array("\0image/png\0".utf8) + [3, 0] + Array(picture)
+        var frame = Array("APIC".utf8)
+        withUnsafeBytes(of: UInt32(body.count).bigEndian) { frame += $0 }
+        frame += [0, 0] + body
+        func tag(_ bytes: [UInt8]) -> [UInt8] {
+            // The v2.3 tag size uses seven bits per byte. The frame size uses eight.
+            let size = [21, 14, 7, 0].map { UInt8((bytes.count >> $0) & 127) }
+            return Array("ID3".utf8) + [3, 0, 0] + size + bytes
         }
+        let file = library.folder.appendingPathComponent("artwork.wav")
+        let pcm = wave(16)
+        func check(_ chunks: [UInt8], expected: Data? = nil) throws {
+            var input = pcm
+            input.append(contentsOf: chunks)
+            withUnsafeBytes(of: UInt32(input.count - 8).littleEndian) { input.replaceSubrange(4..<8, with: $0) }
+            try input.write(to: file)
+            let track = try library.copy(file, available: Library.quota)
+            let path = library.file(track.id)
+            let source = try Data(contentsOf: file), copy = try Data(contentsOf: path)
+            precondition(source == input && copy == input && track.format.frames == 4000)
+            let handle = mpx_wave_open(path.path)
+            precondition(handle != 0)
+            defer { mpx_wave_close(handle) }
+            var samples = [UInt8](repeating: 0, count: 4001 * 4)
+            let frames = samples.withUnsafeMutableBufferPointer {
+                mpx_wave_read(handle, $0.baseAddress, UInt32($0.count))
+            }
+            precondition(frames == 4000 && samples.prefix(4000 * 4).elementsEqual(pcm.dropFirst(44)))
+            if expected != nil {
+                let thumbnail = library.thumbnail(track.id)
+                precondition(thumbnail?.width == 384 && thumbnail?.height == 192, "Missing embedded front cover")
+            }
+            var audio: AudioFileID?
+            guard AudioFileOpenURL(path as CFURL, .readPermission, kAudioFileWAVEType, &audio) == noErr,
+                  let audio else { throw LocalError.file }
+            defer { AudioFileClose(audio) }
+            precondition(WaveCover.read(audio) == expected)
+        }
+        let valid = tag(frame)
+        let lower = chunk("id3 ", valid), upper = chunk("ID3 ", valid)
+        try check(lower, expected: picture)
+        try check(upper, expected: picture)
+        try check(lower + upper)
+        try check(lower + lower)
+        try check(chunk("id3 ", tag(frame + frame)))
+        var invalid = valid
+        invalid[6] |= 0x80
+        try check(chunk("id3 ", invalid))
+        try check(chunk("id3 ", tag(Array(frame.dropLast()))))
+        var oversized = frame
+        oversized += [UInt8](repeating: 0, count: 4_194_305 - 10 - frame.count)
+        try check(chunk("id3 ", tag(oversized)))
+        print("WAVE front covers, duplicate tags and frames, malformed sizes, byte limit and unchanged PCM passed.")
+    }
+
+    private static func verifyAlbumImport(_ library: Library, _ pcm: Data) throws {
         let info = Array("INFO".utf8)
         let title = chunk("INAM", Array("Synthetic name\0".utf8))
         let artist = chunk("IART", Array("Paper Glass\0".utf8))
