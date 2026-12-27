@@ -91,13 +91,40 @@ struct ListenerRequest {
     }
 }
 
-// Certificate callbacks can finish after cancel. This gate has the same
-// absolute deadline as the opening operation and can never be reopened.
-final class ListeningHandshake: Sendable {
-    private enum Stage { case fresh, authenticating, verified, presented, closed }
+// One gate per connection. The first verified challenge may supply an
+// identity. A matching repeat can only be answered with no identity.
+protocol ListeningChallenge: Sendable {
+    func samePeer(as other: Self) -> Bool
+    func sameParameters(as other: Self) -> Bool
+}
+
+private struct TLSChallenge: ListeningChallenge, @unchecked Sendable {
+    // The trust queue owns the callback. The ready event can compare the
+    // retained metadata only after the final callback has returned.
+    let metadata: sec_protocol_metadata_t
+
+    func samePeer(as other: Self) -> Bool {
+        sec_protocol_metadata_peers_are_equal(metadata, other.metadata)
+    }
+
+    func sameParameters(as other: Self) -> Bool {
+        sec_protocol_metadata_challenge_parameters_are_equal(metadata, other.metadata)
+    }
+}
+
+final class ListeningHandshake<Evidence: ListeningChallenge>: Sendable {
+    private enum Stage {
+        case fresh, authenticating, verified, responding, presented, declined, checking, closed
+    }
     private struct State: Sendable {
         var stage = Stage.fresh
         var until = ContinuousClock.Instant.now
+        var first: Evidence?
+
+        mutating func close() {
+            stage = .closed
+            first = nil
+        }
     }
     private let gate = OSAllocatedUnfairLock(initialState: State())
     private let lifetime: ListenerLifetime
@@ -106,27 +133,67 @@ final class ListeningHandshake: Sendable {
 
     func begin(until deadline: ContinuousClock.Instant) {
         gate.withLock {
-            guard $0.stage == .fresh else { $0.stage = .closed; return }
+            guard $0.stage == .fresh else { $0.close(); return }
             $0.until = deadline
             $0.stage = .authenticating
         }
     }
 
-    private func transition(_ from: Stage, _ to: Stage, valid: Bool) -> Bool {
+    func verify(_ accepted: Bool) -> Bool {
         gate.withLock {
-            guard valid, $0.stage == from, lifetime.valid($0.until) else {
-                $0.stage = .closed
-                return false
-            }
-            $0.stage = to
+            guard accepted, $0.stage == .authenticating, lifetime.valid($0.until)
+            else { $0.close(); return false }
+            $0.stage = .verified
             return true
         }
     }
 
-    func verify(_ accepted: Bool) -> Bool { transition(.authenticating, .verified, valid: accepted) }
-    func present() -> Bool { transition(.verified, .presented, valid: true) }
-    func finish() -> Bool { transition(.presented, .closed, valid: true) }
-    func close() { gate.withLock { $0.stage = .closed } }
+    // Reserve the callback before inspecting external state. A concurrent
+    // cancellation, ready event or nested challenge invalidates the reservation.
+    // Never call Security or the channel while holding the gate.
+    func respond(_ challenge: Evidence, current: () -> Bool, complete: (Bool) -> Void) -> Bool {
+        let reserved = gate.withLock { state -> (allowed: Bool, first: Evidence?) in
+            guard (state.stage == .verified || state.stage == .presented),
+                  lifetime.valid(state.until) else { state.close(); return (false, nil) }
+            state.stage = .responding
+            return (true, state.first)
+        }
+        guard reserved.allowed, current(),
+              reserved.first.map({ $0.samePeer(as: challenge) && $0.sameParameters(as: challenge) }) ?? true,
+              current(), gate.withLock({ $0.stage == .responding && lifetime.valid($0.until) })
+        else {
+            close()
+            complete(false)
+            return false
+        }
+        complete(reserved.first == nil)
+        return gate.withLock {
+            guard $0.stage == .responding, lifetime.valid($0.until) else { $0.close(); return false }
+            if reserved.first == nil {
+                $0.first = challenge
+                $0.stage = .presented
+            } else {
+                $0.stage = .declined
+            }
+            return true
+        }
+    }
+
+    func finish(_ negotiated: () -> Evidence?) -> Bool {
+        guard let first = gate.withLock({ state -> Evidence? in
+            guard state.stage == .presented || state.stage == .declined, lifetime.valid(state.until)
+            else { state.close(); return nil }
+            state.stage = .checking
+            return state.first
+        }), let peer = negotiated(), first.samePeer(as: peer)
+        else { close(); return false }
+        return gate.withLock { state in
+            defer { state.close() }
+            return state.stage == .checking && lifetime.valid(state.until)
+        }
+    }
+
+    func close() { gate.withLock { $0.close() } }
 }
 
 // A channel belongs to one signed grant. The blocking side runs on the
@@ -140,7 +207,11 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
     private let lifetime: ListenerLifetime
     private let wire: NWConnection
     private let events = DispatchQueue(label: "MPX listening events", qos: .userInitiated)
-    private let handshake: ListeningHandshake
+    private let handshake: ListeningHandshake<TLSChallenge>
+    private var openingPath: NWPath?
+    // Options are prepared before wire exists. Avoid a cycle from wire
+    // through its options back to this transport.
+    private struct Owner: Sendable { weak var channel: ListenerTransport? }
     private let condition = NSCondition()
     private enum Phase { case new, opening, idle, sending, receiving, closed }
     private var phase: Phase = .new
@@ -164,8 +235,8 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         server = receipt.server
         library = receipt.library
         session = receipt.session
-        let handshake = ListeningHandshake(lifetime)
-        self.handshake = handshake
+        handshake = ListeningHandshake(lifetime)
+        let owner = OSAllocatedUnfairLock(initialState: Owner())
         let tls = NWProtocolTLS.Options()
         let options = tls.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
@@ -178,13 +249,19 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         sec_protocol_options_add_tls_application_protocol(options, "mpx-listen/1")
         let trust = DispatchQueue(label: "MPX peer authentication")
         sec_protocol_options_set_verify_block(options, { _, certificate, complete in
+            guard let channel = owner.withLock({ $0.channel }) else { complete(false); return }
             let valid = receipt.accepts(sec_trust_copy_ref(certificate).takeRetainedValue())
-            complete(handshake.verify(valid))
+            let accepted = channel.handshake.verify(valid && channel.currentOpeningPath())
+            complete(accepted)
+            if !accepted { channel.cancel() }
         }, trust)
-        // A server that never requests the client certificate is not a
-        // listening destination, even when its own identity is correct.
-        sec_protocol_options_set_challenge_block(options, { _, complete in
-            complete(handshake.present() ? local : nil)
+        sec_protocol_options_set_challenge_block(options, { metadata, complete in
+            guard let channel = owner.withLock({ $0.channel }) else { complete(nil); return }
+            let accepted = channel.handshake.respond(TLSChallenge(metadata: metadata),
+                                                     current: channel.currentOpeningPath) {
+                complete($0 ? local : nil)
+            }
+            if !accepted { channel.cancel() }
         }, trust)
         let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
         parameters.allowFastOpen = false
@@ -193,6 +270,7 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         parameters.prohibitConstrainedPaths = true
         parameters.prohibitedInterfaceTypes = [.cellular]
         wire = NWConnection(host: NWEndpoint.Host(receipt.host), port: port, using: parameters)
+        owner.withLock { $0.channel = self }
     }
 
     deinit { handshake.close(); timer?.cancel(); wire.cancel() }
@@ -259,12 +337,32 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         }
     }
 
-    private func admit() {
+    // Each transport owns exactly one NWConnection. Pin the path at server
+    // verification and check it again before every certificate response.
+    private func currentOpeningPath() -> Bool {
+        guard let path = wire.currentPath, path.status == .satisfied,
+              !path.isExpensive, !path.isConstrained, !path.usesInterfaceType(.cellular),
+              path.localEndpoint != nil, path.remoteEndpoint != nil else { return false }
+        return condition.withLock {
+            guard live, phase == .opening else { return false }
+            if let openingPath { return path == openingPath }
+            openingPath = path
+            return true
+        }
+    }
+
+    private func negotiatedPeer() -> TLSChallenge? {
         guard let tls = wire.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
-              sec_protocol_metadata_get_negotiated_tls_protocol_version(tls.securityProtocolMetadata) == .TLSv13,
-              let name = sec_protocol_metadata_get_negotiated_protocol(tls.securityProtocolMetadata),
-              String(cString: name) == "mpx-listen/1", handshake.finish()
-        else { cancel(); return }
+              currentOpeningPath() else { return nil }
+        let metadata = tls.securityProtocolMetadata
+        guard sec_protocol_metadata_get_negotiated_tls_protocol_version(metadata) == .TLSv13,
+              let name = sec_protocol_metadata_get_negotiated_protocol(metadata),
+              String(cString: name) == "mpx-listen/1" else { return nil }
+        return TLSChallenge(metadata: metadata)
+    }
+
+    private func admit() {
+        guard handshake.finish(negotiatedPeer), currentOpeningPath() else { cancel(); return }
         condition.lock()
         guard live, phase == .opening else { condition.unlock(); cancel(); return }
         phase = .idle
@@ -309,6 +407,11 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         phase = .opening
         limit(10)
         handshake.begin(until: deadline)
+        wire.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let changed = self.condition.withLock { self.openingPath.map { $0 != path } ?? false }
+            if changed { self.cancel() }
+        }
         wire.stateUpdateHandler = { [weak self] state in
             switch state {
             case .setup, .preparing: break

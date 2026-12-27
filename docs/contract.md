@@ -309,6 +309,14 @@ A changed continuation ends the grant without a restart. Only the latest
 page can select one recording. After its projected detail, allow only
 bounded reads of that version. Reject unexpected tags or extra fields.
 
+During Apple connection setup, verify the pinned server before answering
+a client certificate challenge. Supply the identity once. One repeat may
+receive an empty answer before the connection becomes ready, provided
+the same connection still has its original path and Security confirms
+both the peer and the challenge parameters match. Check the negotiated
+peer again at readiness. Cancel on a missing match, a concurrent or late
+challenge, or another verification. No callback extends the opening deadline.
+
 Allow one outstanding exchange and at most 16,384 per grant. Bound probes to 64 KiB, catalog responses
 to 1 MiB and each audio request to 128 KiB. Use a ten-second deadline for
 opening and each probe, 125 seconds for preparation, 30 seconds for other
