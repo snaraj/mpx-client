@@ -69,8 +69,8 @@ struct AppSettings: View {
                         ForEach(AppIcon.allCases) { icon in choice(icon) }
                     }
                     Text(failed ? "The icon did not change. Try again." :
-                        "Your choice appears on the Home Screen. Cobalt follows light and dark icons. " +
-                        "The others keep their colors.").fixedSize(horizontal: false, vertical: true)
+                        "Your choice appears on the Home Screen. Cobalt changes with light and dark icons. " +
+                        "The others look the same in both.").fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("icon.message")
                 }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
             }
