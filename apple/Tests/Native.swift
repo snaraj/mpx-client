@@ -224,6 +224,8 @@ struct Native {
             let removal = RemoveCopyConfirmation(player: preview, track: tracks[1], done: {})
             try await capture(removal, "remove", 360, 520)
             try await capture(removal.environment(\.font, .system(size: 26)), "remove-26", 360, 800)
+            let unqueued = RemoveCopyConfirmation(player: preview, track: tracks[3], done: {})
+            try await capture(unqueued, "remove-unqueued", 320, 570)
             try await capture(OfflineHelp(), "help", 320, 570)
             try await capture(Shelf(player: preview), "compact", 320, 570)
             try await capture(Shelf(player: preview).dynamicTypeSize(.accessibility2), "accessible", 320, 570)
@@ -681,6 +683,61 @@ struct Native {
         func attempt(_ player: Player, _ track: Track, _ expected: Bool) async {
             let result = await player.removeCopy(track)
             precondition(result == expected)
+        }
+
+        // A saved queue can still depend on a copy absent from the working queue.
+        let store = try fresh()
+        let remaining: Snapshot
+        let selector: Data, record: Data
+        do {
+            let player = try await Player.open(store, output: TestOutput())
+            await player.add([source, source, source])
+            let a = player.tracks[0], b = player.tracks[1], unrelated = player.tracks[2]
+            precondition(a.title == b.title && a.id != b.id)
+            player.enqueue(a)
+            player.enqueue(a)
+            await wait(player)
+            let saved = await player.saveQueue(player.queueRequest)
+            precondition(saved)
+            selector = try Data(contentsOf: store.queueIndex)
+            record = try Data(contentsOf: store.queueFile(false))
+
+            func switchQueue() async {
+                for entry in player.entries { player.remove(entry.id) }
+                player.enqueue(b, play: true)
+                player.pause()
+                player.seek(0.25)
+                await wait(player)
+                precondition(player.entries.map(\.track) == [b] && player.current?.track == b)
+            }
+            await switchQueue()
+            let before = player.snapshot
+            var dismissed = false
+            RemoveCopyConfirmation(player: player, track: a) { dismissed = true }.cancel()
+            let disk = try store.restore()
+            precondition(dismissed && player.snapshot == before && disk == before)
+            try exact(store.file(a.id), silent)
+            try exact(source, silent)
+
+            await attempt(player, unrelated, true)
+            let restored = await player.restoreQueue(player.queueRequest)
+            precondition(restored && player.entries.map(\.track) == [a, a])
+            await switchQueue()
+            await attempt(player, a, true)
+            remaining = Snapshot(version: 1, tracks: [b], order: [1], index: 0, position: 0.25)
+            precondition(player.snapshot == remaining && !files.fileExists(atPath: store.file(a.id).path))
+            let accepted = await player.restoreQueue(player.queueRequest)
+            precondition(!accepted && player.snapshot == remaining)
+        }
+        do {
+            let reopened = try await Player.open(store, output: TestOutput())
+            precondition(reopened.snapshot == remaining && reopened.phase == .paused)
+            let accepted = await reopened.restoreQueue(reopened.queueRequest)
+            precondition(!accepted && reopened.snapshot == remaining && reopened.canChangeQueue)
+            try exact(store.queueIndex, selector)
+            try exact(store.queueFile(false), record)
+            try exact(store.file(remaining.tracks[0].id), silent)
+            try exact(source, silent)
         }
 
         let library = try fresh()

@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- The Apple player now warns when removing a copy could prevent you
+  from restoring your saved queue.
 - Recognize a remembered server on iPhone when its configuration still
   matches. Forget it offline. Every visit still requires approval.
 - Open **Connect** from the Apple player without disturbing a paused
