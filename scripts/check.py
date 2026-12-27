@@ -192,11 +192,27 @@ def icons():
                       for layer in group["layers"]]
             require(all([entry.get("appearance") for entry in layer["image-name-specializations"]] == [None, "dark"]
                         for layer in layers), f"dark version of {name}")
-    # The browser player and the Android app show Cobalt only.
+    # The browser player and the Android app show Cobalt only. Compare every pixel with the drawing in Settings.
+    letters = re.search(r'let letters = "(\w+)"', code)[1]
+    shades = dict(zip(letters, re.search(r'\.cobalt: "([0-9a-f ]+)"', code)[1].split()))
+    rows = re.search(r'let tile = """\n(.*?)\n"""', code, re.S)[1].split("\n")
+    tile = {(x, y): letter for y, row in enumerate(rows) for x, letter in enumerate(row)}
+
+    def painted(drawing, shape):
+        """The color of every pixel. A later shape covers the ones below it."""
+        return {(x + i, int(y)): color for color, runs in re.findall(shape, drawing)
+                for x, y, width in ((int(x), y, int(width)) for x, y, width in re.findall(r"M(\d+)[ ,](\d+)h(\d+)v1", runs))
+                for i in range(width)}
+
     mark = re.search(r'<symbol id="mark".*', Path("browser/index.html").read_text())[0]
-    require(set(re.findall(r'fill="#([0-9a-f]{6})"', mark)) == colors["Cobalt"], "colors of the browser player's mark")
-    layers = "".join((Path("android/res/drawable") / f"icon_{name}.xml").read_text() for name in ("sky", "wizard"))
-    require(set(re.findall(r'fillColor="#([0-9a-f]{6})"', layers)) == colors["Cobalt"], "colors of the Android icon")
+    require(painted(mark, r'fill="#(\w+)" d="([^"]+)"') == {cell: shades[letter] for cell, letter in tile.items()},
+            "pixels of the browser player's mark")
+    sky, wizard, mono = (painted((Path("android/res/drawable") / f"icon_{name}.xml").read_text(),
+                                 r'fillColor="#(\w+)".*? android:pathData="([^"]+)"') for name in ("sky", "wizard", "mono"))
+    # Android's sky is larger, and the wizard stands 10 pixels further right and 13 further down.
+    require(wizard == {(x + 10, y + 13): shades[letter] for (x, y), letter in tile.items() if letter not in "54321"}
+            and wizard.keys() == mono.keys() and set(sky.values()) == {shades[letter] for letter in "54321"},
+            "pixels of the Android icon")
     return others
 
 
