@@ -1,4 +1,5 @@
 import AudioToolbox
+import Compression
 import CryptoKit
 import Foundation
 import ImageIO
@@ -832,18 +833,124 @@ struct Library: Sendable {
         }
         var art: Unmanaged<CFData>?
         size = UInt32(MemoryLayout<CFData?>.size)
-        if AudioFileGetProperty(audio, kAudioFilePropertyAlbumArtwork, &size, &art) == noErr,
-           let data = art?.takeRetainedValue(), CFDataGetLength(data) <= 4_194_304,
+        let status = AudioFileGetProperty(audio, kAudioFilePropertyAlbumArtwork, &size, &art)
+        let native = status == noErr ? art?.takeRetainedValue() : nil
+        if let data = native ?? WaveCover.read(audio).map({ $0 as CFData }),
+           CFDataGetLength(data) <= 4_194_304,
            let source = CGImageSourceCreateWithData(data, nil), validSize(source, maxSide: 4096),
            let type = CGImageSourceGetType(source) as String?, ["public.jpeg", "public.png"].contains(type),
            let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 384,
             kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary),
+           native != nil || (CGImageSourceGetStatus(source) == .statusComplete &&
+                            CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete),
            let destination = CGImageDestinationCreateWithURL(cover(id) as CFURL, "public.png" as CFString, 1, nil) {
             CGImageDestinationAddImage(destination, image, nil)
-            CGImageDestinationFinalize(destination)
+            if !CGImageDestinationFinalize(destination) {
+                try? FileManager.default.removeItem(at: cover(id))
+            }
         }
         return result
+    }
+}
+
+// Some WAVE files expose their ID3 tag only as RIFF user data. Ask for one
+// complete chunk on import, never a scan of audio samples or a URL.
+enum WaveCover {
+    static func read(_ audio: AudioFileID) -> Data? {
+        var selected: UInt32?
+        for id: UInt32 in [0x6964_3320, 0x4944_3320] { // "id3 " or "ID3 "
+            var count: UInt32 = 0
+            guard AudioFileCountUserData(audio, id, &count) == noErr else { return nil }
+            if count == 0 { continue }
+            guard count == 1, selected == nil else { return nil }
+            selected = id
+        }
+        var size: UInt32 = 0
+        guard let id = selected, AudioFileGetUserDataSize(audio, id, 0, &size) == noErr,
+              (10...4_194_304).contains(size) else { return nil }
+        var tag = Data(count: Int(size))
+        let complete = tag.withUnsafeMutableBytes { buffer in
+            guard let base = buffer.baseAddress else { return false }
+            return AudioFileGetUserData(audio, id, 0, &size, base) == noErr
+        }
+        guard complete, size == tag.count else { return nil }
+        let span = tag.withUnsafeBytes { bytes in
+            mpx_wave_front_cover(bytes.bindMemory(to: UInt8.self).baseAddress, size)
+        }
+        let offset = Int(span.offset), length = Int(span.length)
+        guard length > 0, offset <= tag.count - length else { return nil }
+        let image = tag[offset..<(offset + length)]
+        return validPixels(image) ? image : nil
+    }
+
+    // The container CRCs can be correct even when the compressed pixels
+    // end early. Check the exact zlib stream before handing it to ImageIO.
+    private static func validPixels(_ image: Data) -> Bool {
+        let base = image.startIndex
+        func integer(_ pos: Int) -> Int {
+            image[pos..<(pos + 4)].reduce(0) { ($0 << 8) | Int($1) }
+        }
+        guard image.count >= 33 else { return false }
+        let width = integer(base + 16), height = integer(base + 20)
+        guard (1...4096).contains(width), (1...4096).contains(height) else { return false }
+        // Rust has already checked noninterlaced RGB8/RGBA8 and chunk order.
+        let stride = 1 + width * (image[base + 25] == 2 ? 3 : 4)
+        var pos = base + 33
+        var payload = Data()
+        while pos <= image.endIndex - 12 {
+            let count = integer(pos)
+            guard count <= image.endIndex - pos - 12 else { return false }
+            if integer(pos + 4) == 0x4944_4154 {
+                let bytes = image[(pos + 8)..<(pos + 8 + count)]
+                if payload.isEmpty { payload = bytes } else { payload.append(bytes) }
+            }
+            pos += 12 + count
+        }
+        return payload.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
+            let data = raw.bindMemory(to: UInt8.self)
+            guard data.count > 6, let start = data.baseAddress,
+                  data[0] & 15 == 8, data[0] >> 4 <= 7, data[1] & 32 == 0,
+                  (Int(data[0]) * 256 + Int(data[1])) % 31 == 0 else { return false }
+            let check = data.suffix(4).reduce(0) { ($0 << 8) | Int($1) }
+            var buffer = [UInt8](repeating: 0, count: 32 * 1024)
+            return buffer.withUnsafeMutableBufferPointer { block in
+                guard let outputBase = block.baseAddress else { return false }
+                var stream = compression_stream(dst_ptr: outputBase, dst_size: 0, src_ptr: start, src_size: 0, state: nil)
+                guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK
+                    else { return false }
+                defer { compression_stream_destroy(&stream) }
+                stream.src_ptr = start + 2
+                stream.src_size = data.count - 6
+                let flags = Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
+                var low = 1, high = 0, count = 0, nextRow = 0
+                while !Task.isCancelled {
+                    let before = stream.src_size
+                    stream.dst_ptr = outputBase
+                    stream.dst_size = block.count
+                    let status = compression_stream_process(&stream, flags)
+                    let output = block.count - stream.dst_size
+                    guard status != COMPRESSION_STATUS_ERROR, output <= height * stride - count else { return false }
+                    while nextRow < count + output {
+                        guard block[nextRow - count] <= 4 else { return false }
+                        nextRow += stride
+                    }
+                    // Adler-32 sums fit in 64 bits for a 32 KiB block.
+                    for byte in block.prefix(output) {
+                        low += Int(byte)
+                        high += low
+                    }
+                    low %= 65521
+                    high %= 65521
+                    count += output
+                    if status == COMPRESSION_STATUS_END {
+                        return stream.src_size == 0 && count == height * stride && (high << 16 | low) == check
+                    }
+                    if output == 0 && before == stream.src_size { return false }
+                }
+                return false
+            }
+        }
     }
 }
 

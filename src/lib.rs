@@ -1,6 +1,8 @@
 //! MPX Client. No connection, autoplay or configuration as a side effect of loading.
 #![deny(unsafe_code)]
 pub mod contract;
+#[cfg(any(test, all(feature = "apple", target_vendor = "apple")))]
+mod cover;
 pub mod fixture;
 #[cfg(feature = "renderer")]
 pub mod frame_sink;

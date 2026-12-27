@@ -60,6 +60,18 @@ related recordings. AudioToolbox supplies optional tags and ImageIO downsamples
 embedded JPEG or PNG covers when available. Untagged copies get a locally drawn
 print and the file's base name. An unavailable tag may be absent or unreadable.
 
+For new copies, if the system supplies no cover, MPX checks for a single
+`id3 ` or `ID3 ` chunk inside the WAVE file. It accepts a plain ID3v2.3 or
+ID3v2.4 tag with up to 256 frames and one embedded front picture (APIC).
+This fallback accepts noninterlaced 8-bit RGB or RGBA PNG with a single-byte
+description terminator. MPX checks chunk boundaries and checksums, then validates the compressed
+rows, filters and exact end before saving the thumbnail. Other encodings, animations and unsupported chunks
+use the local illustration. The system artwork path still supports JPEG.
+The tag and all non-audio data together must fit within 4 MiB.
+MPX accepts images up to 4,096 pixels per side and stores a thumbnail up
+to 384 pixels per side. Unsupported or ambiguous artwork keeps the local
+illustration. MPX never follows a picture link or rescans existing copies.
+
 In the details, choose **Rename this copy**. Enter a single line up to
 512 UTF-8 bytes and choose **Apply title**. **Cancel** discards the draft.
 Search and all queue entries for this copy use the new title. Other copies,
