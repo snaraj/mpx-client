@@ -235,8 +235,9 @@ struct Native {
             try await capture(unqueued, "remove-unqueued", 320, 570)
             try await capture(OfflineHelp(), "help", 320, 570)
             let icons = IconSystem(current: { "Amethyst" }, change: { _ in })
-            try await capture(AppSettings(icons: icons), "settings", 390, 700)
-            try await capture(AppSettings(icons: icons).dynamicTypeSize(.accessibility5), "settings-large", 320, 1600)
+            let settings = AppSettings(icons: icons, used: .amethyst)
+            try await capture(settings, "settings", 390, 700)
+            try await capture(settings.dynamicTypeSize(.accessibility5), "settings-large", 320, 1600)
             try await capture(Shelf(player: preview, icons: icons, connect: {}), "shelf-settings", 390, 700)
             try await capture(Shelf(player: preview, icons: icons, connect: {}), "shelf-settings-small", 320, 570)
             try await capture(Shelf(player: preview), "compact", 320, 570)
@@ -1435,6 +1436,13 @@ struct Native {
         for icon in [AppIcon.graphite, .cobalt, .night] {
             let answer = await icons.choose(icon)
             precondition(answer.used == icon && !answer.failed && file == icon.file)
+        }
+        // The library draws the open sheet again and again while music plays.
+        let silent = IconSystem(current: { preconditionFailure("Drawing Settings asked the system") },
+                                change: { _ in preconditionFailure("Drawing Settings changed the icon") })
+        for icon in AppIcon.allCases {
+            let host = NSHostingView(rootView: AppSettings(icons: silent, used: icon).frame(width: 390, height: 700))
+            host.layoutSubtreeIfNeeded()
         }
         refuse = true
         let refused = await icons.choose(.silver)

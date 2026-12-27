@@ -222,7 +222,7 @@ private struct Transport: View {
 // needs access to playback, file selection or the user's library.
 private enum ShelfSheet: Identifiable {
     case help
-    case settings(IconSystem)
+    case settings(IconSystem, AppIcon)
     case preview(URL)
     case recording(Track)
     case rename(Track)
@@ -620,7 +620,7 @@ struct Shelf: View {
             .sheet(item: $sheet) { panel in
                 switch panel {
                 case .help: OfflineHelp()
-                case .settings(let icons): AppSettings(icons: icons)
+                case .settings(let icons, let used): AppSettings(icons: icons, used: used)
                 case .preview(let url): PreviewSelection(local: player, url: url)
                 case .recording(let track): details(track)
                 case .rename(let track): SavedTitleEditor(player: player, track: track) { sheet = nil }
@@ -807,7 +807,7 @@ struct Shelf: View {
 
     @ViewBuilder private var settings: some View {
         if let icons {
-            Button { sheet = .settings(icons) } label: {
+            Button { sheet = .settings(icons, icons.used) } label: {
                 Text("Settings").frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(citrus)
                 .accessibilityHint("Choose the app icon.")
