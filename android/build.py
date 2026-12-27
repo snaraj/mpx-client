@@ -36,8 +36,14 @@ def main():
         apk = folder / "base.apk"
         run([tools / "aapt2", "link", "-I", platform, "--manifest", project / "AndroidManifest.xml",
              "-o", apk])
-        with zipfile.ZipFile(apk, "a") as archive:
-            archive.write(folder / "classes.dex", "classes.dex")
+        # Use the ZIP epoch like aapt2. A direct archive.write would inherit
+        # the local modification time of D8's output on each invocation.
+        entry = zipfile.ZipInfo("classes.dex", date_time=(1980, 1, 1, 0, 0, 0))
+        entry.create_system = 3  # Unix regular file, private build permissions.
+        entry.external_attr = 0o100600 << 16
+        with zipfile.ZipFile(apk, "a") as archive, (folder / "classes.dex").open("rb") as dex:
+            with archive.open(entry, "w") as output:
+                shutil.copyfileobj(dex, output)
         aligned = folder / "aligned.apk"
         run([tools / "zipalign", "4", apk, aligned])
         run([tools / "zipalign", "-c", "4", aligned])
@@ -46,6 +52,8 @@ def main():
             if names not in (["AndroidManifest.xml", "classes.dex"],
                              ["AndroidManifest.xml", "classes.dex", "resources.arsc"]):
                 sys.exit("Unexpected package inventory.")
+            if archive.getinfo("classes.dex").date_time != (1980, 1, 1, 0, 0, 0):
+                sys.exit("Unexpected bytecode timestamp.")
         with aligned.open("rb") as source, out.open("xb") as destination:
             shutil.copyfileobj(source, destination)
     print(f"Unsigned Android APK, {out.stat().st_size} bytes")
