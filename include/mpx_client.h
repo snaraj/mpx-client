@@ -75,7 +75,7 @@ uint64_t mpx_source_playlist_restore(const uint8_t *data, uint32_t length, bool 
                                      const mpx_source_copy *copies, uint32_t count, uint64_t *frame);
 
 // Borrow one immutable ID3 chunk for this call only (up to 4 MiB).
-// Returns an inline front picture range, or zero length. Validate the
+// Returns an inline PNG front picture range, or zero length. Validate the
 // image format and dimensions separately before decoding.
 typedef struct { uint32_t offset, length; } mpx_cover_span;
 mpx_cover_span mpx_wave_front_cover(const uint8_t *tag, uint32_t length);

@@ -10,21 +10,86 @@ fn syncsafe(bytes: &[u8]) -> Option<usize> {
         .try_fold(0, |n, &b| (b < 128).then_some((n << 7) | usize::from(b)))
 }
 
-// Only accept inline front pictures with single-byte description terminators.
-// The native host also verifies the type and dimensions before downsampling.
+// PNG's CRC covers the type and data, not the length. Computing one table
+// at compile time keeps validation bounded to a single pass over the tag.
+const CRC: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut n = 0;
+    while n < table.len() {
+        let mut word = n as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            word = (word >> 1) ^ if word & 1 == 0 { 0 } else { 0xedb8_8320 };
+            bit += 1;
+        }
+        table[n] = word;
+        n += 1;
+    }
+    table
+};
+
+fn crc(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |state, b| {
+        CRC[usize::from(state as u8 ^ b)] ^ (state >> 8)
+    })
+}
+
+// ImageIO can display the decoded prefix of a damaged PNG. Verify the
+// container first. Limit the fallback to ordinary single RGB(A) images.
+fn png(bytes: &[u8]) -> Option<()> {
+    let mut tail = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    let mut started = false;
+    let mut data_bytes = 0;
+    let mut closed = false;
+    for index in 0..1024 {
+        let size = u32::from_be_bytes(tail.get(..4)?.try_into().ok()?) as usize;
+        if size > MAX_TAG {
+            return None;
+        }
+        let part = tail.get(4..8 + size)?;
+        let name = &part[..4];
+        let data = &part[4..];
+        if crc(part).to_be_bytes() != tail.get(8 + size..12 + size)? {
+            return None;
+        }
+        tail = &tail[12 + size..];
+        if index == 0 {
+            if name != b"IHDR" || size != 13 || !matches!(data[8..], [8, 2 | 6, 0, 0, 0]) {
+                return None;
+            }
+            for field in data[..8].chunks_exact(4) {
+                if !(1..=4096).contains(&u32::from_be_bytes(field.try_into().ok()?)) {
+                    return None;
+                }
+            }
+            continue;
+        }
+        match name {
+            b"IDAT" if !closed => {
+                started = true;
+                data_bytes += size;
+            }
+            b"IEND" => return (size == 0 && data_bytes > 0 && tail.is_empty()).then_some(()),
+            // Only allow selected ancillary color, density and metadata records.
+            b"sRGB" | b"iCCP" | b"cHRM" | b"gAMA" | b"pHYs" | b"tIME" | b"eXIf" => {
+                closed = started;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn picture(body: &[u8], version: u8) -> Option<usize> {
     let (&encoding, rest) = body.split_first()?;
     if encoding != 0 && !(version == 4 && encoding == 3) {
         return None;
     }
-    let (text, magic): (&[u8], &[u8]) = if let Some(data) = rest.strip_prefix(b"image/png\0\x03") {
-        (data, b"\x89PNG\r\n\x1a\n")
-    } else {
-        (rest.strip_prefix(b"image/jpeg\0\x03")?, b"\xff\xd8\xff")
-    };
+    let text = rest.strip_prefix(b"image/png\0\x03")?;
     let end = text.iter().position(|&b| b == 0)?;
     let image = &text[end + 1..];
-    image.starts_with(magic).then_some(image.len())
+    png(image)?;
+    Some(image.len())
 }
 
 pub(crate) fn front(tag: &[u8]) -> Option<Range<usize>> {
@@ -79,7 +144,12 @@ pub(crate) fn front(tag: &[u8]) -> Option<Range<usize>> {
 mod tests {
     use super::*;
 
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    // Original single RGB pixel with independently computed chunk checksums.
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 8, 117, 237, 4, 0,
+        2, 22, 1, 36, 176, 19, 183, 17, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
     const TYPE: &[u8] = b"\0image/png\0\x03front\0";
 
     fn size(n: usize) -> [u8; 4] {
@@ -103,7 +173,7 @@ mod tests {
     fn one_inline_front_is_a_borrowed_range() {
         for version in [3, 4] {
             let text = frame(b"TIT2", version, &[42; 160]);
-            let image = [PNG, &[1; 255]].concat();
+            let image = PNG.to_vec();
             let art = frame(b"APIC", version, &[TYPE, &image].concat());
             let bytes = tag(version, &[&text[..], &art, &text, &[0; 9]].concat());
             assert_eq!(bytes[front(&bytes).unwrap()], image);
@@ -113,7 +183,7 @@ mod tests {
             let jpeg = b"\xff\xd8\xff\xe0";
             let body = [b"\0image/jpeg\0\x03\0".as_slice(), jpeg].concat();
             let bytes = tag(version, &frame(b"APIC", version, &body));
-            assert_eq!(&bytes[front(&bytes).unwrap()], jpeg);
+            assert_eq!(front(&bytes), None);
         }
     }
 
@@ -141,6 +211,28 @@ mod tests {
                 assert_eq!(front(&broken), None);
             }
         }
+    }
+
+    #[test]
+    fn reject_partial_or_corrupt_image_inside_complete_frame() {
+        assert_eq!(crc(b"123456789"), 0xcbf4_3926);
+        for n in 0..PNG.len() {
+            assert_eq!(png(&PNG[..n]), None);
+            let mut broken = PNG.to_vec();
+            broken[n] ^= 1;
+            assert_eq!(png(&broken), None);
+        }
+        assert_eq!(png(&[PNG, b"x"].concat()), None);
+        let mut altered = PNG.to_vec();
+        altered[16] = 1;
+        let sum = crc(&altered[12..29]);
+        altered[29..33].copy_from_slice(&sum.to_be_bytes());
+        assert_eq!(png(&altered), None);
+        let mut animated = PNG.to_vec();
+        animated[37..41].copy_from_slice(b"acTL");
+        let sum = crc(&animated[37..53]);
+        animated[53..57].copy_from_slice(&sum.to_be_bytes());
+        assert_eq!(png(&animated), None);
     }
 
     #[test]

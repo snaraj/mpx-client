@@ -419,10 +419,13 @@ struct Native {
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { throw LocalError.file }
         let picture = png as Data
-        let body = Array("\0image/png\0".utf8) + [3, 0] + Array(picture)
-        var frame = Array("APIC".utf8)
-        withUnsafeBytes(of: UInt32(body.count).bigEndian) { frame += $0 }
-        frame += [0, 0] + body
+        func pictureFrame(_ bytes: Data, type: String = "image/png") -> [UInt8] {
+            let body = Array(("\0" + type + "\0").utf8) + [3, 0] + Array(bytes)
+            var frame = Array("APIC".utf8)
+            withUnsafeBytes(of: UInt32(body.count).bigEndian) { frame += $0 }
+            return frame + [0, 0] + body
+        }
+        let frame = pictureFrame(picture)
         func tag(_ bytes: [UInt8]) -> [UInt8] {
             // The v2.3 tag size uses seven bits per byte. The frame size uses eight.
             let size = [21, 14, 7, 0].map { UInt8((bytes.count >> $0) & 127) }
@@ -447,9 +450,12 @@ struct Native {
                 mpx_wave_read(handle, $0.baseAddress, UInt32($0.count))
             }
             precondition(frames == 4000 && samples.prefix(4000 * 4).elementsEqual(pcm.dropFirst(44)))
+            let thumbnail = library.thumbnail(track.id)
+            let saved = FileManager.default.fileExists(atPath: library.cover(track.id).path)
             if expected != nil {
-                let thumbnail = library.thumbnail(track.id)
-                precondition(thumbnail?.width == 384 && thumbnail?.height == 192, "Missing embedded front cover")
+                precondition(saved && thumbnail?.width == 384 && thumbnail?.height == 192, "Missing embedded front cover")
+            } else {
+                precondition(!saved && thumbnail == nil, "Invalid image left a saved cover")
             }
             var audio: AudioFileID?
             guard AudioFileOpenURL(path as CFURL, .readPermission, kAudioFileWAVEType, &audio) == noErr,
@@ -468,6 +474,22 @@ struct Native {
         invalid[6] |= 0x80
         try check(chunk("id3 ", invalid))
         try check(chunk("id3 ", tag(Array(frame.dropLast()))))
+        // Intact tag and frame around an incomplete or damaged image.
+        var damaged = picture
+        damaged[damaged.count / 2] ^= 4
+        for image in [picture.prefix(picture.count / 2), picture.dropLast(12),
+                      picture.dropLast(), picture + Data([0]), damaged] {
+            try check(chunk("id3 ", tag(pictureFrame(image))))
+        }
+        try check(chunk("id3 ", tag(pictureFrame(Data("no-url".utf8), type: "-->"))))
+        try check(chunk("id3 ", tag(pictureFrame(Data([255, 216, 255]), type: "image/jpeg"))))
+        // One RGB pixel with a missing Adler byte but correct PNG chunk CRCs.
+        let incompleteStream = Data([
+            137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,
+            8,2,0,0,0,144,119,83,222,0,0,0,11,73,68,65,84,120,156,99,8,117,
+            237,4,0,2,22,1,204,69,67,120,0,0,0,0,73,69,78,68,174,66,96,130
+        ])
+        try check(chunk("id3 ", tag(pictureFrame(incompleteStream))))
         var oversized = frame
         oversized += [UInt8](repeating: 0, count: 4_194_305 - 10 - frame.count)
         try check(chunk("id3 ", tag(oversized)))
