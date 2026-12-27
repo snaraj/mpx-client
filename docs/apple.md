@@ -16,9 +16,16 @@ into the local shelf.
 
 The FLAC path accepts stereo at 8–192 kHz, with 16 or 24 valid bits, a
 known positive frame count and at most 4,294,967,303 encoded bytes. It
-reads 32 KiB at a time for sequential decoding and checks each MPX1 reply.
-The initial metadata probe and playback are separate reads. A decoder
-request for a few bytes can therefore fetch up to 32,767 extra bytes.
+checks each MPX1 reply. A separate metadata probe and ordinary small
+sequential reads use a 32 KiB refill. A one-byte request can leave up to
+32,767 bytes unused. When seeking at least one second into a file larger
+than 64 KiB, the player uses 64 KiB refills while skipping to the requested
+frame, including the repeated header. This can leave up to 65,535 bytes
+unused. The player keeps that verified remainder and returns to the normal
+refill size when it reaches the frame. A refill stops at the end of the
+file. Fewer round trips can reduce the initial wait but may transfer more
+data before the first sample.
+
 The final PCM block waits for the complete source, valid frame checksums
 and exact output count. A later failure can stop playback after an earlier
 prefix has played. Transport authentication remains necessary for every
@@ -31,6 +38,21 @@ The producer waits for demand on a dedicated queue. It stages at most
 100 ms in addition to four scheduled output blocks and the decoder's own
 buffers. Stop or seek invalidates the previous attempt. End-of-input alone
 cannot establish that the output device finished playing.
+
+## Preview a local FLAC
+
+In an Apple build with the optional decoder, pause the queue and let any
+save finish. Choose **Preview FLAC** and select one local stereo FLAC file
+up to 32 MiB. Wait for the duration to appear, then press **Play**.
+Use the ten-second controls to move through the recording. **Close preview**
+returns to the same paused queue entry and position. Leaving the app also
+closes the preview. After an interruption, choose the file again.
+
+The preview holds one snapshot of the encoded file in memory. Opening
+checks its format and duration. Playback checks the audio frames as it
+decodes, so a damaged recording can stop after a valid beginning. The
+preview creates no saved copy or server approval. It does not update the
+shelf. Standard builds keep the WAV picker only.
 
 ## Run on a Mac
 

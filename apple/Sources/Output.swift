@@ -5,6 +5,7 @@ import AVFoundation
 actor Decoder {
     private enum Source {
         case local(UInt64)
+        case preview(LocalFLAC, UUID)
         case listener(ListenerStream, UUID)
     }
     private let source: Source
@@ -21,6 +22,12 @@ actor Decoder {
         self.source = .local(stream)
         self.frame = start
         self.format = format
+    }
+
+    init(preview: LocalFLAC, start: UInt64) {
+        source = .preview(preview, preview.attempt)
+        format = preview.format
+        frame = start
     }
 
     init(stream: ListenerStream, start: UInt64) {
@@ -46,6 +53,10 @@ actor Decoder {
                 Int(mpx_wave_read(handle, $0.baseAddress, UInt32($0.count)))
             }
             bytes = data
+        case .preview(let preview, let attempt):
+            bytes = try await preview.read(frame: frame, attempt: attempt)
+            count = bytes.count / (channels * width)
+            frame += UInt64(count)
         case .listener(let stream, let attempt):
             bytes = try await stream.read(frame: frame, attempt: attempt)
             count = bytes.count / (channels * width)
@@ -78,12 +89,14 @@ protocol ListenerOutput: AnyObject {
 }
 
 @MainActor
-final class Output: PlaybackOutput, ListenerOutput {
+final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
     enum Event { case started(String), ended, failed }
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
     private var id = UUID()
     private var reader: Decoder?
+    private var preview: LocalFLAC?
+    private var previewAttempt: UUID?
     private var recording: ListenerRecording?
     private var filling = false
     private var started = false
@@ -111,6 +124,9 @@ final class Output: PlaybackOutput, ListenerOutput {
         engine = nil
         node = nil
         reader = nil
+        preview?.cancelPending()
+        preview = nil
+        previewAttempt = nil
         recording?.cancelPending()
         recording = nil
         queued = 0
@@ -134,6 +150,14 @@ final class Output: PlaybackOutput, ListenerOutput {
         recording = stream.recording
         begin(format: stream.format, seconds: seconds, notify: notify) { first in
             Decoder(stream: stream, start: first)
+        }
+    }
+
+    func play(preview: LocalFLAC, seconds: Double, notify: @escaping (Event) -> Void) {
+        self.preview = preview
+        previewAttempt = preview.attempt
+        begin(format: preview.format, seconds: seconds, notify: notify) { first in
+            Decoder(preview: preview, start: first)
         }
     }
 
@@ -185,6 +209,10 @@ final class Output: PlaybackOutput, ListenerOutput {
         }
     }
 
+    private func admits(_ blocks: Int) -> Bool {
+        preview?.attempt == previewAttempt && recording?.admits(blocks) != false
+    }
+
     private func fill(_ token: UUID) {
         guard token == id, !filling, let reader, let engine, let node else { return }
         filling = true
@@ -193,7 +221,7 @@ final class Output: PlaybackOutput, ListenerOutput {
                 while token == id && queued < 4 && sent < frames {
                     let buffer = try await reader.next()
                     guard token == id else { return }
-                    guard recording?.admits(queued + 1) != false else { throw LocalError.file }
+                    guard admits(queued + 1) else { throw LocalError.file }
                     sent += UInt64(buffer.frameLength)
                     queued += 1
                     node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -201,7 +229,7 @@ final class Output: PlaybackOutput, ListenerOutput {
                     }
                 }
                 guard token == id else { return }
-                guard recording?.admits(queued) != false else { throw LocalError.file }
+                guard admits(queued) else { throw LocalError.file }
                 filling = false
                 if started {
                     // An interrupted engine must not be restarted by a late refill.
@@ -209,7 +237,7 @@ final class Output: PlaybackOutput, ListenerOutput {
                 } else {
                     try engine.start()
                     guard token == id else { return }
-                    guard recording?.admits(queued) != false else { throw LocalError.file }
+                    guard admits(queued) else { throw LocalError.file }
                     started = true
                     node.play()
                     let out = engine.outputNode.outputFormat(forBus: 0)
@@ -225,7 +253,9 @@ final class Output: PlaybackOutput, ListenerOutput {
         guard id == token else { return }
         guard engine?.isRunning == true else { finish(.failed); return }
         queued -= 1
-        if let recording, !recording.active || (queued == 0 && sent < frames) {
+        if let preview, preview.attempt != previewAttempt || (queued == 0 && sent < frames) {
+            finish(.failed)
+        } else if let recording, !recording.active || (queued == 0 && sent < frames) {
             finish(.failed)
         } else if queued == 0 && sent == frames { finish(.ended) }
         else { fill(token) }

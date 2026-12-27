@@ -1,5 +1,159 @@
 import Observation
 import SwiftUI
+#if os(iOS)
+import AVFoundation
+#endif
+
+/// One local file owns playback until its sheet closes. Reuse the shelf's
+/// playback exclusion without creating a listener visit or changing the queue.
+@MainActor @Observable
+final class PreviewPlayer: Identifiable {
+    enum Phase: String {
+        case idle = "Ready", opening = "Opening FLAC", paused = "Paused"
+        case buffering = "Buffering", playing = "Playing", ended = "Finished"
+        case failed = "Preview unavailable", closed = "Preview closed"
+    }
+
+    private let local: Player
+    private let output: any PreviewOutput
+    private var file: LocalFLAC?
+    @ObservationIgnored private var probe: Task<LocalFLAC, Error>?
+    @ObservationIgnored private var playback: UUID?
+    #if os(iOS)
+    @ObservationIgnored private var disruptions: AudioDisruptions?
+    #endif
+    private(set) var title = ""
+    private(set) var position: Double = 0
+    private(set) var phase = Phase.idle
+    private(set) var failure: String?
+    var format: Format? { file?.format }
+    var active: Bool { phase == .buffering || phase == .playing }
+
+    init?(_ local: Player, output: any PreviewOutput = Output()) {
+        guard local.enterListener() else { return nil }
+        self.local = local
+        self.output = output
+        #if os(iOS)
+        disruptions = AudioDisruptions { [weak self] in self?.receive($0) }
+        #endif
+    }
+
+    func open(_ url: URL) async {
+        guard phase == .idle else { return }
+        phase = .opening
+        let task = Task {
+            try Task.checkCancellation()
+            return try await LocalFLAC.open(url)
+        }
+        probe = task
+        defer { probe = nil }
+        do {
+            let selected = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: { task.cancel() }
+            guard phase == .opening, !Task.isCancelled else {
+                selected.cancelPending()
+                throw CancellationError()
+            }
+            file = selected
+            title = Track.localTitle(url.lastPathComponent) ?? "FLAC recording"
+            phase = .paused
+        } catch {
+            if phase == .opening {
+                fail("Choose a local stereo FLAC file up to 32 MiB with 16-bit or 24-bit audio.")
+            }
+        }
+    }
+
+    func play() {
+        guard let file, phase == .paused || phase == .ended else { return }
+        if position >= file.format.seconds { position = 0 }
+        let token = UUID()
+        playback = token
+        phase = .buffering
+        output.play(preview: file, seconds: position) { [weak self] event in
+            guard let self, self.playback == token else { return }
+            switch event {
+            case .started:
+                self.phase = .playing
+            case .ended:
+                self.playback = nil
+                self.phase = .ended
+                self.position = self.format?.seconds ?? 0
+                self.releaseSession()
+            case .failed:
+                self.fail("Playback stopped. Check the file and audio output, then choose the file again.")
+            }
+        }
+    }
+
+    func sample() {
+        guard phase == .playing, let cursor = output.position, cursor.isFinite, let format else { return }
+        position = format.sampledTime(cursor)
+    }
+
+    func pause() {
+        guard active else { return }
+        sample()
+        guard active else { return }
+        playback = nil
+        phase = .paused
+        output.stop(discardGraph: false)
+        releaseSession()
+    }
+
+    func seek(_ seconds: Double) {
+        guard seconds.isFinite, let format else { return }
+        let resume = active
+        pause()
+        // A synchronous disruption during stop takes precedence over this seek.
+        guard phase == .paused || phase == .ended else { return }
+        position = min(format.lastFrameSeconds, max(0, seconds))
+        phase = .paused
+        if resume { play() }
+    }
+
+    func receive(_ change: Player.AudioChange) {
+        guard change != .interruptionEnded else { return }
+        fail("Audio was interrupted. Choose the file again to restart the preview.",
+             discardGraph: change == .servicesLost || change == .servicesReset)
+    }
+
+    private func fail(_ message: String, discardGraph: Bool = false) {
+        guard phase != .closed, phase != .failed else { return }
+        failure = message
+        retire(.failed, discardGraph: discardGraph)
+    }
+
+    func end() {
+        guard phase != .closed else { return }
+        retire(.closed)
+        local.leaveListener()
+    }
+
+    private func retire(_ terminal: Phase, discardGraph: Bool = false) {
+        let running = active
+        phase = terminal
+        playback = nil
+        #if os(iOS)
+        disruptions = nil
+        #endif
+        probe?.cancel()
+        file?.cancelPending()
+        file = nil
+        title = ""
+        if running {
+            output.stop(discardGraph: discardGraph)
+            if !discardGraph { releaseSession() }
+        }
+    }
+
+    private func releaseSession() {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+    }
+}
 
 /// Keep the local shelf mounted while the listener owns playback. Leaving
 /// the sheet restores its current search, queue and paused position.

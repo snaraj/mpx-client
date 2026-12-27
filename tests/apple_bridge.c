@@ -470,6 +470,47 @@ static bool decode_from(struct flac_test *t, const mpx_flac_layout *layout,
                                   layout, start, flac_live, flac_pcm);
 }
 
+static bool preview_from(struct flac_test *t, const mpx_flac_layout *layout,
+                         unsigned start, enum flac_fault fault) {
+    t->position = start;
+    t->offset = t->callbacks = 0;
+    t->fault = fault;
+    return mpx_preview_flac_decode(t->encoded, t->size, layout, start, t, flac_live, flac_pcm);
+}
+
+static void check_preview(unsigned width) {
+    static struct flac_test t;
+    make_flac(&t, width);
+    mpx_flac_layout layout = {.frames = 1};
+    assert(!mpx_preview_flac_probe(NULL, 0, &layout) && !layout.frames);
+    bool ok = mpx_preview_flac_probe(t.encoded, t.size, &layout);
+    if (!mpx_stream_flac_available()) {
+        assert(!ok && !layout.frames && !preview_from(&t, &layout, 0, CLEAN) && !t.callbacks);
+        return;
+    }
+    assert(ok && layout.frames == TOTAL && layout.rate == 44100 && !layout.binding.server);
+    assert(layout.bits == 8 * width && layout.channels == 2);
+    const unsigned starts[] = {0, 1, BLOCK - 1, BLOCK, BLOCK + 1, TOTAL - 1};
+    for (unsigned i = 0; i < sizeof starts / sizeof starts[0]; ++i) {
+        assert(preview_from(&t, &layout, starts[i], CLEAN));
+        assert(t.position == TOTAL && t.callbacks && !t.offset);
+    }
+    assert(!preview_from(&t, &layout, TOTAL, CLEAN) && !t.callbacks);
+    assert(!preview_from(&t, &layout, TOTAL - 1, FLAC_RETIRED) && !t.callbacks);
+    assert(!preview_from(&t, &layout, 0, CANCEL) && t.callbacks == 1);
+    assert(!decode_from(&t, &layout, 0, CLEAN) && !t.callbacks && !t.offset);
+    mpx_flac_layout changed = layout;
+    changed.binding.server = 1;
+    assert(!preview_from(&t, &changed, 0, CLEAN) && !t.callbacks);
+    changed = layout;
+    changed.frames--;
+    assert(!preview_from(&t, &changed, 0, CLEAN) && !t.callbacks);
+    t.size--;
+    assert(!preview_from(&t, &layout, 0, CLEAN) && t.position == TOTAL - BLOCK);
+    t.encoded[t.size++] ^= 1;
+    assert(!preview_from(&t, &layout, 0, CLEAN) && t.position == TOTAL - BLOCK);
+}
+
 static void check_flac(unsigned width) {
     static struct flac_test t;
     make_flac(&t, width);
@@ -615,6 +656,8 @@ int main(void) {
     check_copy_removal();
     check_playlist();
     check_stream();
+    check_preview(2);
+    check_preview(3);
     check_flac(2);
     check_flac(3);
     static const unsigned char sample[] = {
