@@ -5,6 +5,7 @@ import ImageIO
 
 enum LocalError: Error {
     case file, size, format, session, output, busy, uncertainCommit
+    case noSavedQueue, missingSavedCopy
 }
 
 struct Format: Codable, Equatable, Sendable {
@@ -418,14 +419,21 @@ struct Library: Sendable {
 
         // Read each referenced WAV once, even when the queue repeats it.
         // Keep only the digest and file identity after each bounded read.
-        private func localCopies(_ ids: [UUID], _ tracks: [Track], _ folder: Int32) throws -> [mpx_local_copy] {
+        private func localCopies(_ ids: [UUID], _ tracks: [Track], _ folder: Int32,
+                                 missing: LocalError = .file) throws -> [mpx_local_copy] {
             let numbers = Dictionary(uniqueKeysWithValues: tracks.enumerated().map { ($0.element.id, $0.offset) })
+            // Resolve the entire list before hashing any audio. A missing
+            // last entry can otherwise cost an almost full library read.
+            let indices = try ids.map { id in
+                guard let index = numbers[id] else { throw missing }
+                return index
+            }
             let hex = Array("0123456789abcdef".utf8)
             var pins = [PendingRemoval.Identity]()
-            let copies = try ids.map { id -> mpx_local_copy in
+            let copies = try zip(ids, indices).map { id, index -> mpx_local_copy in
                 let path = library.file(id)
-                guard let index = numbers[id], let pin = try identity(folder, path),
-                      pin.bytes == tracks[index].bytes else { throw LocalError.file }
+                guard let pin = try identity(folder, path), pin.bytes == tracks[index].bytes
+                else { throw LocalError.file }
                 let fd = openat(folder, path.lastPathComponent, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
                 guard fd >= 0 else { throw LocalError.file }
                 defer { close(fd) }
@@ -516,13 +524,14 @@ struct Library: Sendable {
             try operation.withLock {
                 let folder = try lockedFolder()
                 defer { close(folder) }
-                guard !cleanupPending, before.version == 1, try library.restore() == before,
-                      let saved = try savedQueue(folder) else { throw LocalError.session }
+                guard !cleanupPending, before.version == 1 else { throw LocalError.session }
+                guard let saved = try savedQueue(folder) else { throw LocalError.noSavedQueue }
+                guard try library.restore() == before else { throw LocalError.session }
                 let path = library.queueFile(saved.second)
                 guard try identity(folder, path) != nil,
                       let data = try library.read(path, limit: 70_000),
                       Data(SHA256.hash(data: data)) == saved.digest else { throw LocalError.session }
-                let copies = try localCopies(saved.copies, before.tracks, folder)
+                let copies = try localCopies(saved.copies, before.tracks, folder, missing: .missingSavedCopy)
                 var frame: UInt64 = 0
                 let raw = data.withUnsafeBytes { input in
                     mpx_playlist_restore(input.bindMemory(to: UInt8.self).baseAddress, UInt32(data.count),

@@ -9,6 +9,8 @@
   from restoring your saved queue.
 - Add native Apple storage for one independently verified source playlist.
   Local queue saves remain separate. Download and sync are still pending.
+- Explain how to save a new queue on Apple devices when there is no
+  saved queue or a referenced copy is missing from the library.
 - Recognize a remembered server on iPhone when its configuration still
   matches. Forget it offline. Every visit still requires approval.
 - Open **Connect** from the Apple player without disturbing a paused

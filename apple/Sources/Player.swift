@@ -241,6 +241,12 @@ final class Player {
             return true
         } catch LocalError.uncertainCommit {
             removal = .uncertain
+        } catch LocalError.noSavedQueue {
+            notice = entries.isEmpty ? "No saved queue. Add songs, then choose Save Queue." :
+                "No saved queue. Choose Save Queue to keep this one."
+        } catch LocalError.missingSavedCopy {
+            notice = entries.isEmpty ? "A saved copy is missing. Add songs, then choose Save Queue to replace the saved list." :
+                "A saved copy is missing. Choose Save Queue to replace the saved list."
         } catch {
             notice = action == .save ? "Could not save the queue. Check storage and the saved audio." :
                 "Could not restore the queue. Check for a missing queue or a changed or deleted copy."
