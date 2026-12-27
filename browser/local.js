@@ -59,8 +59,15 @@ function libraryIndex(tracks) {
     for (const {title} of tracks) counts.set(title, (counts.get(title) || 0) + 1);
     const index = new Map();
     tracks.forEach((track, position) => {
-        const title = counts.get(track.title) > 1
-            ? track.title + ", library item " + (position + 1) : track.title;
+        let title = track.title;
+        if (counts.get(title) > 1) {
+            // The item number distinguishes generated labels. Reserve all literal titles.
+            const base = title + ", library item " + (position + 1);
+            title = base;
+            for (let suffix = 2; counts.has(title); suffix++) {
+                title = base + ", label " + suffix;
+            }
+        }
         index.set(track, {position, title});
     });
     return index;

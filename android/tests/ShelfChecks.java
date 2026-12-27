@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.UUID;
 
@@ -88,6 +89,51 @@ public final class ShelfChecks {
         check(shelf.selected == c && shelf.entries.equals(Arrays.asList(a, c, b)));
         check(c.track == second && b.track == first && c.track.title.equals("Quiet"));
         System.out.println("Duplicate action titles, filters and queue selection passed.");
+    }
+
+    private static void literalTitles(Shelf source, File root) throws IOException {
+        Shelf shelf = new Shelf();
+        String base = "Quiet, library item 2";
+        String[] names = {"Quiet", "Quiet", base, base + ", label 2"};
+        for (int i = 0; i < names.length; i++) {
+            Shelf.Track wav = source.tracks.get(i % 3);
+            shelf.tracks.add(new Shelf.Track(i == 3 ? UUID.randomUUID() : wav.id,
+                    names[i], i == 1 ? "Ridge" : "Inlet", "", wav.bytes, wav.rate, wav.channels, wav.duration));
+            if (i == 2) check(shelf.libraryTitles().get(shelf.tracks.get(1)).equals(base + ", label 2"));
+        }
+        Shelf.Track target = shelf.tracks.get(1);
+        shelf.append(target);
+        check(shelf.select(shelf.append(target)));
+        shelf.position = 3500;
+        File extra = shelf.tracks.get(3).file(root);
+        Files.copy(source.tracks.get(0).file(root).toPath(), extra.toPath());
+        Shelf restored;
+        try {
+            restored = Shelf.read(new ByteArrayInputStream(saved(shelf)), root);
+        } finally {
+            Files.delete(extra.toPath());
+        }
+        for (Shelf view : Arrays.asList(shelf, restored)) {
+            IdentityHashMap<Shelf.Track, String> labels = view.libraryTitles();
+            check(labels.get(view.tracks.get(0)).equals("Quiet, library item 1"));
+            check(labels.get(view.tracks.get(1)).equals(base + ", label 3"));
+            for (int i = 0; i < names.length; i++) {
+                Shelf.Track track = view.tracks.get(i);
+                check(track.title.equals(names[i]) && track.matches("ridge") == (i == 1));
+                check(track.matches("label") == (i == 3));
+                if (i >= 2) check(labels.get(track).equals(names[i]));
+            }
+            check(view.selected == view.entries.get(1) && view.position == 3500);
+            check(view.selected.track == view.tracks.get(1) && view.selected.track.id.equals(target.id));
+        }
+        for (int n = 3; shelf.tracks.size() < Shelf.LIMIT; n++) {
+            shelf.tracks.add(new Shelf.Track(UUID.randomUUID(), base + ", label " + n,
+                    "", "", 44, 44100, 2, 1000));
+        }
+        IdentityHashMap<Shelf.Track, String> labels = shelf.libraryTitles();
+        check(labels.get(target).equals(base + ", label 499"));
+        check(new HashSet<>(labels.values()).size() == 500);
+        System.out.println("Literal action labels, filtered duplicates, checkpoint and 500 titles passed.");
     }
 
     private static void delayedActivation(Shelf shelf) {
@@ -239,6 +285,7 @@ public final class ShelfChecks {
                 }
             }
             libraryTitles();
+            literalTitles(shelf, root);
             delayedActivation(shelf.snapshot());
             oracle(shelf.snapshot());
             restore(shelf, root);
