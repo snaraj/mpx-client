@@ -1,5 +1,8 @@
 //! Decoder symbols are always present. Only an explicit local build supplies
 //! the pinned, separately reviewed FLAC crate. No callback survives a call.
+#[path = "preview.rs"]
+mod preview;
+
 use super::{Binding, Exchange, Observer, c_char, c_void};
 
 type Live = unsafe extern "C" fn(*mut c_void) -> bool;
@@ -154,7 +157,10 @@ mod engine {
     // grant deadline and checks the live generation around both callbacks.
     const OVERHEAD: Duration = Duration::from_secs(60);
 
-    fn inspect<R: Read>(binding: Binding, decoder: &mpx_flac::Decoder<R>) -> Option<FlacLayout> {
+    pub(super) fn inspect<R: Read>(
+        binding: Binding,
+        decoder: &mpx_flac::Decoder<R>,
+    ) -> Option<FlacLayout> {
         let (rate, bits, channels) = decoder.format();
         let layout = FlacLayout {
             reserved: 0,

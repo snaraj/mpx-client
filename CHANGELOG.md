@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Preview a selected local stereo FLAC up to 32 MiB in Apple builds with
+  the optional decoder. Return to the paused queue without saving a copy.
 - Reduce round trips when seeking at least one second into a FLAC recording
   in Apple builds with the optional decoder. Normal playback keeps its
   existing read size after the skipped audio.

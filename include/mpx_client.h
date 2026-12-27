@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 // Handles and IDs are nonzero. Indices are zero based. Calls may block.
-// Use from the control or preparation thread. Only mpx_stream_* call back.
+// Use from the control or preparation thread. Only mpx_stream_* and
+// mpx_preview_flac_decode call back.
 uint64_t mpx_queue_create(void);
 void mpx_queue_destroy(uint64_t q);
 // Snapshot q without any occurrence of track. Use the original one-based
@@ -178,6 +179,21 @@ bool mpx_stream_flac_decode(uint64_t server, const char *library, const char *tr
                             const char *sha256, uint64_t bytes, void *context,
                             mpx_range_exchange exchange, const mpx_flac_layout *layout,
                             uint64_t start_frame, mpx_flac_live live, mpx_flac_consume consume);
+
+// Explicit local preview on a worker. Both calls borrow the same immutable
+// file (1..33554432 bytes) until return. The caller owns file identity.
+// Probe metadata only into exclusive, aligned, disjoint storage. Local layouts
+// have an all-zero binding. A failed probe zeros a valid output layout.
+// Standard builds refuse both calls without callbacks.
+bool mpx_preview_flac_probe(const uint8_t *bytes, uint32_t length, mpx_flac_layout *layout);
+// Pass the unmodified layout and a non-null context. Decode from byte zero,
+// emitting only frames from start_frame (< frames). The same synchronous
+// PCM rules apply. Check selection and cancellation in both callbacks and
+// through drain. On false discard queued output, even after an accepted prefix.
+bool mpx_preview_flac_decode(const uint8_t *bytes, uint32_t length,
+                             const mpx_flac_layout *layout, uint64_t start_frame,
+                             void *context, mpx_flac_live live, mpx_flac_consume consume);
+
 // Convert a complete interleaved block to disjoint writable planes,
 // up to 19,200 frames. For mono, supply NULL for right. On false discard
 // both outputs. All buffers must be non-overlapping and valid until return.

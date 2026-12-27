@@ -222,18 +222,119 @@ private struct Transport: View {
 // needs access to playback, file selection or the user's library.
 private enum ShelfSheet: Identifiable {
     case help
+    case preview(URL)
     case recording(Track)
     case rename(Track)
     case removal(Track)
 
-    enum ID: Hashable { case help, recording(UUID), rename(UUID), removal(UUID) }
+    enum ID: Hashable { case help, preview, recording(UUID), rename(UUID), removal(UUID) }
     var id: ID {
         switch self {
         case .help: .help
+        case .preview: .preview
         case .recording(let track): .recording(track.id)
         case .rename(let track): .rename(track.id)
         case .removal(let track): .removal(track.id)
         }
+    }
+}
+
+// Acquire the shelf only once the sheet appears. Cancelling the picker
+// or abandoning presentation leaves the local controls available.
+private struct PreviewSelection: View {
+    let local: Player
+    let url: URL
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var preview: PreviewPlayer?
+
+    var body: some View {
+        ZStack {
+            if let preview {
+                PreviewSheet(player: preview, close: close)
+            } else {
+                ProgressView("Opening FLAC")
+            }
+        }
+        .task {
+            guard !Task.isCancelled, preview == nil else { return }
+            guard scene == .active, let current = PreviewPlayer(local) else {
+                local.notice = "Pause playback and finish saving before previewing a file."
+                dismiss()
+                return
+            }
+            preview = current
+            await current.open(url)
+        }
+        .onDisappear { preview?.end() }
+        .onChange(of: scene) { if scene != .active { close() } }
+    }
+
+    private func close() {
+        preview?.end()
+        dismiss()
+    }
+}
+
+struct PreviewSheet: View {
+    let player: PreviewPlayer
+    let close: () -> Void
+    @Environment(\.dynamicTypeSize) private var type
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Button(action: close) {
+                    Text("Close preview").frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(citrus).keyboardShortcut(.cancelAction)
+                    .accessibilityHint("Stop playback and return to the library.")
+                    .accessibilityIdentifier("preview.close")
+                Text("FLAC preview").font(.title.bold()).accessibilityAddTraits(.isHeader)
+                if let format = player.format {
+                    Text(verbatim: player.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Text(format.summary).font(.subheadline)
+                    Text(player.phase.rawValue).foregroundStyle(citrus)
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView(value: player.position, total: format.seconds).accessibilityHidden(true)
+                        Text("\(clock(player.position)) / \(clock(format.seconds))").monospacedDigit()
+                            .accessibilityLabel("Elapsed \(clock(player.position)) of \(clock(format.seconds))")
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        if !type.isAccessibilitySize {
+                            HStack { transport }.fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .leading) { transport }
+                    }.buttonStyle(.bordered).controlSize(.large)
+                    Text("Keep MPX open to listen. This file stays out of your library and queue.")
+                        .font(.callout).foregroundStyle(paper.opacity(0.85))
+                } else if let failure = player.failure {
+                    Text(player.phase.rawValue).font(.headline).foregroundStyle(citrus)
+                    Text(failure)
+                } else if player.phase != .closed {
+                    ProgressView("Opening FLAC")
+                }
+            }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
+        }.foregroundStyle(paper).tint(citrus).background(ink).preferredColorScheme(.dark)
+            .accessibilityAction(.escape) { close() }
+            .task(id: player.active) {
+                while player.active {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    player.sample()
+                }
+            }
+        #if os(macOS)
+        .frame(minWidth: 320, idealWidth: 430, minHeight: 360, idealHeight: 460)
+        #endif
+    }
+
+    @ViewBuilder private var transport: some View {
+        Button("Back 10 s") { player.seek(player.position - 10) }
+            .accessibilityLabel("Back 10 seconds").accessibilityIdentifier("preview.back")
+        Button(player.active ? "Pause" : "Play") {
+            if player.active { player.pause() } else { player.play() }
+        }.accessibilityIdentifier("preview.toggle")
+        Button("Forward 10 s") { player.seek(player.position + 10) }
+            .accessibilityLabel("Forward 10 seconds").accessibilityIdentifier("preview.forward")
     }
 }
 
@@ -444,6 +545,7 @@ struct Shelf: View {
     @ViewState private var query = ""
     @ViewState private var queue = false
     @ViewState private var picking = false
+    @ViewState private var pickingFLAC = false
     @ViewState private var sheet: ShelfSheet?
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.scenePhase) private var scene
@@ -505,6 +607,7 @@ struct Shelf: View {
             .sheet(item: $sheet) { panel in
                 switch panel {
                 case .help: OfflineHelp()
+                case .preview(let url): PreviewSelection(local: player, url: url)
                 case .recording(let track): details(track)
                 case .rename(let track): SavedTitleEditor(player: player, track: track) { sheet = nil }
                 case .removal(let track): RemoveCopyConfirmation(player: player, track: track) { sheet = nil }
@@ -525,7 +628,8 @@ struct Shelf: View {
     }
 
     private var source: some View {
-        Text(player.active ? "Pause to connect" : player.canChangeQueue ? "On this device" : "Finish saving first")
+        let paused = mpx_stream_flac_available() ? "Pause to preview or connect" : "Pause to connect"
+        return Text(player.active ? paused : player.canChangeQueue ? "On this device" : "Finish saving first")
             .font(.subheadline).foregroundStyle(paper.opacity(0.85))
     }
 
@@ -541,6 +645,41 @@ struct Shelf: View {
             .accessibilityIdentifier("listener.open")
     }
 
+    private var previewButton: some View {
+        Button { pickingFLAC = true } label: {
+            Text("Preview FLAC").font(.headline).frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(citrus)
+            .disabled(!player.canChangeQueue || scene != .active)
+            .accessibilityHint("Choose one local file to play without saving a copy.")
+            .accessibilityIdentifier("preview.open")
+    }
+
+    @ViewBuilder private func sourceControls(_ connect: @escaping () -> Void) -> some View {
+        if mpx_stream_flac_available(), let flac = UTType(filenameExtension: "flac", conformingTo: .audio) {
+            ViewThatFits(in: .horizontal) {
+                HStack { source; Spacer(minLength: 8); previewButton; connectButton(connect) }
+                VStack(alignment: .leading) {
+                    source
+                    HStack { previewButton; Spacer(minLength: 8); connectButton(connect) }
+                }
+                VStack(alignment: .leading) { source; previewButton; connectButton(connect) }
+            }
+            .fileImporter(isPresented: $pickingFLAC, allowedContentTypes: [flac]) { result in
+                switch result {
+                case .success(let url):
+                    guard scene == .active, sheet == nil else { return }
+                    sheet = .preview(url)
+                case .failure: player.notice = "File selection unavailable."
+                }
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack { source; Spacer(minLength: 8); connectButton(connect) }
+                VStack(alignment: .leading) { source; connectButton(connect) }
+            }
+        }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 16) {
             ViewThatFits(in: .horizontal) {
@@ -553,12 +692,7 @@ struct Shelf: View {
                 }
                 VStack(alignment: .leading) { sections; help }
             }
-            if let connect {
-                ViewThatFits(in: .horizontal) {
-                    HStack { source; Spacer(minLength: 8); connectButton(connect) }
-                    VStack(alignment: .leading) { source; connectButton(connect) }
-                }
-            }
+            if let connect { sourceControls(connect) }
             if player.saveFailed {
                 Text("Changes are in memory only. Free space to save this session.")
                 Button("Retry save") { player.checkpoint() }.disabled(player.writing)

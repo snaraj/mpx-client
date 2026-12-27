@@ -148,7 +148,7 @@ final class Player {
         visitingListener = true
         queueRequest = UUID()
         #if os(iOS)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        if bindings != nil { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
         #endif
         return true
     }
@@ -559,6 +559,9 @@ final class Player {
 
     private func publish() {
         #if os(iOS)
+        // Only a player which installed system playback controls can
+        // publish or clear their metadata.
+        guard bindings != nil else { return }
         guard let track = current?.track else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
         var info: [String: Any] = [MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyPlaybackDuration: track.format.seconds,

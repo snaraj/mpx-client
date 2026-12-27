@@ -11,7 +11,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
     private let replies: [Data]
     private let track: String
     private let digest: String
-    private let media: Data
+    let media: Data
     private let mime: String
     private let lock = NSLock()
     private var live = true
@@ -226,6 +226,35 @@ private final class StreamOutput: ListenerOutput {
         recording?.cancelPending()
         recording = nil
         stops += 1
+    }
+}
+
+@MainActor
+private final class PreviewProbe: PreviewOutput, PlaybackOutput {
+    var position: Double?
+    var starts: [Double] = []
+    var callbacks: [(Output.Event) -> Void] = []
+    var discards: [Bool] = []
+    var source: LocalFLAC?
+    var onStop: (() -> Void)?
+
+    func play(path: URL, format: Format, seconds: Double, notify: @escaping (Output.Event) -> Void) {
+        preconditionFailure("Shelf started during preview")
+    }
+
+    func play(preview: LocalFLAC, seconds: Double, notify: @escaping (Output.Event) -> Void) {
+        source = preview
+        starts.append(seconds)
+        callbacks.append(notify)
+    }
+
+    func stop(discardGraph: Bool) {
+        source?.cancelPending()
+        source = nil
+        discards.append(discardGraph)
+        let action = onStop
+        onStop = nil
+        action?()
     }
 }
 
@@ -603,7 +632,175 @@ enum ListenerStreamTests {
                   "PASS unavailable FLAC refused before preparation")
     }
 
+    private static func previewFiles(_ root: URL, valid: Data) async throws {
+        let file = root.appendingPathComponent("Boundary.flac")
+        let link = root.appendingPathComponent("Link.flac")
+        let wrong = root.appendingPathComponent("Wrong.wav")
+        try valid.write(to: file)
+        try valid.write(to: wrong)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        for url in [link, wrong] {
+            do { _ = try await LocalFLAC.open(url); preconditionFailure("Opened wrong file") }
+            catch LocalError.file { }
+        }
+        try Data().write(to: file)
+        do { _ = try await LocalFLAC.open(file); preconditionFailure("Opened empty file") }
+        catch LocalError.size { }
+        try Data(repeating: 0, count: valid.count).write(to: file)
+        do { _ = try await LocalFLAC.open(file); preconditionFailure("Opened malformed header") }
+        catch LocalError.format { }
+
+        // This frame is shorter than one output quantum. A truncated CRC
+        // or trailing bytes must withhold all of it, even after a valid probe.
+        let limit = UInt64(32 * 1024 * 1024)
+        for length in [UInt64(valid.count - 1), limit, limit + 1] {
+            try valid.write(to: file)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: length)
+            try handle.close()
+            if length > limit {
+                do { _ = try await LocalFLAC.open(file); preconditionFailure("Opened oversized file") }
+                catch LocalError.size { }
+                continue
+            }
+            let source = try await LocalFLAC.open(file)
+            let key = source.attempt
+            precondition(source.format.frames == 4096)
+            do {
+                _ = try await Decoder(preview: source, start: 0).next()
+                preconditionFailure("Released invalid FLAC tail")
+            } catch is CancellationError { }
+            precondition(source.attempt != key)
+        }
+    }
+
+    private static func previewPlayback(_ player: PreviewPlayer, _ output: PreviewProbe,
+                                        _ file: URL, bits: Int) async throws {
+        guard let format = player.format else { throw LocalError.format }
+        precondition(format.frames == 49152 && format.bits == bits && player.phase == .paused)
+        precondition(player.title == file.lastPathComponent && player.position == 0 && output.starts.isEmpty)
+        // Replacement after opening cannot change this immutable selection.
+        try Data([0]).write(to: file)
+        player.play()
+        guard let selected = output.source else { throw LocalError.output }
+        precondition(player.phase == .buffering && output.starts == [0])
+        output.callbacks[0](.started("Synthetic"))
+        let original = Decoder(preview: selected, start: 0)
+        let first = try await silentBlock(original)
+        precondition(first == 4410)
+        output.position = 24256.0 / 44100
+        player.pause()
+        precondition(player.phase == .paused && format.startFrame(at: player.position) == 24256)
+        do { _ = try await original.next(); preconditionFailure("Decoded across pause") }
+        catch is CancellationError { }
+        player.play()
+        precondition(format.startFrame(at: output.starts[1]) == 24256)
+        output.callbacks[1](.started("Synthetic"))
+        player.seek(.nan)
+        precondition(output.starts.count == 2 && player.phase == .playing)
+        player.seek(10)
+        output.callbacks[0](.ended)
+        output.callbacks[1](.failed)
+        precondition(player.phase == .buffering && output.starts.count == 3 && output.discards == [false, false])
+        let frame = format.startFrame(at: output.starts[2])
+        precondition(frame == 49151 && output.source === selected)
+        output.callbacks[2](.started("Synthetic"))
+        let tail = try await silentBlock(Decoder(preview: selected, start: frame))
+        precondition(tail == 1)
+        output.stop(discardGraph: false)
+        output.callbacks[2](.ended)
+        precondition(player.phase == .ended && player.position == format.seconds)
+        player.seek(-10)
+        precondition(player.phase == .paused && player.position == 0 && output.starts.count == 3)
+        player.play()
+        player.receive(.interruptionEnded)
+        precondition(output.starts.last == 0 && player.phase == .buffering)
+        if bits == 16 {
+            player.receive(.servicesLost)
+            precondition(output.discards.last == true)
+        } else {
+            output.callbacks[3](.started("Synthetic"))
+            output.onStop = { player.receive(.unplugged) }
+            player.seek(0.5)
+            precondition(output.discards.last == false)
+        }
+        output.callbacks[3](.started("Late"))
+        player.play()
+        precondition(player.phase == .failed && player.format == nil && player.failure != nil)
+        precondition(output.starts.count == 4 && output.source == nil)
+    }
+
+    private static func localPreview() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let library = Library(folder: root.appendingPathComponent("Shelf"))
+        try manager.createDirectory(at: library.folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let wav = root.appendingPathComponent("Local.wav")
+        try StreamScript(1).media.write(to: wav)
+        let track = try library.copy(wav, available: Library.quota)
+        let saved = Snapshot(version: 1, tracks: [track], order: [1, 1], index: 1, position: 0.25)
+        try Library.Writer(library).save(saved)
+        let shelf = try await Player.open(library, output: PreviewProbe())
+        let original = try Data(contentsOf: library.state)
+        let inventory = try manager.contentsOfDirectory(atPath: library.folder.path).sorted()
+        let selected = shelf.entries[1]
+        precondition(shelf.current == selected && shelf.snapshot == saved && shelf.phase == .paused)
+        let file = root.appendingPathComponent("Sample.FLAC")
+        for bits in [16, 24] {
+            try StreamScript(2, flac: bits, longFlac: true).media.write(to: file)
+            let output = PreviewProbe()
+            guard let player = PreviewPlayer(shelf, output: output) else { throw LocalError.busy }
+            precondition(PreviewPlayer(shelf, output: output) == nil && !shelf.canChangeQueue)
+            let command = ContinuousClock.now
+            shelf.apply(.play, receivedAt: command)
+            shelf.seek(0)
+            shelf.next()
+            shelf.enqueue(track, play: true)
+            await player.open(file)
+            if mpx_stream_flac_available() {
+                try await previewPlayback(player, output, file, bits: bits)
+            } else {
+                player.play()
+                precondition(player.phase == .failed && player.format == nil && output.starts.isEmpty)
+                do { _ = try await LocalFLAC.open(file); preconditionFailure("Decoder not linked") }
+                catch LocalError.format { }
+            }
+            player.end()
+            shelf.apply(.play, receivedAt: command)
+            precondition(shelf.current == selected && shelf.snapshot == saved && shelf.canChangeQueue)
+            precondition(player.phase == .closed && player.title.isEmpty)
+        }
+        if mpx_stream_flac_available() {
+            let valid = try StreamScript(3, flac: 16).media
+            try await previewFiles(root, valid: valid)
+            try valid.write(to: file)
+            let output = PreviewProbe()
+            guard let player = PreviewPlayer(shelf, output: output) else { throw LocalError.busy }
+            await player.open(file)
+            player.play()
+            player.end()
+            guard let fresh = PreviewPlayer(shelf, output: output) else { throw LocalError.busy }
+            player.end()
+            output.callbacks[0](.started("Late"))
+            output.callbacks[0](.failed)
+            precondition(player.phase == .closed && output.discards == [false] && shelf.visitingListener)
+            let cancelled = Task { await fresh.open(file) }
+            cancelled.cancel()
+            await cancelled.value
+            precondition(fresh.phase == .failed && fresh.format == nil && output.starts == [0])
+            fresh.end()
+        }
+        let after = try Data(contentsOf: library.state)
+        let files = try manager.contentsOfDirectory(atPath: library.folder.path).sorted()
+        precondition(original == after && files == inventory && shelf.snapshot == saved)
+        precondition(shelf.current == selected && shelf.phase == .paused && shelf.canChangeQueue)
+        print(mpx_stream_flac_available() ? "PASS local FLAC preview, seek, cancellation, file limits and queue isolation" :
+                  "PASS local FLAC preview unavailable, paused duplicate and shelf preserved")
+    }
+
     static func run() async throws {
+        try await localPreview()
         try await flacBlocks()
         try await flacIntegration()
         try await selectionCancellation()
