@@ -1,9 +1,10 @@
-//! One local WAV queue. No listener, grant, path or device state.
+//! Offline WAV queues. No listener, grant, path or device state.
 use super::{Id, QUEUES};
+use crate::contract::identifier;
 use crate::playlist::{Plan, Prepared, Row, Source};
 use crate::playlist_record::{LocalCopy, MAX_BYTES, Position, Record, Restored, encode};
 use crate::queue::CAPACITY;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const LOCAL: Source<'static> = Source {
     server: Id::MIN,
@@ -125,8 +126,65 @@ fn restore(bytes: &[u8], verified: bool, copies: &[Evidence]) -> Option<Restored
         .ok()
 }
 
+#[repr(C)]
+pub struct PlaylistSource {
+    server: u64,
+    revision: u64,
+    library_len: u8,
+    playlist_len: u8,
+    library: [u8; 64],
+    playlist: [u8; 64],
+}
+
+#[repr(C)]
+pub struct SourceCopy {
+    local: Evidence,
+    id_len: u8,
+    id: [u8; 64],
+}
+
+fn field(bytes: &[u8; 64], len: u8) -> Option<&str> {
+    let text = std::str::from_utf8(bytes.get(..usize::from(len))?).ok()?;
+    identifier(text).then_some(text)
+}
+
+fn restore_source(
+    bytes: &[u8],
+    verified: bool,
+    selected: &PlaylistSource,
+    copies: &[SourceCopy],
+) -> Option<Restored> {
+    let source = Source {
+        server: Id::new(selected.server)?,
+        library: field(&selected.library, selected.library_len)?,
+    };
+    let playlist = field(&selected.playlist, selected.playlist_len)?;
+    let record = Record::open(bytes, source, playlist, |_| verified).ok()?;
+    if record.revision() != selected.revision || record.copy_count() != copies.len() {
+        return None;
+    }
+
+    // Source IDs and local UUIDs are separate namespaces. Equal audio hashes
+    // do not make two UUIDs interchangeable. Record checks local queue keys.
+    let mut uuids = BTreeSet::new();
+    let mut known = BTreeMap::new();
+    for copy in copies {
+        let id = field(&copy.id, copy.id_len)?;
+        let (wav, local) = copy.local.parse()?;
+        if !uuids.insert(wav.track) || known.insert(id, (wav, local)).is_some() {
+            return None;
+        }
+    }
+    record
+        .restore(|expected| {
+            let &(wav, local) = known.get(expected.track)?;
+            (wav.bytes == expected.bytes && wav.sha256 == expected.sha256).then_some(local)
+        })
+        .ok()
+}
+
 // SAFETY: caller guarantees count initialized, immutable elements for the call.
-unsafe fn evidence<'a>(copies: *const Evidence, count: u32) -> Option<&'a [Evidence]> {
+unsafe fn evidence<'a, T>(copies: *const T, count: u32) -> Option<&'a [T]> {
     if copies.is_null() || !copies.is_aligned() || !(1..=CAPACITY).contains(&(count as usize)) {
         return None;
     }
@@ -164,17 +222,15 @@ pub unsafe extern "C" fn mpx_playlist_encode(
     bytes.len() as u32
 }
 
-/// # Safety
-/// Supply length immutable bytes, count valid immutable copies and a disjoint,
-/// aligned writable frame pointer. The host verifies the complete record.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mpx_playlist_restore(
+// SAFETY: the caller provides initialized record and copy buffers, and a
+// disjoint, aligned writable frame pointer. No input survives this call.
+unsafe fn restore_queue<T>(
     data: *const u8,
     length: u32,
-    verified: bool,
-    copies: *const Evidence,
+    copies: *const T,
     count: u32,
     frame: *mut u64,
+    resolve: impl FnOnce(&[u8], &[T]) -> Option<Restored>,
 ) -> u64 {
     if data.is_null()
         || !(1..=MAX_BYTES).contains(&(length as usize))
@@ -189,7 +245,7 @@ pub unsafe extern "C" fn mpx_playlist_restore(
     };
     // SAFETY: non-null, bounded, and length readable bytes supplied by caller.
     let bytes = unsafe { std::slice::from_raw_parts(data, length as usize) };
-    let Some(restored) = restore(bytes, verified, copies) else {
+    let Some(restored) = resolve(bytes, copies) else {
         return 0;
     };
     let id = QUEUES.insert(restored.queue);
@@ -198,4 +254,48 @@ pub unsafe extern "C" fn mpx_playlist_restore(
         unsafe { frame.write(restored.paused.map_or(0, |p| p.frame)) };
     }
     id
+}
+
+/// # Safety
+/// Supply length immutable bytes, count valid immutable copies and a disjoint,
+/// aligned writable frame pointer. The host verifies the complete record.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpx_playlist_restore(
+    data: *const u8,
+    length: u32,
+    verified: bool,
+    copies: *const Evidence,
+    count: u32,
+    frame: *mut u64,
+) -> u64 {
+    // SAFETY: the caller supplies valid buffers for this call per the header.
+    unsafe {
+        restore_queue(data, length, copies, count, frame, |bytes, local| {
+            restore(bytes, verified, local)
+        })
+    }
+}
+
+/// # Safety
+/// As for mpx_playlist_restore, with an immutable, initialized selection
+/// and independently verified mapping from source IDs to local UUIDs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpx_source_playlist_restore(
+    data: *const u8,
+    length: u32,
+    verified: bool,
+    source: *const PlaylistSource,
+    copies: *const SourceCopy,
+    count: u32,
+    frame: *mut u64,
+) -> u64 {
+    if source.is_null() || !source.is_aligned() {
+        return 0;
+    }
+    // SAFETY: the caller supplies valid buffers for this call per the header.
+    unsafe {
+        restore_queue(data, length, copies, count, frame, |bytes, mapped| {
+            restore_source(bytes, verified, &*source, mapped)
+        })
+    }
 }

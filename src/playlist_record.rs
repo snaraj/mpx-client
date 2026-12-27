@@ -264,6 +264,16 @@ impl<'a> Record<'a> {
         Plan::new(self.row(), &self.copies).map_err(|_| Error::InvalidRecord)
     }
 
+    /// Revision of the validated snapshot. This alone cannot identify a save.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Number of distinct source copies, independent of repeated occurrences.
+    pub fn copy_count(&self) -> usize {
+        self.copies.len()
+    }
+
     pub fn position(&self) -> Option<Position> {
         self.paused
     }

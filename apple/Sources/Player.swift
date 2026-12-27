@@ -165,7 +165,32 @@ final class Player {
     func saveQueue(_ token: UUID) async -> Bool { await changeQueue(.save, token) }
     func restoreQueue(_ token: UUID) async -> Bool { await changeQueue(.restore, token) }
 
-    private func changeQueue(_ action: QueueAction, _ token: UUID) async -> Bool {
+    // Only an authorized download host can supply an independent selection.
+    // Never use the cached envelope to construct one.
+    func saveSourcePlaylist(_ token: UUID, _ source: SourcePlaylist, record: Data,
+                            replacing previous: SourcePlaylist?) async -> Bool {
+        await changeQueue(.storeSource(source, record, previous), token)
+    }
+
+    func restoreSourcePlaylist(_ token: UUID, _ source: SourcePlaylist) async -> Bool {
+        await changeQueue(.openSource(source), token)
+    }
+
+    private enum QueueChange {
+        case save, restore
+        case storeSource(SourcePlaylist, Data, SourcePlaylist?)
+        case openSource(SourcePlaylist)
+
+        var action: QueueAction {
+            switch self {
+            case .save, .storeSource: .save
+            case .restore, .openSource: .restore
+            }
+        }
+    }
+
+    private func changeQueue(_ change: QueueChange, _ token: UUID) async -> Bool {
+        let action = change.action
         guard canChangeQueue else { return false }
         guard token == queueRequest else {
             notice = "The queue changed. Check the current order and try again."
@@ -179,7 +204,7 @@ final class Player {
         }
         let before = snapshot
         do {
-            switch action {
+            switch change {
             case .save:
                 guard !entries.isEmpty else { return false }
                 if let current, position >= current.track.format.seconds {
@@ -190,9 +215,17 @@ final class Player {
                     try writer.saveQueue(before, queue: queue)
                 }.value
                 notice = "Queue saved on this device."
-            case .restore:
+            case let .storeSource(source, record, previous):
+                try await Task.detached(priority: .utility) { [writer] in
+                    try writer.saveSourcePlaylist(before, source, record: record, replacing: previous)
+                }.value
+                notice = "Playlist saved on this device."
+            case .restore, .openSource:
+                let source: SourcePlaylist?
+                if case let .openSource(binding) = change { source = binding } else { source = nil }
                 let (raw, seconds) = try await Task.detached(priority: .utility) { [writer] in
-                    try writer.restoreQueue(before)
+                    if let source { return try writer.restoreSourcePlaylist(before, source) }
+                    return try writer.restoreQueue(before)
                 }.value
                 request = .idle
                 occurrenceBase = lastOccurrence
@@ -203,7 +236,7 @@ final class Player {
                 route = nil
                 pauseReason = nil
                 publish()
-                notice = "Saved queue restored."
+                notice = source == nil ? "Saved queue restored." : "Offline playlist restored."
             }
             return true
         } catch LocalError.uncertainCommit {
