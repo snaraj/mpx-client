@@ -1,0 +1,250 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.54902,0.48235,0.88627,1.00000",
+          "srgb:0.29412,0.22353,0.61961,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.54902,0.48235,0.88627,1.00000",
+          "srgb:0.29412,0.22353,0.61961,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Quavers and pipe",
+      "layers": [
+        {
+          "image-name-specializations": [
+            {
+              "value": "big-quaver.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "big-quaver.svg"
+            }
+          ],
+          "name": "Big quaver",
+          "glass": true
+        },
+        {
+          "image-name-specializations": [
+            {
+              "value": "small-quaver.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "small-quaver.svg"
+            }
+          ],
+          "name": "Small quaver",
+          "glass": true
+        },
+        {
+          "image-name-specializations": [
+            {
+              "value": "ember.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "ember.svg"
+            }
+          ],
+          "name": "Ember",
+          "glass": true
+        },
+        {
+          "image-name-specializations": [
+            {
+              "value": "mouthpiece.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "mouthpiece.svg"
+            }
+          ],
+          "name": "Mouthpiece",
+          "glass": true
+        },
+        {
+          "image-name-specializations": [
+            {
+              "value": "bowl.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "bowl.svg"
+            }
+          ],
+          "name": "Bowl",
+          "glass": true
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Hat",
+      "layers": [
+        {
+          "image-name-specializations": [
+            {
+              "value": "brim.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "brim.svg"
+            }
+          ],
+          "name": "Brim",
+          "glass": true
+        },
+        {
+          "image-name-specializations": [
+            {
+              "value": "band.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "band.svg"
+            }
+          ],
+          "name": "Band",
+          "glass": true
+        },
+        {
+          "image-name-specializations": [
+            {
+              "value": "cone.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "cone.svg"
+            }
+          ],
+          "name": "Cone",
+          "glass": true
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Face",
+      "layers": [
+        {
+          "image-name-specializations": [
+            {
+              "value": "nose.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "nose.svg"
+            }
+          ],
+          "name": "Nose",
+          "glass": true
+        },
+        {
+          "image-name-specializations": [
+            {
+              "value": "moustache.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "moustache.svg"
+            }
+          ],
+          "name": "Moustache",
+          "glass": true
+        },
+        {
+          "image-name-specializations": [
+            {
+              "value": "beard.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "beard.svg"
+            }
+          ],
+          "name": "Beard",
+          "glass": true
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.55
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    },
+    {
+      "name": "Sky",
+      "layers": [
+        {
+          "image-name-specializations": [
+            {
+              "value": "sky.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "sky.svg"
+            }
+          ],
+          "hidden-specializations": [
+            {
+              "value": false
+            },
+            {
+              "appearance": "tinted",
+              "value": true
+            }
+          ],
+          "name": "Sky",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.5
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

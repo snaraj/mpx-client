@@ -4,6 +4,7 @@ import json
 from contextlib import chdir
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -151,6 +152,9 @@ def profiles():
                 "wrong SDK")
         require(output("plutil", "-extract", "UIBackgroundModes.0", "raw", app / "Info.plist") == "audio",
                 "app missing background audio")
+        built = json.loads(output("plutil", "-extract", "CFBundleIcons.CFBundleAlternateIcons", "json", "-o", "-",
+                                  app / "Info.plist"))
+        require(sorted(built) == icons(), "app missing icons to choose from")
         require(not (app / "embedded.mobileprovision").exists(), "unexpected profile")
         print("Unsigned", sdk, "executable", (app / "MPX").stat().st_size, "bytes", flush=True)
     device_test_apps()
@@ -159,6 +163,36 @@ def profiles():
     for locale in ("en_US", "tr_TR", "sv_SE", "ja_JP"):
         subprocess.run(["target/apple/filter", "--parity-only", "-AppleLocale", locale], check=True)
     print("PASS mpx/arm64", flush=True)
+
+
+def icons():
+    """The icons to choose from have the same names everywhere, and Settings draws them in their real colors."""
+    apple = Path("apple")
+    code = (apple / "Sources/AppIcon.swift").read_text()
+    names = re.findall(r'case (.*)', code)[:2]
+    names = [name for line in names for name in re.findall(r'\w+ = "(\w+)"', line)]
+    others = sorted(names[1:])
+    require(names[0] == "Cobalt" and len(names) == 6, "icon names")
+    require(sorted(path.stem for path in apple.glob("*.icon")) == sorted(["MPX", *others]), "icon folders")
+    listed = re.search(r"^ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = (.*)$",
+                       (apple / "Apple.xcconfig").read_text(), re.M)[1].split()
+    project = (apple / "MPX.xcodeproj/project.pbxproj").read_text()
+    require(sorted(listed) == others == sorted(set(re.findall(r"path = (\w+)\.icon;", project)) - {"MPX"}),
+            "icons in the project")
+    colors = {name.capitalize(): set(shades.split()) for name, shades in re.findall(r'\.(\w+): "([0-9a-f ]+)"', code)}
+    for name in names:
+        folder = apple / ("MPX.icon" if name == "Cobalt" else name + ".icon")
+        used = set()
+        for path in (folder / "Assets").iterdir():
+            if not path.stem.endswith(("-dark", "-mono")):
+                used |= set(re.findall(r'fill="#([0-9a-f]{6})"', path.read_text()))
+        require(used and used == colors[name], f"colors of {name}")
+        if name != "Cobalt":
+            layers = [layer for group in json.loads((folder / "icon.json").read_text())["groups"]
+                      for layer in group["layers"]]
+            require(all([entry.get("appearance") for entry in layer["image-name-specializations"]] == [None, "dark"]
+                        for layer in layers), f"dark version of {name}")
+    return others
 
 
 def package():
@@ -192,6 +226,7 @@ def package():
         subprocess.run(["plutil", "-lint", path], check=True)
     info = plistlib.loads(Path("apple/Info.plist").read_bytes())
     require(info["UIBackgroundModes"] == ["audio"], "background entitlement")
+    icons()
     print("PASS mpx/manifests", flush=True)
 
 

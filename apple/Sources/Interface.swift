@@ -222,15 +222,17 @@ private struct Transport: View {
 // needs access to playback, file selection or the user's library.
 private enum ShelfSheet: Identifiable {
     case help
+    case settings(IconSystem)
     case preview(URL)
     case recording(Track)
     case rename(Track)
     case removal(Track)
 
-    enum ID: Hashable { case help, preview, recording(UUID), rename(UUID), removal(UUID) }
+    enum ID: Hashable { case help, settings, preview, recording(UUID), rename(UUID), removal(UUID) }
     var id: ID {
         switch self {
         case .help: .help
+        case .settings: .settings
         case .preview: .preview
         case .recording(let track): .recording(track.id)
         case .rename(let track): .rename(track.id)
@@ -440,19 +442,28 @@ struct RemoveCopyConfirmation: View {
     }
 }
 
+struct SheetTitle: View {
+    let title: String
+    let done: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button(action: done) {
+                Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(citrus).keyboardShortcut(.cancelAction)
+        }.padding(.horizontal, 20).padding(.vertical, 8)
+        Divider()
+    }
+}
+
 struct OfflineHelp: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Help").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button { dismiss() } label: {
-                    Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(citrus).keyboardShortcut(.cancelAction)
-            }.padding(.horizontal, 20).padding(.vertical, 8)
-            Divider()
+            SheetTitle(title: "Help") { dismiss() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     topic("Save a copy",
@@ -550,9 +561,11 @@ struct Shelf: View {
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.scenePhase) private var scene
 
+    private let icons: IconSystem?
     private let connect: (() -> Void)?
 
-    init(player: Player, showQueue: Bool = false, connect: (() -> Void)? = nil) {
+    init(player: Player, showQueue: Bool = false, icons: IconSystem? = .device, connect: (() -> Void)? = nil) {
+        self.icons = icons
         self.connect = connect
         self.player = player
         self._queue = ViewState(initialValue: showQueue)
@@ -607,6 +620,7 @@ struct Shelf: View {
             .sheet(item: $sheet) { panel in
                 switch panel {
                 case .help: OfflineHelp()
+                case .settings(let icons): AppSettings(icons: icons)
                 case .preview(let url): PreviewSelection(local: player, url: url)
                 case .recording(let track): details(track)
                 case .rename(let track): SavedTitleEditor(player: player, track: track) { sheet = nil }
@@ -688,9 +702,9 @@ struct Shelf: View {
             }
             ViewThatFits(in: .horizontal) {
                 if !dynamicType.isAccessibilitySize {
-                    HStack(spacing: 16) { sections; Spacer(minLength: 0); help }
+                    HStack(spacing: 16) { sections; Spacer(minLength: 0); settings; help }
                 }
-                VStack(alignment: .leading) { sections; help }
+                VStack(alignment: .leading) { sections; settings; help }
             }
             if let connect { sourceControls(connect) }
             if player.saveFailed {
@@ -789,6 +803,16 @@ struct Shelf: View {
     @ViewBuilder private var sections: some View {
         section("Library", false)
         section("Queue · \(player.entries.count)", true)
+    }
+
+    @ViewBuilder private var settings: some View {
+        if let icons {
+            Button { sheet = .settings(icons) } label: {
+                Text("Settings").frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(citrus)
+                .accessibilityHint("Choose the app icon.")
+                .accessibilityIdentifier("settings.open")
+        }
     }
 
     private var help: some View {
