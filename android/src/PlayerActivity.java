@@ -338,7 +338,7 @@ public final class PlayerActivity extends Activity {
         controls.setVisibility(shelf.entries.isEmpty() ? View.GONE : View.VISIBLE);
         if (shelf.entries.isEmpty()) return;
         Shelf.Entry display = shelf.selected == null ? shelf.entries.get(0) : shelf.selected;
-        title.setText(audio.phase().label + " · " + display.track.title);
+        title.setText(audio.phase().label + " · " + display.track.title + legacyNote(display.track));
         String action = audio.active() ? "Pause" : "Play";
         toggle.setText(action);
         toggle.setContentDescription(action);
@@ -380,12 +380,17 @@ public final class PlayerActivity extends Activity {
         else changed();
     }
 
+    private static String legacyNote(Shelf.Track track) {
+        return track.legacy() ? " · Unverified copy" : "";
+    }
+
     private void details(Shelf.Track track) {
         String artist = track.artist.isEmpty() ? "Artist unavailable" : track.artist;
         String album = track.album.isEmpty() ? "Album unavailable" : track.album;
         String format = "PCM 16-bit  ·  " + track.rate + " Hz  ·  " + (track.channels == 1 ? "Mono" : "Stereo");
         new AlertDialog.Builder(this).setTitle(track.title).setMessage(artist + "\n" + album
-                + "\n\n" + format + "\n" + clock(track.duration) + "  ·  Saved on this device")
+                + "\n\n" + format + "\n" + clock(track.duration) + "  ·  Saved on this device"
+                + (track.legacy() ? "\n\nUnverified copy. Save the original again to check the new copy on restore." : ""))
                 .setPositiveButton("Done", null).show();
     }
 
@@ -467,15 +472,17 @@ public final class PlayerActivity extends Activity {
             name.setText((row == null ? "" : (index + 1) + " · ") + track.title);
             name.setTextColor(current ? GOLD : PAPER);
             String by = track.artist.isEmpty() ? "Artist unavailable" : track.artist;
-            caption.setText((current ? audio.phase().label : by) + "  ·  " + clock(track.duration));
+            caption.setText((current ? audio.phase().label : by) + "  ·  " + clock(track.duration) + legacyNote(track));
             info.setSelected(current);
             if (row == null) {
                 String label = rows.titles.get(track);
-                info.setContentDescription("Details for " + label + ", " + by + ", " + clock(track.duration));
-                first.setContentDescription("Queue " + label);
-                second.setContentDescription("Play " + label);
+                // An old copy's status must not collide with a literal title.
+                String status = track.legacy() ? "Unverified copy · " : "";
+                info.setContentDescription(status + "Details for " + label + ", " + by + ", " + clock(track.duration));
+                first.setContentDescription(status + "Queue " + label);
+                second.setContentDescription(status + "Play " + label);
             } else {
-                String item = "queue item " + (index + 1) + " of " + shelf.entries.size() + ", " + track.title;
+                String item = "queue item " + (index + 1) + " of " + shelf.entries.size() + ", " + track.title + legacyNote(track);
                 info.setContentDescription("Play " + item + " from the beginning"
                         + (current ? ", " + audio.phase().label : ""));
                 first.setContentDescription("Move up, " + item);

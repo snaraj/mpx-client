@@ -109,6 +109,7 @@ final class Storage {
 
     private static Shelf.Track inspect(File copy, UUID id, WavCopy format, String fallback) throws IOException {
         long length = copy.length();
+        if (length != format.bytes) throw new IOException();
         int channels = format.channels;
         int rate = format.rate;
         MediaExtractor extractor = new MediaExtractor();
@@ -142,7 +143,7 @@ final class Storage {
                 if (album.isEmpty()) album = extra.album;
             }
             return new Shelf.Track(id, title.isEmpty() ? fallback : title, artist, album,
-                    length, rate, channels, (int) duration);
+                    length, rate, channels, (int) duration, format.pin());
         } finally {
             tags.release();
         }

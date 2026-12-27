@@ -56,7 +56,14 @@ providers operate independently. Choose a local file on the test device.
   and supply a valid duration. Actual playback support varies by output.
 - At most 500 recordings and 500 queue entries, 512 MiB per file, 2 GiB
   of local WAVs in total. Interrupted, unreferenced copies consume space.
-  A missing or modified-length saved file prevents restoration.
+  A missing or modified-length saved file prevents restoration. Each new
+  import also stores the SHA-256 digest of the whole WAV. On restore MPX
+  reads each such file once before displaying the library. A mismatch
+  leaves the saved files untouched. Older recordings are labeled
+  **Unverified copy** because the original digest is unavailable. Save
+  the original again to create a separate copy with a digest. Saving a
+  queue never changes the status of an older copy. After the first save,
+  use a build that supports version 2 checkpoints to reopen the library.
 - MediaExtractor probes a private file descriptor. MediaPlayer owns
   playback and seeking. Platform display tags take precedence. For
   missing tags MPX accepts a single LIST/INFO between fmt and final data,
@@ -76,7 +83,9 @@ order and track reference with the actual Rust queue over 6,000 steps.
 It also checks delayed activation after pause, repeated-entry restoration,
 invalid and truncated sessions,
 search, bounded file copying, refusal of replacement, PCM16 eligibility
-and malformed display tags. It does not invoke Android media or UI APIs.
+and malformed display tags. Fresh Java processes also test same-length WAV
+changes, older and mixed checkpoints, incomplete imports and recovery of a
+committed queue. These checks skip Android media, UI and AtomicFile APIs.
 
 For a separate manual check, use a fresh disposable app and the three
 generated files only. Import all three through **Save WAV**. Their names

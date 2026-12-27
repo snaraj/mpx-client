@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Check newly saved Android recordings for changes when reopening the
+  library. Older recordings remain available and show “Unverified copy”.
 - Preview a selected local stereo FLAC up to 32 MiB in Apple builds with
   the optional decoder. Return to the paused queue without saving a copy.
 - Reduce round trips when seeking at least one second into a FLAC recording
