@@ -113,6 +113,7 @@ struct Native {
         try verifyAlbumImport(library, silent)
         try await verifyTitleEdits(root, silent)
         try await verifyLibraryNames(root, silent)
+        try await verifyLiteralNames(root, silent)
         try await verifyRemoval(root, silent)
         try await verifySavedQueue(root, silent)
         try await verifySourcePlaylist(root, silent)
@@ -473,6 +474,37 @@ struct Native {
         while player.writing { await Task.yield() }
         precondition(player.current?.track == tracks[1] && player.entries.map(\.track) == [tracks[2], tracks[1]])
         print("PASS library action labels after restore, filtering, removal and selection")
+    }
+
+    private static func verifyLiteralNames(_ root: URL, _ silent: Data) async throws {
+        let library = Library(folder: root.appendingPathComponent("literal-labels"))
+        try FileManager.default.createDirectory(at: library.folder, withIntermediateDirectories: false)
+        let file = root.appendingPathComponent("Literal.wav")
+        try silent.write(to: file)
+        let sample = try library.copy(file, available: Library.quota)
+        let literal = "Quiet, library item 2"
+        let titles = ["Quiet", "Quiet", literal] + (2...498).map { "\(literal), label \($0)" }
+        let tracks = try titles.enumerated().map { index, title in
+            let id = index == 0 ? sample.id : UUID()
+            if index != 0 { try silent.write(to: library.file(id)) }
+            return Track(id: id, title: title, artist: index == 1 ? "Ridge" : nil, album: nil,
+                         format: sample.format, bytes: sample.bytes)
+        }
+        let saved = Snapshot(version: 1, tracks: tracks, order: [2, 3, 2], index: 2, position: 0.25)
+        try Library.Writer(library).save(saved)
+        let player = try await Player.open(library, output: TestOutput())
+        let names = tracks.map { player.libraryName($0) }
+        precondition(names.count == 500 && Set(names).count == 500)
+        precondition(names[0] == "Quiet, library item 1" && names[1] == "\(literal), label 499")
+        precondition(names.dropFirst(2) == titles.dropFirst(2))
+        let filter = player.catalog.filter("Ridge")
+        precondition(filter == [tracks[1]] && player.libraryName(filter[0]) == names[1])
+        precondition(player.snapshot == saved && player.phase == .paused && player.current?.track == tracks[1])
+        precondition(player.rename(tracks[2], to: "Wind"))
+        while player.writing { await Task.yield() }
+        precondition(!player.saveFailed && player.libraryName(tracks[1]) == literal)
+        precondition(player.snapshot.index == 2 && player.position == 0.25 && player.entries[2].track == tracks[1])
+        print("PASS 500 distinct library labels, literal title recovery, filtering and paused repeat")
     }
 
     private static func verifyTitleEdits(_ root: URL, _ silent: Data) async throws {

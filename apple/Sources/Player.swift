@@ -29,7 +29,17 @@ private struct LibraryLabels {
 
     func name(_ track: Track) -> String {
         guard let number = duplicate[track.id] else { return track.title }
-        return "\(track.title), library item \(number)"
+        // Reserve all literal titles. Generated labels for different copies
+        // cannot match each other because each ends with its own library
+        // number and, only on a collision, an explicit label number.
+        let base = "\(track.title), library item \(number)"
+        var candidate = base
+        var suffix = 2
+        while first[candidate] != nil {
+            candidate = "\(base), label \(suffix)"
+            suffix += 1
+        }
+        return candidate
     }
 }
 

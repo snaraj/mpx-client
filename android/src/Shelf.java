@@ -85,8 +85,16 @@ final class Shelf {
         IdentityHashMap<Track, String> titles = new IdentityHashMap<>();
         for (int i = 0; i < tracks.size(); i++) {
             Track track = tracks.get(i);
-            titles.put(track, counts.get(track.title) > 1
-                    ? track.title + ", library item " + (i + 1) : track.title);
+            String title = track.title;
+            if (counts.get(title) > 1) {
+                // The item number distinguishes generated labels. Reserve all literal titles.
+                String base = title + ", library item " + (i + 1);
+                title = base;
+                for (int suffix = 2; counts.containsKey(title); suffix++) {
+                    title = base + ", label " + suffix;
+                }
+            }
+            titles.put(track, title);
         }
         return titles;
     }

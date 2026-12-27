@@ -134,6 +134,27 @@ test("same-title actions use library positions across imports, filters and queue
     deck.stop();
 });
 
+test("literal titles take precedence over generated action labels across imports and filters", async () => {
+    const base = "Quiet, library item 2";
+    const {accepted: tracks} = await readBatch([
+        silence("Inlet - Fog - Quiet.wav"), silence("Ridge - Sun - Quiet.wav"), silence(base + ".wav"),
+    ], []);
+    assert.equal(libraryIndex(tracks).get(tracks[1]).title, base + ", label 2");
+    tracks.push(await recording(silence("copy.wav", {INAM: base + ", label 2"})));
+    const index = libraryIndex(tracks);
+    const names = query => tracks.filter(track => matches(track, query)).map(track => index.get(track).title);
+    assert.deepEqual(names(""), ["Quiet, library item 1", base + ", label 3", base, base + ", label 2"]);
+    assert.deepEqual(names("ridge"), [base + ", label 3"]);
+    assert.deepEqual(names("label"), [base + ", label 2"]);
+    assert.deepEqual(tracks.map(track => track.title), ["Quiet", "Quiet", base, base + ", label 2"]);
+
+    for (let n = 3; tracks.length < 500; n++) tracks.push({title: base + ", label " + n});
+    const full = libraryIndex(tracks);
+    assert.deepEqual(full.get(tracks[1]), {position: 1, title: base + ", label 499"});
+    assert.equal(new Set(tracks.map(track => full.get(track).title)).size, 500);
+    for (const track of tracks.slice(2)) assert.equal(full.get(track).title, track.title);
+});
+
 test("a repeated track keeps its own cursor and order, including across a paused Next", async () => {
     const {deck, live} = bench();
     const track = await recording(silence("repeat.wav"));
