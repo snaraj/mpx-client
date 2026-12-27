@@ -18,7 +18,9 @@
             targets = (A10000000000000000000005);
         };
         A10000000000000000000003 = { isa = PBXGroup;
-            children = (A10000000000000000000006, A10000000000000000000007, A10000000000000000000009, A10000000000000000000004);
+            children = (A10000000000000000000006, A10000000000000000000007, A10000000000000000000009,
+                        A1000000000000000000000A, A1000000000000000000000B, A1000000000000000000000C, A1000000000000000000000D, A1000000000000000000000E,
+                        A10000000000000000000004);
             sourceTree = "<group>";
         };
         A10000000000000000000004 = { isa = PBXGroup; children = (A10000000000000000000008);
@@ -29,13 +31,23 @@
                         A20000000000000000000006, A20000000000000000000007,
                         A20000000000000000000008, A20000000000000000000009,
                         A2000000000000000000000A, A2000000000000000000000B, A2000000000000000000000C, A2000000000000000000000D,
-                        A2000000000000000000000E, A2000000000000000000000F);
+                        A2000000000000000000000E, A2000000000000000000000F, A20000000000000000000010);
             path = Sources; sourceTree = "<group>";
         };
         A10000000000000000000007 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml;
             path = Info.plist; sourceTree = "<group>"; };
         A10000000000000000000009 = { isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon;
             path = MPX.icon; sourceTree = "<group>"; };
+        A1000000000000000000000A = { isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon;
+            path = Night.icon; sourceTree = "<group>"; };
+        A1000000000000000000000B = { isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon;
+            path = Silver.icon; sourceTree = "<group>"; };
+        A1000000000000000000000C = { isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon;
+            path = Graphite.icon; sourceTree = "<group>"; };
+        A1000000000000000000000D = { isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon;
+            path = Amethyst.icon; sourceTree = "<group>"; };
+        A1000000000000000000000E = { isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon;
+            path = Ultraviolet.icon; sourceTree = "<group>"; };
         A10000000000000000000008 = { isa = PBXFileReference; explicitFileType = wrapper.application;
             includeInIndex = 0; path = MPX.app; sourceTree = BUILT_PRODUCTS_DIR; };
         A20000000000000000000001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
@@ -53,6 +65,7 @@
         A2000000000000000000000D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenerConnect.swift; sourceTree = "<group>"; };
         A2000000000000000000000E = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListenerBookmark.swift; sourceTree = "<group>"; };
         A2000000000000000000000F = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalFLAC.swift; sourceTree = "<group>"; };
+        A20000000000000000000010 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIcon.swift; sourceTree = "<group>"; };
         A30000000000000000000001 = { isa = PBXBuildFile; fileRef = A20000000000000000000001; };
         A30000000000000000000002 = { isa = PBXBuildFile; fileRef = A20000000000000000000002; };
         A30000000000000000000003 = { isa = PBXBuildFile; fileRef = A20000000000000000000003; };
@@ -69,6 +82,12 @@
         A3000000000000000000000E = { isa = PBXBuildFile; fileRef = A2000000000000000000000E; };
         A3000000000000000000000F = { isa = PBXBuildFile; fileRef = A2000000000000000000000F; };
         A30000000000000000000010 = { isa = PBXBuildFile; fileRef = A10000000000000000000009; };
+        A30000000000000000000011 = { isa = PBXBuildFile; fileRef = A20000000000000000000010; };
+        A30000000000000000000012 = { isa = PBXBuildFile; fileRef = A1000000000000000000000A; };
+        A30000000000000000000013 = { isa = PBXBuildFile; fileRef = A1000000000000000000000B; };
+        A30000000000000000000014 = { isa = PBXBuildFile; fileRef = A1000000000000000000000C; };
+        A30000000000000000000015 = { isa = PBXBuildFile; fileRef = A1000000000000000000000D; };
+        A30000000000000000000016 = { isa = PBXBuildFile; fileRef = A1000000000000000000000E; };
         A10000000000000000000005 = { isa = PBXNativeTarget;
             buildConfigurationList = A40000000000000000000001;
             buildPhases = (A40000000000000000000002, A40000000000000000000003, A40000000000000000000004);
@@ -86,14 +105,15 @@
                         A30000000000000000000006, A30000000000000000000007,
                         A30000000000000000000008, A30000000000000000000009,
                         A3000000000000000000000A, A3000000000000000000000B, A3000000000000000000000C, A3000000000000000000000D,
-                        A3000000000000000000000E, A3000000000000000000000F);
+                        A3000000000000000000000E, A3000000000000000000000F, A30000000000000000000011);
             runOnlyForDeploymentPostprocessing = 0;
         };
         A40000000000000000000003 = { isa = PBXFrameworksBuildPhase;
             buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;
         };
         A40000000000000000000004 = { isa = PBXResourcesBuildPhase;
-            buildActionMask = 2147483647; files = (A30000000000000000000010); runOnlyForDeploymentPostprocessing = 0;
+            buildActionMask = 2147483647; files = (A30000000000000000000010, A30000000000000000000012, A30000000000000000000013, A30000000000000000000014, A30000000000000000000015, A30000000000000000000016);
+            runOnlyForDeploymentPostprocessing = 0;
         };
         A10000000000000000000002 = { isa = XCConfigurationList;
             buildConfigurations = (A50000000000000000000001, A50000000000000000000002);

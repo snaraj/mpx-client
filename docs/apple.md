@@ -267,6 +267,18 @@ Home Screen looks. Its layers are flat shapes. The system adds light,
 shadow and glass, so keep painted highlights out of them. His colors,
 sources and origin are on [the wizard's page](https://github.com/snaraj/mpx/blob/main/docs/icon.md) in MPX.
 
+**Settings** offers five more icons: Night, Silver, Graphite, Amethyst and
+Ultraviolet. Each has its own `.icon` folder with the same shapes in other
+colors. `icon.json` names every layer for dark icons too. Without that the
+system darkens white by itself, and the moustache turns black. The system
+keeps the choice and needs no permission. Each icon adds about 3.3 MB to the
+app, because Xcode also stores finished pictures.
+
+`AppIcon.swift` draws the pictures in Settings from the same letters and
+colors. `make verify` fails when names or colors differ between that file, the
+folders and the project. Letters, colors and folders come from MPX's own
+sources, so ask for new ones there.
+
 For a local device installation, open `apple/MPX.xcodeproj` in Xcode. The
 owner controls account sign-in, development team selection, trust and
 Developer Mode. Use a free local development team where supported. Set a
@@ -329,6 +341,8 @@ expiry, independent of host test results. Use approved nonpersonal files.
 - Exercise interruption, unplug, Bluetooth changes and loss of output. Check
   for unexpected resume and stale completions. Compare input, Float32 mix
   and negotiated route.
+- Choose each icon in Settings. Check the Home Screen, Spotlight and the
+  Settings app with light, dark, clear and tinted icons, and after a restart.
 - Test low storage, thermal pressure, accessibility sizes and VoiceOver on
   device. Record action latency, dropped frames and battery change.
 - Keep simulator checks, physical-device listening and measured audio

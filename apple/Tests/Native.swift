@@ -78,6 +78,7 @@ struct Native {
             ListenerTransportTests.run()
         }
         try await ListenerBookmarkTests.presentation()
+        iconChecks()
         try await ListenerStreamTests.run()
         try verifySeekInput()
         WaveSeriesTests.run()
@@ -233,6 +234,11 @@ struct Native {
             let unqueued = RemoveCopyConfirmation(player: preview, track: tracks[3], done: {})
             try await capture(unqueued, "remove-unqueued", 320, 570)
             try await capture(OfflineHelp(), "help", 320, 570)
+            let icons = IconSystem(current: { "Amethyst" }, change: { _ in })
+            try await capture(AppSettings(icons: icons), "settings", 390, 700)
+            try await capture(AppSettings(icons: icons).dynamicTypeSize(.accessibility5), "settings-large", 320, 1600)
+            try await capture(Shelf(player: preview, icons: icons, connect: {}), "shelf-settings", 390, 700)
+            try await capture(Shelf(player: preview, icons: icons, connect: {}), "shelf-settings-small", 320, 570)
             try await capture(Shelf(player: preview), "compact", 320, 570)
             try await capture(Shelf(player: preview).dynamicTypeSize(.accessibility2), "accessible", 320, 570)
             try await capture(Shelf(player: preview, showQueue: true).dynamicTypeSize(.accessibility5),
@@ -1409,6 +1415,22 @@ struct Native {
         let reopened = try await Player.open(Library(folder: folder))
         precondition(reopened.snapshot == expected)
         print("Single writer held across atomic saves. Independent reopen restored both copies.")
+    }
+
+    /// The system may refuse a change or keep a name from another version. The
+    /// drawing has to be whole, or Settings would show an empty tile.
+    @MainActor private static func iconChecks() {
+        precondition(AppIcon.allCases.map(\.rawValue) ==
+            ["Cobalt", "Night", "Silver", "Graphite", "Amethyst", "Ultraviolet"])
+        precondition(AppIcon.cobalt.file == nil && AppIcon.night.file == "Night")
+        for file in [nil, "", "night", "MPX", "Removed"] { precondition(AppIcon(file: file) == .cobalt) }
+        for icon in AppIcon.allCases { precondition(AppIcon(file: icon.file) == icon) }
+        let pictures = AppIcon.allCases.compactMap { $0.picture?.dataProvider?.data as Data? }
+        precondition(pictures.count == 6 && Set(pictures).count == 6 && pictures.allSatisfy { $0.count == 36 * 36 * 3 })
+        let corners = pictures.map { [$0.first!, $0.last!] }
+        precondition(corners[0] == [0xd5, 0xcb] && corners[1] == [0x0d, 0x17], "Sky of Cobalt and Night")
+        precondition(IconSystem.device == nil, "A Mac has no Home Screen")
+        print("Six icons: names, unknown names and drawings passed.")
     }
 
     private static func capture<V: View>(_ view: V, _ name: String, _ width: CGFloat = 430,

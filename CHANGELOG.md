@@ -5,6 +5,8 @@
 - Give MPX its own icon: a pixel art wizard whose pipe smoke is a stream
   of quavers. The iPhone app follows light, dark, clear and tinted Home
   Screens. The local browser player shows it in its tab.
+- Choose between six icons in Settings on iPhone: Cobalt, Night, Silver,
+  Graphite, Amethyst and Ultraviolet. It is the same wizard in other colors.
 - Allow an approved Apple listening session to open when the system repeats
   a matching certificate request. Send the client identity only once.
 - Check newly saved Android recordings for changes when reopening the
