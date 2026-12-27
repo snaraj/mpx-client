@@ -24,17 +24,19 @@ enum AppIcon: String, CaseIterable, Identifiable {
 
 /// Where a choice goes. The system keeps it and shows it on the Home Screen.
 @MainActor struct IconSystem {
+    /// While the system shows its message about a change, this waits until the
+    /// message is gone. Never ask while drawing, or the whole app stands still.
     let current: () -> String?
     let change: (String?) async throws -> Void
+    var used: AppIcon { AppIcon(file: current()) }
 
     /// Ask for an icon. The answer is the one really in use, also after a refusal.
     func choose(_ icon: AppIcon) async -> (used: AppIcon, failed: Bool) {
-        var failed = false
-        do { try await change(icon.file) } catch { failed = true }
-        return (AppIcon(file: current()), failed)
+        do { try await change(icon.file) } catch { return (used, true) }
+        return (icon, false)
     }
 
-    static var device: IconSystem? {
+    static let device: IconSystem? = {
         #if os(iOS)
         let app = UIApplication.shared
         guard app.supportsAlternateIcons else { return nil }
@@ -42,7 +44,7 @@ enum AppIcon: String, CaseIterable, Identifiable {
         #else
         return nil
         #endif
-    }
+    }()
 }
 
 struct AppSettings: View {
@@ -53,9 +55,9 @@ struct AppSettings: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicType
 
-    init(icons: IconSystem) {
+    init(icons: IconSystem, used: AppIcon) {
         self.icons = icons
-        _used = ViewState(initialValue: AppIcon(file: icons.current()))
+        _used = ViewState(initialValue: used)
     }
 
     var body: some View {
