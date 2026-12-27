@@ -9,6 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import tomllib
+from xml.etree import ElementTree
 
 
 def require(ok, detail):
@@ -165,6 +166,50 @@ def profiles():
     print("PASS mpx/arm64", flush=True)
 
 
+def copies(code):
+    """The browser player and the Android app show Cobalt, with every pixel as Settings draws it from AppIcon.swift."""
+    letters = re.search(r'let letters = "(\w+)"', code)[1]
+    cobalt, graphite = (dict(zip(letters, re.search(rf'\.{name}: "([0-9a-f ]+)"', code)[1].split()))
+                        for name in ("cobalt", "graphite"))
+    lines = re.search(r'let tile = """\n(.*?)\n"""', code, re.S)[1].split("\n")
+    tile = {(x, y): letter for y, line in enumerate(lines) for x, letter in enumerate(line)}
+    wizard = {(x + 10, y + 13): letter for (x, y), letter in tile.items() if letter not in "54321"}
+
+    def sky(x, y):
+        """The tone of a pixel in Android's larger sky, by MPX's formula."""
+        way = (.82 * (y - 10) + .3 * (49 - x)) / (1.12 * 39) * 4.6 - .1
+        dither = ((1, 9, 3, 11), (13, 5, 15, 7), (2, 10, 0, 8), (14, 6, 12, 4))[y % 4][x % 4]
+        return "54321"[min(4, int(max(0, way)) + (way - int(max(0, way)) > .625 + (dither + .5) / 64))]
+
+    def strength(letter):
+        """How solid a part of the themed icon is, by MPX's formula: as bright as in Graphite."""
+        light = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+                 for v in (value / 255 for value in bytes.fromhex(graphite[letter]))]
+        return f"{max(.35, sum(map(float.__mul__, (.2126, .7152, .0722), light)) ** .5):.2f}"
+
+    def painted(drawing, size, color, rows, *more):
+        """What every pixel shows. Shapes may only be rows of pixels, and a later one covers the ones below it."""
+        cells, row = {}, r"M(\d+)[ ,](\d+)h(\d+)v1h-\3z"
+        require(drawing.attrib == size, "size of the wizard's copies")
+        for path in drawing:
+            require(path.tag == "path" and not len(path) and set(path.keys()) == {color, rows, *more}
+                    and re.fullmatch(f"(?:{row})+", path.get(rows)), "shapes in the wizard's copies")
+            for x, y, width in re.findall(row, path.get(rows)):
+                cells.update({(int(x) + i, int(y)): [path.get(name) for name in (color, *more)] for i in range(int(width))})
+        return cells
+
+    mark = ElementTree.fromstring(re.search(r'<symbol id="mark".*?</symbol>', Path("browser/index.html").read_text())[0])
+    require(painted(mark, {"id": "mark", "viewBox": "0 0 36 36"}, "fill", "d")
+            == {cell: ["#" + cobalt[letter]] for cell, letter in tile.items()}, "pixels of the browser player's mark")
+    a = "{http://schemas.android.com/apk/res/android}"
+    size = {a + "width": "108dp", a + "height": "108dp", a + "viewportWidth": "60", a + "viewportHeight": "60"}
+    for name, more, pixels in (("sky", (), {(x, y): ["#" + cobalt[sky(x, y)]] for x in range(60) for y in range(60)}),
+                               ("wizard", (), {cell: ["#" + cobalt[letter]] for cell, letter in wizard.items()}),
+                               ("mono", (a + "fillAlpha",), {cell: ["#ffffff", strength(letter)] for cell, letter in wizard.items()})):
+        layer = ElementTree.parse(f"android/res/drawable/icon_{name}.xml").getroot()
+        require(painted(layer, size, a + "fillColor", a + "pathData", *more) == pixels, f"pixels of Android's icon_{name}")
+
+
 def icons():
     """The icons to choose from have the same names everywhere, and Settings draws them in their real colors."""
     apple = Path("apple")
@@ -192,27 +237,7 @@ def icons():
                       for layer in group["layers"]]
             require(all([entry.get("appearance") for entry in layer["image-name-specializations"]] == [None, "dark"]
                         for layer in layers), f"dark version of {name}")
-    # The browser player and the Android app show Cobalt only. Compare every pixel with the drawing in Settings.
-    letters = re.search(r'let letters = "(\w+)"', code)[1]
-    shades = dict(zip(letters, re.search(r'\.cobalt: "([0-9a-f ]+)"', code)[1].split()))
-    rows = re.search(r'let tile = """\n(.*?)\n"""', code, re.S)[1].split("\n")
-    tile = {(x, y): letter for y, row in enumerate(rows) for x, letter in enumerate(row)}
-
-    def painted(drawing, shape):
-        """The color of every pixel. A later shape covers the ones below it."""
-        return {(x + i, int(y)): color for color, runs in re.findall(shape, drawing)
-                for x, y, width in ((int(x), y, int(width)) for x, y, width in re.findall(r"M(\d+)[ ,](\d+)h(\d+)v1", runs))
-                for i in range(width)}
-
-    mark = re.search(r'<symbol id="mark".*', Path("browser/index.html").read_text())[0]
-    require(painted(mark, r'fill="#(\w+)" d="([^"]+)"') == {cell: shades[letter] for cell, letter in tile.items()},
-            "pixels of the browser player's mark")
-    sky, wizard, mono = (painted((Path("android/res/drawable") / f"icon_{name}.xml").read_text(),
-                                 r'fillColor="#(\w+)".*? android:pathData="([^"]+)"') for name in ("sky", "wizard", "mono"))
-    # Android's sky is larger, and the wizard stands 10 pixels further right and 13 further down.
-    require(wizard == {(x + 10, y + 13): shades[letter] for (x, y), letter in tile.items() if letter not in "54321"}
-            and wizard.keys() == mono.keys() and set(sky.values()) == {shades[letter] for letter in "54321"},
-            "pixels of the Android icon")
+    copies(code)
     return others
 
 
