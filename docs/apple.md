@@ -91,9 +91,11 @@ reopening and keep original media backed up separately.
 
 To remove one saved recording, pause playback and wait for changes to
 finish saving. Open its details and choose **Remove this copy…**. Check
-the title and the number of queue entries. **Cancel** keeps everything.
+the title and the number of entries in the current queue. If your saved
+queue includes this copy, you can’t restore that queue after removal,
+even if the copy is absent from the current queue. **Cancel** keeps everything.
 **Remove saved copy** permanently removes this private WAV, its local
-artwork and all its queue entries. Keep the original if you might want
+artwork and all its current queue entries. Keep the original if you might want
 to import it again. Other copies retain their own titles and positions.
 Removing the selected copy clears playback without starting another song.
 

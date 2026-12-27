@@ -290,6 +290,10 @@ struct RemoveCopyConfirmation: View {
     @ViewState private var failed = false
     @ViewState private var submitted = false
 
+    func cancel() {
+        if !submitted { done() }
+    }
+
     var body: some View {
         let count = player.entries.filter { $0.track.id == track.id }.count
         ScrollView {
@@ -298,6 +302,7 @@ struct RemoveCopyConfirmation: View {
                 Text(track.title).font(.headline)
                 Text("This permanently removes the saved audio and artwork from this device. " +
                      "The original file and other copies stay unchanged.")
+                Text("You won’t be able to restore a saved queue that includes this copy.")
                 if count != 0 {
                     Text("Queue entries to remove: \(count)")
                     if player.current?.track.id == track.id {
@@ -322,7 +327,7 @@ struct RemoveCopyConfirmation: View {
                         }
                     }
                 }.disabled(!player.canRemoveCopy || failed || submitted).controlSize(.large)
-                Button("Cancel") { if !submitted { done() } }
+                Button("Cancel", action: cancel)
                     .keyboardShortcut(.cancelAction)
                     .disabled(submitted || player.removalBlocked).frame(minHeight: 44)
             }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
