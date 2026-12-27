@@ -72,8 +72,10 @@ struct Native {
         try ListenerCatalogTests.run()
         try await ListenerWorker().run {
             try ListenerReceiptTests.run()
+            try ListenerBookmarkTests.run()
             ListenerTransportTests.run()
         }
+        try await ListenerBookmarkTests.presentation()
         try await ListenerStreamTests.run()
         try verifySeekInput()
         WaveSeriesTests.run()
