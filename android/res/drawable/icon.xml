@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copied from snaraj/mpx, where tools/icon.py writes this file. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/icon_sky" />
+    <foreground android:drawable="@drawable/icon_wizard" />
+    <monochrome android:drawable="@drawable/icon_mono" />
+</adaptive-icon>

@@ -8,6 +8,9 @@ import tempfile
 import zipfile
 
 
+ICON = ("icon", "icon_mono", "icon_sky", "icon_wizard")
+
+
 def run(command):
     subprocess.run(command, check=True, stdin=subprocess.DEVNULL)
 
@@ -34,8 +37,9 @@ def main():
         run([tools / "d8", "--release", "--min-api", "26", "--lib", platform,
              "--output", folder, *sorted(classes.rglob("*.class"))])
         apk = folder / "base.apk"
+        run([tools / "aapt2", "compile", "--dir", project / "res", "-o", folder / "res.zip"])
         run([tools / "aapt2", "link", "-I", platform, "--manifest", project / "AndroidManifest.xml",
-             "-o", apk])
+             "-o", apk, folder / "res.zip"])
         # Use the ZIP epoch like aapt2. A direct archive.write would inherit
         # the local modification time of D8's output on each invocation.
         entry = zipfile.ZipInfo("classes.dex", date_time=(1980, 1, 1, 0, 0, 0))
@@ -48,9 +52,8 @@ def main():
         run([tools / "zipalign", "4", apk, aligned])
         run([tools / "zipalign", "-c", "4", aligned])
         with zipfile.ZipFile(aligned) as archive:
-            names = sorted(archive.namelist())
-            if names not in (["AndroidManifest.xml", "classes.dex"],
-                             ["AndroidManifest.xml", "classes.dex", "resources.arsc"]):
+            if sorted(archive.namelist()) != ["AndroidManifest.xml", "classes.dex",
+                                              *(f"res/drawable/{name}.xml" for name in ICON), "resources.arsc"]:
                 sys.exit("Unexpected package inventory.")
             if archive.getinfo("classes.dex").date_time != (1980, 1, 1, 0, 0, 0):
                 sys.exit("Unexpected bytecode timestamp.")

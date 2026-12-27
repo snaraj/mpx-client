@@ -11,7 +11,7 @@ func clock(_ seconds: Double) -> String {
 
 private enum Glyph: String {
     case play = "Play", pause = "Pause", next = "Next", add = "Add to queue"
-    case up = "Move up", down = "Move down", remove = "Remove", mark = "MPX"
+    case up = "Move up", down = "Move down", remove = "Remove"
 
     var image: some View {
         Canvas { context, size in
@@ -30,10 +30,6 @@ private enum Glyph: String {
                 if self == .next { path.addRect(CGRect(x: 19, y: 4, width: 3, height: 16)) }
             case .pause:
                 for x in [5, 14] { path.addRect(CGRect(x: x, y: 4, width: 5, height: 16)) }
-            case .mark:
-                for (x, h) in [5, 10, 5, 8, 3].enumerated() {
-                    line(CGFloat(2 + x * 5), CGFloat(12 - h), CGFloat(2 + x * 5), CGFloat(12 + h))
-                }
             case .remove, .add:
                 line(5, 12, 19, 12)
                 if self == .add { line(12, 5, 12, 19) }
@@ -222,7 +218,7 @@ private struct Transport: View {
 // needs access to playback, file selection or the user's library.
 private enum ShelfSheet: Identifiable {
     case help
-    case settings(IconSystem, AppIcon)
+    case settings(IconSystem)
     case preview(URL)
     case recording(Track)
     case rename(Track)
@@ -620,7 +616,7 @@ struct Shelf: View {
             .sheet(item: $sheet) { panel in
                 switch panel {
                 case .help: OfflineHelp()
-                case .settings(let icons, let used): AppSettings(icons: icons, used: used)
+                case .settings(let icons): AppSettings(icons: icons)
                 case .preview(let url): PreviewSelection(local: player, url: url)
                 case .recording(let track): details(track)
                 case .rename(let track): SavedTitleEditor(player: player, track: track) { sheet = nil }
@@ -697,8 +693,8 @@ struct Shelf: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 16) {
             ViewThatFits(in: .horizontal) {
-                HStack { brand; Spacer(); picker }
-                VStack(alignment: .leading) { brand; picker }
+                HStack { Brand(icons: icons); Spacer(); picker }
+                VStack(alignment: .leading) { Brand(icons: icons); picker }
             }
             ViewThatFits(in: .horizontal) {
                 if !dynamicType.isAccessibilitySize {
@@ -778,13 +774,6 @@ struct Shelf: View {
         player.move(occurrence, to: index + direction)
     }
 
-    private var brand: some View {
-        HStack {
-            Glyph.mark.image.foregroundStyle(citrus)
-            Text("MPX").font(.title.bold()).tracking(2)
-        }
-    }
-
     private var picker: some View {
         Button(player.importing ? "Saving…" : "Save WAV offline") { picking = true }
             .buttonStyle(.plain).font(.headline).multilineTextAlignment(.center)
@@ -807,7 +796,7 @@ struct Shelf: View {
 
     @ViewBuilder private var settings: some View {
         if let icons {
-            Button { sheet = .settings(icons, icons.used) } label: {
+            Button { sheet = .settings(icons) } label: {
                 Text("Settings").frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).foregroundStyle(citrus)
                 .accessibilityHint("Choose the app icon.")

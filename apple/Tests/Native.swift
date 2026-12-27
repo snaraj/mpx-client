@@ -235,7 +235,7 @@ struct Native {
             try await capture(unqueued, "remove-unqueued", 320, 570)
             try await capture(OfflineHelp(), "help", 320, 570)
             let icons = IconSystem(current: { "Amethyst" }, change: { _ in })
-            let settings = AppSettings(icons: icons, used: .amethyst)
+            let settings = AppSettings(icons: icons)
             try await capture(settings, "settings", 390, 700)
             try await capture(settings.dynamicTypeSize(.accessibility5), "settings-large", 320, 1600)
             try await capture(Shelf(player: preview, icons: icons, connect: {}), "shelf-settings", 390, 700)
@@ -1430,23 +1430,24 @@ struct Native {
         precondition(pictures.count == 6 && Set(pictures).count == 6 && pictures.allSatisfy { $0.count == 36 * 36 * 3 })
         let corners = pictures.map { [$0.first!, $0.last!] }
         precondition(corners[0] == [0xd5, 0xcb] && corners[1] == [0x0d, 0x17], "Sky of Cobalt and Night")
-        precondition(IconSystem.device == nil, "A Mac has no Home Screen")
-        var file: String? = "Silver", refuse = false
-        let icons = IconSystem(current: { file }, change: { if refuse { throw LocalError.busy }; file = $0 })
+        let dock = NSBitmapImageRep(data: AppIcon.cobalt.dock!.tiffRepresentation!)!
+        let middle = dock.pixelsWide / 2
+        precondition(dock.colorAt(x: 1, y: 1)!.alphaComponent == 0 && dock.colorAt(x: middle, y: middle)!.alphaComponent == 1)
+        var file: String? = "Silver", refuse = false, asked = 0
+        let icons = IconSystem(current: { asked += 1; return file },
+                               change: { if refuse { throw LocalError.busy }; file = $0 })
         for icon in [AppIcon.graphite, .cobalt, .night] {
-            let answer = await icons.choose(icon)
-            precondition(answer.used == icon && !answer.failed && file == icon.file)
-        }
-        // The library draws the open sheet again and again while music plays.
-        let silent = IconSystem(current: { preconditionFailure("Drawing Settings asked the system") },
-                                change: { _ in preconditionFailure("Drawing Settings changed the icon") })
-        for icon in AppIcon.allCases {
-            let host = NSHostingView(rootView: AppSettings(icons: silent, used: icon).frame(width: 390, height: 700))
+            let accepted = await icons.choose(icon)
+            precondition(accepted && icons.used == icon && file == icon.file)
+            // The library draws its header and the open sheet again and again while music plays.
+            let host = NSHostingView(rootView: VStack { Brand(icons: icons); AppSettings(icons: icons) }
+                .frame(width: 390, height: 700))
             host.layoutSubtreeIfNeeded()
         }
-        refuse = true
+        precondition(asked == 1, "Only the start asks the system. Drawing and accepted changes must not")
+        (refuse, file) = (true, "Graphite")
         let refused = await icons.choose(.silver)
-        precondition(refused.used == .night && refused.failed, "After a refusal Settings must keep the icon in use")
+        precondition(!refused && icons.used == .graphite && asked == 2, "A refusal shows what the system has")
         print("Six icons: names, unknown names, drawings, choice and refusal passed.")
     }
 

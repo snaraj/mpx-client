@@ -22,18 +22,29 @@ enum AppIcon: String, CaseIterable, Identifiable {
     }
 }
 
-/// Where a choice goes. The system keeps it and shows it on the Home Screen.
-@MainActor struct IconSystem {
-    /// While the system shows its message about a change, this waits until the
-    /// message is gone. Never ask while drawing, or the whole app stands still.
-    let current: () -> String?
-    let change: (String?) async throws -> Void
-    var used: AppIcon { AppIcon(file: current()) }
+/// The icon in use, and where a choice goes. An iPhone shows it on the Home Screen, a Mac in the Dock.
+@MainActor @Observable final class IconSystem {
+    /// Everything the app draws reads this. The system is asked only at the start
+    /// and after a refusal: while it shows its message about a change, it does not
+    /// answer, and the whole app would stand still.
+    private(set) var used: AppIcon
+    @ObservationIgnored private let current: () -> String?
+    @ObservationIgnored private let change: (String?) async throws -> Void
 
-    /// Ask for an icon. The answer is the one really in use, also after a refusal.
-    func choose(_ icon: AppIcon) async -> (used: AppIcon, failed: Bool) {
-        do { try await change(icon.file) } catch { return (used, true) }
-        return (icon, false)
+    init(current: @escaping () -> String?, change: @escaping (String?) async throws -> Void) {
+        self.current = current
+        self.change = change
+        used = AppIcon(file: current())
+    }
+
+    /// Ask for an icon. After a refusal the one really in use stays.
+    func choose(_ icon: AppIcon) async -> Bool {
+        do { try await change(icon.file) } catch {
+            used = AppIcon(file: current())
+            return false
+        }
+        used = icon
+        return true
     }
 
     static let device: IconSystem? = {
@@ -42,23 +53,55 @@ enum AppIcon: String, CaseIterable, Identifiable {
         guard app.supportsAlternateIcons else { return nil }
         return IconSystem(current: { app.alternateIconName }, change: { try await app.setAlternateIconName($0) })
         #else
-        return nil
+        // The Mac build is a bare program, so it brings its own picture and keeps the choice itself.
+        let kept = UserDefaults.standard, key = "icon"
+        let show = { (file: String?) in NSApplication.shared.applicationIconImage = AppIcon(file: file).dock }
+        show(kept.string(forKey: key))
+        return IconSystem(current: { kept.string(forKey: key) }, change: { kept.set($0, forKey: key); show($0) })
         #endif
     }()
 }
 
+#if os(macOS)
+extension AppIcon {
+    /// As wide and as round as other icons in the Dock.
+    var dock: NSImage? {
+        guard let picture else { return nil }
+        return NSImage(size: NSSize(width: 512, height: 512), flipped: false) { box in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let tile = box.insetBy(dx: 49, dy: 49)
+            NSBezierPath(roundedRect: tile, xRadius: 93, yRadius: 93).addClip()
+            context.interpolationQuality = .none
+            context.draw(picture, in: tile)
+            return true
+        }
+    }
+}
+#endif
+
+/// The icon in use beside the name of the app.
+struct Brand: View {
+    var icons = IconSystem.device
+    @ScaledMetric(relativeTo: .title) private var side = 36.0
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: side * 2 / 9, style: .continuous)
+        HStack(spacing: 10) {
+            if let picture = (icons?.used ?? .cobalt).picture {
+                Image(decorative: picture, scale: 1).resizable().interpolation(.none).frame(width: side, height: side)
+                    .clipShape(shape).overlay { shape.strokeBorder(paper.opacity(0.2)) }
+            }
+            Text("MPX").font(.title.bold()).tracking(2)
+        }
+    }
+}
+
 struct AppSettings: View {
     let icons: IconSystem
-    @ViewState private var used: AppIcon
     @ViewState private var changing = false
     @ViewState private var failed = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicType
-
-    init(icons: IconSystem, used: AppIcon) {
-        self.icons = icons
-        _used = ViewState(initialValue: used)
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -70,9 +113,8 @@ struct AppSettings: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 18) {
                         ForEach(AppIcon.allCases) { icon in choice(icon) }
                     }
-                    Text(failed ? "The icon did not change. Try again." :
-                        "Your choice appears on the Home Screen. Cobalt changes with light and dark icons. " +
-                        "The others look the same in both.").fixedSize(horizontal: false, vertical: true)
+                    Text(failed ? "The icon did not change. Try again." : Self.place)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("icon.message")
                 }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -80,8 +122,15 @@ struct AppSettings: View {
             .accessibilityAction(.escape) { dismiss() }
     }
 
+    #if os(iOS)
+    private static let place = "Your choice appears on the Home Screen. Cobalt changes with light and dark icons. " +
+        "The others look the same in both."
+    #else
+    private static let place = "The Dock shows your choice while MPX is open."
+    #endif
+
     private func choice(_ icon: AppIcon) -> some View {
-        let chosen = icon == used
+        let chosen = icon == icons.used
         return Button { Task { await choose(icon) } } label: {
             VStack(spacing: 6) {
                 if let picture = icon.picture {
@@ -101,9 +150,9 @@ struct AppSettings: View {
     }
 
     private func choose(_ icon: AppIcon) async {
-        guard !changing, icon != used else { return }
+        guard !changing, icon != icons.used else { return }
         changing = true
-        (used, failed) = await icons.choose(icon)
+        failed = await !icons.choose(icon)
         changing = false
     }
 }

@@ -211,7 +211,7 @@ struct ListenerShelf: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("MPX").font(.largeTitle.bold())
+                Brand()
                 if player.connected { Text(player.label).font(.title2) }
                 Text(player.phase.rawValue).foregroundStyle(citrus)
                 if player.phase == .results, let page = player.page {
