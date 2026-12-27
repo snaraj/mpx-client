@@ -22,6 +22,7 @@ struct MPX: App {
                 Text(failure).padding()
             } else { ProgressView("Opening library") }
         }.task {
+            _ = IconSystem.device // The Dock shows the icon while the library opens.
             guard player == nil else { return }
             do {
                 let library = try await Task.detached { try Library.local() }.value

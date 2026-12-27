@@ -43,6 +43,10 @@ To compare two builds, repeat the build with the same sources, toolchain and
 a new output path after the clock advances. Use `cmp` on the two unsigned
 APKs. Different SDK releases and signing are separate comparisons.
 
+The app's [icon](https://github.com/snaraj/mpx/blob/main/docs/icon.md) has three
+layers in `res/drawable`. The launcher cuts them to its own shape, and themed
+icons take the phone's color. The layers are copies from MPX, so change them there.
+
 The manifest declares a single launcher activity and requests no permissions.
 There is no network, playback service, automatic media scan, permanent URI
 grant or operator connection. The picker requests local documents. External

@@ -21,9 +21,9 @@ header { border-bottom: 1px solid var(--line) }
 }
 .mast { min-height: 5.75rem; gap: 3rem }
 .brand { font-size: 1.65rem; font-weight: 790; letter-spacing: .09em; gap: .65rem }
-.brand svg { color: var(--citrus); width: 1.8rem; height: 1.8rem }
+.brand svg { width: 36px; height: 36px; border-radius: 8px; box-shadow: 0 0 0 1px #fff3; shape-rendering: crispEdges }
 .symbols { position: absolute; width: 0; height: 0 }
-button svg, .brand svg, .search svg {
+button svg, .search svg {
   width: 1.35em; height: 1.35em; fill: none; stroke: currentColor;
   stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none;
 }

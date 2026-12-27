@@ -192,6 +192,11 @@ def icons():
                       for layer in group["layers"]]
             require(all([entry.get("appearance") for entry in layer["image-name-specializations"]] == [None, "dark"]
                         for layer in layers), f"dark version of {name}")
+    # The browser player and the Android app show Cobalt only.
+    mark = re.search(r'<symbol id="mark".*', Path("browser/index.html").read_text())[0]
+    require(set(re.findall(r'fill="#([0-9a-f]{6})"', mark)) == colors["Cobalt"], "colors of the browser player's mark")
+    layers = "".join((Path("android/res/drawable") / f"icon_{name}.xml").read_text() for name in ("sky", "wizard"))
+    require(set(re.findall(r'fillColor="#([0-9a-f]{6})"', layers)) == colors["Cobalt"], "colors of the Android icon")
     return others
 
 

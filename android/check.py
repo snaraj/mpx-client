@@ -16,6 +16,13 @@ if ([item.tag for item in manifest] != ["uses-sdk", "application"]
         or application.get(android + "allowBackup") != "false"
         or application.get(android + "usesCleartextTraffic") != "false"):
     raise SystemExit("Expected one activity, no permissions, backup disabled and cleartext disabled.")
+icon = ElementTree.parse(base / "res/drawable/icon.xml").getroot()
+layers = [layer.get(android + "drawable") for layer in icon]
+if (application.get(android + "icon") != "@drawable/icon" or icon.tag != "adaptive-icon"
+        or [layer.tag for layer in icon] != ["background", "foreground", "monochrome"]
+        or {path.stem for path in (base / "res").rglob("*") if path.is_file()}
+        != {"icon", *(name.removeprefix("@drawable/") for name in layers)}):
+    raise SystemExit("Expected the icon in three layers and no other resources.")
 with tempfile.TemporaryDirectory() as temp:
     work = Path(temp)
     oracle = work / "oracle"

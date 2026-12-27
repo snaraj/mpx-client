@@ -274,10 +274,15 @@ system darkens white by itself, and the moustache turns black. The system
 keeps the choice and needs no permission. Each icon adds about 3.3 MB to the
 app, because Xcode also stores finished pictures.
 
-`AppIcon.swift` draws the pictures in Settings from the same letters and
+The icon in use also stands beside the name at the top of the app. The Mac
+build has the same choice and shows it in the Dock while it is open. It is a
+bare program without an icon of its own, so it draws one at every start and
+keeps the choice in its preferences.
+
+`AppIcon.swift` draws the pictures in the app from the same letters and
 colors. `make verify` fails when names or colors differ between that file, the
-folders and the project. Letters, colors and folders come from MPX's own
-sources, so ask for new ones there.
+folders, the project, the browser player and the Android app. Letters, colors
+and folders come from MPX's own sources, so ask for new ones there.
 
 For a local device installation, open `apple/MPX.xcodeproj` in Xcode. The
 owner controls account sign-in, development team selection, trust and
