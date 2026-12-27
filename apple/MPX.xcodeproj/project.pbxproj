@@ -18,7 +18,7 @@
             targets = (A10000000000000000000005);
         };
         A10000000000000000000003 = { isa = PBXGroup;
-            children = (A10000000000000000000006, A10000000000000000000007, A10000000000000000000004);
+            children = (A10000000000000000000006, A10000000000000000000007, A10000000000000000000009, A10000000000000000000004);
             sourceTree = "<group>";
         };
         A10000000000000000000004 = { isa = PBXGroup; children = (A10000000000000000000008);
@@ -34,6 +34,8 @@
         };
         A10000000000000000000007 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml;
             path = Info.plist; sourceTree = "<group>"; };
+        A10000000000000000000009 = { isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon;
+            path = MPX.icon; sourceTree = "<group>"; };
         A10000000000000000000008 = { isa = PBXFileReference; explicitFileType = wrapper.application;
             includeInIndex = 0; path = MPX.app; sourceTree = BUILT_PRODUCTS_DIR; };
         A20000000000000000000001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
@@ -66,9 +68,10 @@
         A3000000000000000000000D = { isa = PBXBuildFile; fileRef = A2000000000000000000000D; };
         A3000000000000000000000E = { isa = PBXBuildFile; fileRef = A2000000000000000000000E; };
         A3000000000000000000000F = { isa = PBXBuildFile; fileRef = A2000000000000000000000F; };
+        A30000000000000000000010 = { isa = PBXBuildFile; fileRef = A10000000000000000000009; };
         A10000000000000000000005 = { isa = PBXNativeTarget;
             buildConfigurationList = A40000000000000000000001;
-            buildPhases = (A40000000000000000000002, A40000000000000000000003);
+            buildPhases = (A40000000000000000000002, A40000000000000000000003, A40000000000000000000004);
             buildRules = ();
             dependencies = ();
             name = MPX;
@@ -88,6 +91,9 @@
         };
         A40000000000000000000003 = { isa = PBXFrameworksBuildPhase;
             buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;
+        };
+        A40000000000000000000004 = { isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647; files = (A30000000000000000000010); runOnlyForDeploymentPostprocessing = 0;
         };
         A10000000000000000000002 = { isa = XCConfigurationList;
             buildConfigurations = (A50000000000000000000001, A50000000000000000000002);

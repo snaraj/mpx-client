@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Give MPX its own icon: a pixel art wizard whose pipe smoke is a stream
+  of quavers. The iPhone app follows light, dark, clear and tinted Home
+  Screens.
 - Allow an approved Apple listening session to open when the system repeats
   a matching certificate request. Send the client identity only once.
 - Check newly saved Android recordings for changes when reopening the
