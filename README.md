@@ -1,9 +1,6 @@
 # MPX Client
 
-<a href="https://github.com/snaraj/mpx/blob/main/docs/icon.md"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-night.gif">
-  <img src="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-day.gif" width="256" height="256" alt="A pixel art wizard in a tall hat. Quavers rise from his pipe, grow and drift apart like smoke.">
-</picture></a>
+<a href="https://github.com/snaraj/mpx/blob/main/docs/icon.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-night.gif"><img src="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-day.gif" width="256" height="256" alt="A pixel art wizard in a tall hat. Quavers rise from his pipe, grow and drift apart like smoke."></picture></a>
 
 A local player and controller for MPX. Start with a PCM WAV on an
 Apple Silicon Mac. No account, server, package registry, media import,
