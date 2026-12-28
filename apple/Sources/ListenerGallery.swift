@@ -475,6 +475,63 @@ enum GalleryLayout: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+/// Display data for one authorized search. A page refresh replaces row IDs
+/// even when all the titles and copy keys stay the same.
+struct GalleryResults {
+    private(set) var source: UUID?
+    private(set) var tracks = [GalleryTrack]()
+    private(set) var groups = [GalleryGroup]()
+    private var rendered = [UUID]()
+    private var onlyPlayable = false
+    private var sortLocale: Locale?
+
+    mutating func update(_ pages: [ListenerPage], source: UUID, layout: GalleryLayout,
+                         sorted: Bool, playableOnly: Bool) {
+        let locale = sorted ? Locale.current : nil
+        let ids = pages.map(\.id)
+        let reuse = self.source == source && onlyPlayable == playableOnly && sortLocale == locale &&
+            ids.starts(with: rendered) && ids.count <= rendered.count + 1
+        if !reuse { tracks = [] }
+        for page in pages.dropFirst(reuse ? rendered.count : 0) {
+            for row in page.rows where !playableOnly || row.playable {
+                let track = GalleryTrack(row)
+                if sorted && reuse {
+                    insertByTitle(track)
+                } else {
+                    tracks.append(track)
+                }
+            }
+        }
+        if sorted && !reuse {
+            tracks.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+        self.source = source
+        rendered = ids
+        onlyPlayable = playableOnly
+        sortLocale = locale
+        switch layout {
+        case .tracks, .playlists: groups = []
+        case .artists: groups = GalleryGroup.collect(tracks, byArtist: true)
+        case .feed, .albums, .matrix: groups = GalleryGroup.collect(tracks, adjacent: layout == .feed)
+        }
+    }
+
+    // At most one new batch (32 rows). Insert after existing ties so a
+    // repeated title keeps exactly the order of a full stable sort.
+    private mutating func insertByTitle(_ track: GalleryTrack) {
+        var low = 0, high = tracks.count
+        while low < high {
+            let mid = (low + high) / 2
+            if track.title.localizedStandardCompare(tracks[mid].title) == .orderedAscending {
+                high = mid
+            } else {
+                low = mid + 1
+            }
+        }
+        tracks.insert(track, at: low)
+    }
+}
+
 /// A source host supplies a foreground visit. Only the host can grant another
 /// selection. The single-selection path never acquires that capability.
 struct ListenerShelf: View {
@@ -503,13 +560,11 @@ struct ListenerShelf: View {
     @ViewState private var sheet: PlaylistSheet?
     @ViewState private var added: (list: UUID, entry: UUID, name: String)?
     @ViewState private var listRows = [ListenerRow.PlaylistKey: GalleryTrack]()
-    @ViewState private var tracks = [GalleryTrack]()
-    @ViewState private var albums = [GalleryGroup]()
-    @ViewState private var artists = [GalleryGroup]()
+    @ViewState private var results = GalleryResults()
+    private var displayedSource: UUID? { results.source }
+    private var tracks: [GalleryTrack] { results.tracks }
     @ViewState private var listKey = UUID()
     @ViewState private var sorted = false
-    @ViewState private var displayedSource: UUID?
-    @ViewState private var renderedPages = [UUID]()
     @AppStorage("MPX.gallery.compact") private var compactArt = false
     // Keep only the outgoing display details during a switch. Never retain
     // the stream, recording or authority in view state.
@@ -573,8 +628,8 @@ struct ListenerShelf: View {
             .sheet(item: $sheet) { playlistSheet($0).dynamicTypeSize(type) }
             .sheet(isPresented: $showingOptions, onDismiss: {
                 if pendingForget { pendingForget = false; forget?() }
-            }) { options }
-            .onChange(of: player.pages.map(\.id), initial: true) { rebuild(append: true) }
+            }) { options.dynamicTypeSize(type) }
+            .onChange(of: player.pages.map(\.id), initial: true) { rebuild() }
             .onChange(of: layout) {
                 selectedGroup = nil
                 book.selected = nil
@@ -642,30 +697,18 @@ struct ListenerShelf: View {
             }
     }
 
-    private func rebuild(append: Bool = false) {
+    private func rebuild() {
         let pages = player.pages
         if !book.matches(pages.last) {
             added = nil
             sheet = nil
         }
         book.update(pages.last, connected: player.connected)
-        let canAppend = append && !sorted && source == displayedSource &&
-            pages.count == renderedPages.count + 1 && pages.dropLast().map(\.id) == renderedPages
-        var visible = canAppend ? tracks : []
-        for page in pages.dropFirst(canAppend ? renderedPages.count : 0) {
-            visible.append(contentsOf: page.rows.map(GalleryTrack.init))
-        }
-        renderedPages = pages.map(\.id)
-        displayedSource = source
+        results.update(pages, source: source, layout: layout, sorted: sorted, playableOnly: playableOnly)
         if !book.lists.isEmpty || sheet != nil {
-            listRows = Dictionary(visible.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+            listRows = Dictionary(tracks.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         } else { listRows.removeAll() }
-        if playableOnly { visible.removeAll { !$0.playable } }
-        if sorted { visible.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
-        tracks = visible
-        albums = GalleryGroup.collect(visible, adjacent: layout == .feed)
-        artists = GalleryGroup.collect(visible, byArtist: true)
-        if let selectedGroup, !(layout == .artists ? artists : albums).contains(where: { $0.key == selectedGroup }) {
+        if let selectedGroup, !results.groups.contains(where: { $0.key == selectedGroup }) {
             self.selectedGroup = nil
         }
         // Restore only a display position. No rows leave the current search.
@@ -676,7 +719,7 @@ struct ListenerShelf: View {
                player.phase == .results {
                 advance(last)
             } else {
-                if visible.contains(where: { $0.order == anchor }) { scrollAnchor = anchor }
+                if tracks.contains(where: { $0.order == anchor }) { scrollAnchor = anchor }
                 restore = nil
             }
         }
@@ -815,10 +858,13 @@ struct ListenerShelf: View {
                     sorted = false
                     playableOnly = false
                 } label: {
-                    Label([playableOnly ? "Playable" : "", sorted ? "A–Z" : ""]
+                    Label([playableOnly ? "Playable" : "", sorted ? "Loaded tracks A–Z" : ""]
                         .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "xmark.circle.fill")
-                        .font(.subheadline.bold()).frame(minHeight: 44)
-                }.buttonStyle(.plain).foregroundStyle(tint).accessibilityHint("Clear filter and sorting.")
+                        .font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
+                        .frame(minHeight: 48).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 16)
+                    .accessibilityHint("Clear filter and sorting.")
+                    .accessibilityIdentifier("listener.clearOrder")
             }
             ZStack {
                 catalogResults.opacity(localSearch ? 0 : 1)
@@ -1120,7 +1166,7 @@ struct ListenerShelf: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let selectedGroup, let group = (layout == .artists ? artists : albums).first(where: { $0.key == selectedGroup }) {
+        if let selectedGroup, let group = results.groups.first(where: { $0.key == selectedGroup }) {
             Button { self.selectedGroup = nil } label: {
                 Label(layout.rawValue, systemImage: "chevron.left").frame(minHeight: 44)
             }.buttonStyle(.plain).foregroundStyle(tint)
@@ -1128,7 +1174,7 @@ struct ListenerShelf: View {
         } else {
             switch layout {
             case .feed:
-                ForEach(albums) { group in release(group, artist: false) }
+                ForEach(results.groups) { group in release(group, artist: false) }
             case .playlists:
                 if searching {
                     ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
@@ -1136,7 +1182,7 @@ struct ListenerShelf: View {
             case .tracks:
                 ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
             case .artists:
-                ForEach(artists) { group in
+                ForEach(results.groups) { group in
                     Button { self.selectedGroup = group.key } label: {
                         HStack(spacing: 14) {
                             art(group.lead).frame(width: 64)
@@ -1151,7 +1197,7 @@ struct ListenerShelf: View {
                 let width: CGFloat = layout == .matrix ? 94 : 158
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 255 : width), spacing: 12)],
                           alignment: .leading, spacing: 20) {
-                    ForEach(albums) { group in
+                    ForEach(results.groups) { group in
                         Button { self.selectedGroup = group.key } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 art(group.lead)
@@ -1218,7 +1264,7 @@ struct ListenerShelf: View {
         let sequence: [GalleryTrack]
         if localSearch { sequence = loadedMatches }
         else if let selectedGroup {
-            sequence = (layout == .artists ? artists : albums).first { $0.key == selectedGroup }?.tracks ?? []
+            sequence = results.groups.first { $0.key == selectedGroup }?.tracks ?? []
         } else { sequence = tracks }
         let id = stream.recording.row.id
         guard let index = sequence.firstIndex(where: { $0.id == id }) else { return GallerySteps() }
@@ -1428,18 +1474,38 @@ private struct ChangingTrack: View {
 private struct GalleryTitle: View {
     let track: GalleryTrack
     let artWidth: CGFloat
+    let compact: Bool
+
+    private var artwork: some View {
+        Sleeve(seed: track.sleeve)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var title: some View {
+        Text(verbatim: track.title).font(.system(.title, design: .serif, weight: .semibold))
+            .accessibilityAddTraits(.isHeader)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Sleeve(seed: track.sleeve)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .frame(maxWidth: artWidth).frame(maxWidth: .infinity).padding(.vertical, 10)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: track.title).font(.system(.title, design: .serif, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Text(verbatim: [track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.body).foregroundStyle(mist)
+            if compact {
+                title
+                HStack(alignment: .top, spacing: 14) {
+                    artwork.frame(width: 76)
+                    VStack(alignment: .leading, spacing: 3) {
+                        if !track.artist.isEmpty { Text(verbatim: track.artist).font(.body) }
+                        if !track.album.isEmpty { Text(verbatim: track.album).font(.subheadline) }
+                    }.foregroundStyle(mist)
+                }
+            } else {
+                artwork.frame(maxWidth: artWidth).frame(maxWidth: .infinity).padding(.vertical, 10)
+                VStack(alignment: .leading, spacing: 6) {
+                    title
+                    Text(verbatim: [track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.body).foregroundStyle(mist)
+                }
             }
-        }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -1466,7 +1532,8 @@ private struct GalleryPlayback: View {
                 let reserve: CGFloat = type.isAccessibilitySize ? 210 : 108
                 let width = min(440, max(96, box.size.height - reserve))
                 ScrollView {
-                    GalleryTitle(track: row, artWidth: width)
+                    GalleryTitle(track: row, artWidth: width,
+                                 compact: type.isAccessibilitySize && box.size.height < 480)
                         .fixedSize(horizontal: false, vertical: true)
                     if let listPosition, !type.isAccessibilitySize {
                         Text(verbatim: "\(listPosition.name) · \(listPosition.index) of \(listPosition.count)")

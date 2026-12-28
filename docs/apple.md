@@ -237,9 +237,14 @@ A host with an authorized [observer](contract.md#native-observer) can present
 the separate listener shelf. Scroll to browse more
 music. MPX fetches up to 32 matches at a time and keeps at most 66 batches
 from this search in memory. Narrow the search to reach other matches. The
-wizard opens the view, sorting, filter and connection controls. Sorting
-applies to the loaded results. Feed groups neighboring tracks with the same
-artist and album, keeping playback in the order you see. Albums and Matrix
+wizard opens the view, sorting, filter and connection controls. Choose
+**Sort loaded tracks A–Z** to order the tracks you’ve loaded by title.
+Equal titles keep their library order. Albums and artists appear in the
+order of their first track in these results. Tap **Loaded tracks A–Z**
+to clear sorting and any active filter.
+
+Feed groups neighboring tracks with the same artist and album, keeping
+playback in the order you see. Albums and Matrix
 group matching tracks across all loaded results. MPX draws the illustrations
 locally, without requesting cover art.
 
