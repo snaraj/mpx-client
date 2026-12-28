@@ -131,6 +131,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
                     var item = row
                     if index <= 32 { item["id"] = String(format: "%032x", index) }
                     item["seq"] = index
+                    if index == 32 { item["album"] = "Other album" }
                     return item
                 }
                 return try JSONSerialization.data(withJSONObject: ["ok": true, "result": ["items": items, "next": next]]) + Data([10])
@@ -907,6 +908,21 @@ enum ListenerStreamTests {
             precondition(sink.starts == [0] && channel.requestCount == 7 && channel.offsets == [0])
             precondition(shelf.pages.count == 2 && shelf.stream?.recording.row.id == shelf.pages[0].rows[6].id)
             precondition(shelf.pages[0].id != initial.id && shelf.pages[1].rows.map(\.displayOrder) == [33])
+            // An album can return on a later page. Feed keeps the original
+            // sequence while Albums groups all its tracks together.
+            let rows = shelf.pages.flatMap(\.rows).map(GalleryTrack.init)
+            let feed = GalleryGroup.collect(rows, adjacent: true)
+            precondition(feed.map { $0.tracks.count } == [31, 1, 1])
+            precondition(feed.flatMap(\.tracks).map(\.id) == rows.map(\.id))
+            let continuous = rows.filter { $0.order != 32 }
+            precondition(GalleryGroup.collect(continuous, adjacent: true).count == 1)
+            precondition(GalleryGroup.collect(rows).map { $0.tracks.count } == [32, 1])
+            // Hiding the lead and reversing the order preserves the selection.
+            for artist in [true, false] {
+                let chosen = GalleryGroup.collect(rows, byArtist: artist)[0]
+                let revised = GalleryGroup.collect(rows.dropFirst().reversed(), byArtist: artist)[0]
+                precondition(revised.id != chosen.id && revised.key == chosen.key)
+            }
             // Later rows remain searchable, without granting a second start.
             await shelf.chooseVisible(shelf.pages[1].rows[0].id, source: key)
             precondition(sink.starts == [0] && channel.requestCount == 7)

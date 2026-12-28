@@ -67,21 +67,34 @@ struct GalleryTrack: Identifiable {
 }
 
 struct GalleryGroup: Identifiable {
+    // The lead row anchors scrolling. Keep the selection independent of
+    // that row when sorting or filtering changes the lead.
+    enum Key: Hashable {
+        case album(String, String), artist(String), unnamed(UInt64)
+    }
+
+    let key: Key
     let lead: GalleryTrack
     var tracks: [GalleryTrack]
     var id: UInt64 { lead.order }
 
-    static func collect(_ tracks: [GalleryTrack], byArtist: Bool = false) -> [Self] {
-        var indices = [[String]: Int]()
+    static func collect(_ tracks: [GalleryTrack], byArtist: Bool = false, adjacent: Bool = false) -> [Self] {
+        var indices = [Key: Int]()
         var result = [Self]()
         for track in tracks {
-            let key = byArtist ? [track.artist] : [track.artist, track.album]
-            let named = byArtist ? !track.artist.isEmpty : !track.album.isEmpty
-            if named, let index = indices[key] {
+            let key: Key
+            if byArtist {
+                key = track.artist.isEmpty ? .unnamed(track.order) : .artist(track.artist)
+            } else {
+                key = track.album.isEmpty ? .unnamed(track.order) : .album(track.artist, track.album)
+            }
+            // A returning album must not move a new track above the
+            // previous tail in Feed. Other views group across all pages.
+            if let index = indices[key], !adjacent || index == result.count - 1 {
                 result[index].tracks.append(track)
             } else {
-                if named { indices[key] = result.count }
-                result.append(Self(lead: track, tracks: [track]))
+                indices[key] = result.count
+                result.append(Self(key: key, lead: track, tracks: [track]))
             }
         }
         return result
@@ -190,7 +203,7 @@ struct ListenerShelf: View {
     @ViewState private var draft = ""
     @FocusState private var focused: Bool
     @ViewState private var playableOnly = false
-    @ViewState private var selectedGroup: UInt64?
+    @ViewState private var selectedGroup: GalleryGroup.Key?
     @ViewState private var expanded = false
     @ViewState private var tracks = [GalleryTrack]()
     @ViewState private var albums = [GalleryGroup]()
@@ -254,6 +267,7 @@ struct ListenerShelf: View {
             .onChange(of: player.pages.map(\.id), initial: true) { rebuild(append: true) }
             .onChange(of: layout) {
                 selectedGroup = nil
+                rebuild()
                 unfilteredAnchor = nil
                 scrollAnchor = nil
                 restore = nil
@@ -316,8 +330,11 @@ struct ListenerShelf: View {
         if playableOnly { visible.removeAll { !$0.playable } }
         if sorted { visible.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
         tracks = visible
-        albums = GalleryGroup.collect(visible)
+        albums = GalleryGroup.collect(visible, adjacent: layout == .feed)
         artists = GalleryGroup.collect(visible, byArtist: true)
+        if let selectedGroup, !(layout == .artists ? artists : albums).contains(where: { $0.key == selectedGroup }) {
+            self.selectedGroup = nil
+        }
         // Restore only a display position. No rows leave the current search.
         if let anchor = restore, query.isEmpty, !pages.isEmpty {
             // With an incomplete last screen, SwiftUI clamps the restored
@@ -546,7 +563,7 @@ struct ListenerShelf: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let selectedGroup, let group = (layout == .artists ? artists : albums).first(where: { $0.id == selectedGroup }) {
+        if let selectedGroup, let group = (layout == .artists ? artists : albums).first(where: { $0.key == selectedGroup }) {
             Button { self.selectedGroup = nil } label: {
                 Label(layout.rawValue, systemImage: "chevron.left").frame(minHeight: 44)
             }.buttonStyle(.plain).foregroundStyle(tint)
@@ -559,7 +576,7 @@ struct ListenerShelf: View {
                 ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
             case .artists:
                 ForEach(artists) { group in
-                    Button { self.selectedGroup = group.id } label: {
+                    Button { self.selectedGroup = group.key } label: {
                         HStack(spacing: 14) {
                             art(group.lead).frame(width: 64)
                             Text(verbatim: group.lead.artist.isEmpty ? "Unknown artist" : group.lead.artist)
@@ -574,7 +591,7 @@ struct ListenerShelf: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 255 : width), spacing: 12)],
                           alignment: .leading, spacing: 20) {
                     ForEach(albums) { group in
-                        Button { self.selectedGroup = group.id } label: {
+                        Button { self.selectedGroup = group.key } label: {
                             VStack(alignment: .leading, spacing: 7) {
                                 art(group.lead)
                                 if layout == .albums || type.isAccessibilitySize { credits(group.lead) }
@@ -621,9 +638,8 @@ struct ListenerShelf: View {
         let sequence: [GalleryTrack]
         if localSearch { sequence = loadedMatches }
         else if let selectedGroup {
-            sequence = (layout == .artists ? artists : albums).first { $0.id == selectedGroup }?.tracks ?? []
-        } else if layout == .feed { sequence = albums.flatMap(\.tracks) }
-        else { sequence = tracks }
+            sequence = (layout == .artists ? artists : albums).first { $0.key == selectedGroup }?.tracks ?? []
+        } else { sequence = tracks }
         let id = stream.recording.row.id
         guard let index = sequence.firstIndex(where: { $0.id == id }) else { return GallerySteps() }
         let key = source

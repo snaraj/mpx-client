@@ -234,8 +234,10 @@ the separate listener shelf. Scroll to browse more
 music. MPX fetches up to 32 matches at a time and keeps at most 66 batches
 from this search in memory. Narrow the search to reach other matches. The
 wizard opens the view, sorting, filter and connection controls. Sorting
-applies to the loaded results. The feed groups tracks by artist and album
-labels. The illustrations are drawn locally, without requesting cover art.
+applies to the loaded results. Feed groups neighboring tracks with the same
+artist and album, keeping playback in the order you see. Albums and Matrix
+group matching tracks across all loaded results. MPX draws the illustrations
+locally, without requesting cover art.
 
 Tap a title to listen. If the recording came from an earlier batch, MPX
 rechecks that batch with the server first. Editing a search pauses selection
