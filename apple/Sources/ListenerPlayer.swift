@@ -99,12 +99,19 @@ final class ListenerPlayer {
     private var pendingTap: UUID?
     private var appending = false
 
-    func chooseVisible(_ id: UUID, source key: UUID) async {
+    // Update display state only for an accepted tap. While revisiting an
+    // earlier page another tap cannot replace the in-flight selection.
+    func chooseVisible(_ id: UUID, source key: UUID, accepted: () -> Void = {}) async {
         guard generation == key, !Task.isCancelled, let source = channel, let catalog,
               let index = pages.firstIndex(where: { $0.rows.contains { $0.id == id && $0.playable } }),
               let offset = pages[index].rows.firstIndex(where: { $0.id == id }) else { return }
-        if appending && phase == .browsing { pendingTap = id; return }
+        if appending && phase == .browsing {
+            pendingTap = id
+            accepted()
+            return
+        }
         guard phase == .results, let current = page else { return }
+        accepted()
         let target = pages[index]
         if target.id != current.id {
             phase = .browsing

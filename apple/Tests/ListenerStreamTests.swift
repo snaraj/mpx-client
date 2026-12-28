@@ -188,6 +188,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
             guard release.wait(timeout: .now() + 5) == .success else { throw LocalError.file }
         }
         if holdPage && index == 4 && replies.count == 6 {
+            guard release.wait(timeout: .now() + 5) == .success else { throw LocalError.file }
             let fields = try JSONSerialization.jsonObject(with: request) as! [String: Any]
             precondition(fields["op"] as? String == "search" && fields["after"] == nil)
         }
@@ -924,6 +925,18 @@ enum ListenerStreamTests {
         // sort and the repeated recording must leave the playlist intact.
         let rows = Dictionary(uniqueKeysWithValues: updated.rows.reversed().map { ($0.playlistKey, GalleryTrack($0)) })
         precondition(rows[a.key]?.id != a.id && rows[a.key]?.id == updated.rows[6].id)
+        var finished = book
+        finished.playing = ids[3]
+        precondition(finished.neighbor(of: ids[3], forward: true, rows: rows) == nil)
+        finished.endHandled = true
+        let fifth = finished.add(b, to: list.id)
+        let next = finished.neighbor(of: ids[3], forward: true, rows: rows)
+        precondition(fifth != nil && next?.id == fifth && finished.playing == ids[3])
+        precondition(!finished.continuing(.ended, hasNext: true))
+        finished.endHandled = false
+        precondition(finished.continuing(.ended, hasNext: true))
+        precondition(!finished.continuing(.paused, hasNext: true))
+        precondition(!finished.continuing(.ended, hasNext: false))
         for i in ids.indices {
             let next = book.neighbor(of: ids[i], forward: true, rows: rows)
             let previous = book.neighbor(of: ids[i], forward: false, rows: rows)
@@ -1001,19 +1014,30 @@ enum ListenerStreamTests {
             let initial = shelf.page!, key = shelf.generation
             let advance = Task { await shelf.load(.next(initial), source: key, displayed: initial.id) }
             try await waitUntil { channel.requestCount == 4 }
+            var admitted = [Int]()
             if delayed {
-                await shelf.chooseVisible(initial.rows[0].id, source: key)
-                await shelf.chooseVisible(initial.rows[6].id, source: key)
-                precondition(sink.starts.isEmpty)
+                await shelf.chooseVisible(initial.rows[0].id, source: key) { admitted.append(0) }
+                await shelf.chooseVisible(initial.rows[6].id, source: key) { admitted.append(1) }
+                precondition(admitted == [0, 1] && sink.starts.isEmpty)
             }
             channel.release.signal()
-            await advance.value
-            if !delayed {
-                precondition(shelf.pages.count == 2)
-                await shelf.chooseVisible(initial.rows[6].id, source: UUID())
-                precondition(channel.requestCount == 4)
-                await shelf.chooseVisible(initial.rows[6].id, source: key)
+            let selection = Task {
+                await advance.value
+                if !delayed {
+                    precondition(shelf.pages.count == 2)
+                    await shelf.chooseVisible(initial.rows[6].id, source: UUID()) { admitted.append(8) }
+                    precondition(channel.requestCount == 4 && admitted.isEmpty)
+                    await shelf.chooseVisible(initial.rows[6].id, source: key) { admitted.append(1) }
+                }
             }
+            try await waitUntil { channel.requestCount == 5 }
+            // A second occurrence and an unrelated tap cannot replace the
+            // occurrence being verified during the earlier-page revisit.
+            await shelf.chooseVisible(initial.rows[6].id, source: key) { admitted.append(2) }
+            await shelf.chooseVisible(initial.rows[0].id, source: key) { admitted.append(3) }
+            precondition(admitted == (delayed ? [0, 1] : [1]) && sink.starts.isEmpty)
+            channel.release.signal()
+            await selection.value
             precondition(sink.starts == [0] && channel.requestCount == 7 && channel.offsets == [0])
             precondition(shelf.pages.count == 2 && shelf.stream?.recording.row.id == shelf.pages[0].rows[6].id)
             precondition(shelf.pages[0].id != initial.id && shelf.pages[1].rows.map(\.displayOrder) == [33])

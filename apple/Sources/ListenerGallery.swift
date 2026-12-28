@@ -209,6 +209,11 @@ struct VisitPlaylists {
     private var scope: ListenerPage.PlaylistScope?
     var selected: UUID?
     var playing: UUID?
+    var endHandled = false
+
+    func continuing(_ phase: ListenerPlayer.Phase, hasNext: Bool) -> Bool {
+        !endHandled && phase == .ended && hasNext
+    }
 
     mutating func update(_ page: ListenerPage?, connected: Bool) {
         guard connected else { self = Self(); return }
@@ -618,7 +623,10 @@ struct ListenerShelf: View {
                 }
             }
             .onChange(of: player.phase) {
-                guard player.phase == .ended, scene == .active, availableLists, book.playing != nil,
+                // Only the end event advances. Later edits can enable Next
+                // without automatically leaving the finished recording.
+                book.endHandled = player.phase == .ended
+                guard book.endHandled, scene == .active, availableLists, book.playing != nil,
                       !replacing, let stream = player.stream else { return }
                 steps(for: stream)?.next?()
             }
@@ -1204,6 +1212,7 @@ struct ListenerShelf: View {
             }
             actions.previous = step(false)
             actions.next = step(true)
+            actions.continuing = book.continuing(player.phase, hasNext: actions.next != nil)
             return actions
         }
         let sequence: [GalleryTrack]
@@ -1277,8 +1286,7 @@ struct ListenerShelf: View {
                 Task {
                     guard key == source, player.stream == nil, !replacing,
                           player.phase == .results || player.phase == .browsing else { return }
-                    book.playing = entry?.id
-                    await player.chooseVisible(row.id, source: key)
+                    await player.chooseVisible(row.id, source: key) { book.playing = entry?.id }
                 }
             }
         } label: {
@@ -1401,6 +1409,7 @@ struct ListenerShelf: View {
 }
 
 private struct GallerySteps {
+    var continuing = false
     var previous: (() -> Void)?
     var next: (() -> Void)?
 }
@@ -1447,7 +1456,7 @@ private struct GalleryPlayback: View {
     @ViewState private var input = SeekInput()
     @ViewState private var waiting = false
     private var current: Bool { lastPosition == nil && player.stream?.recording.row.id == row.id }
-    private var continuing: Bool { listPosition != nil && player.phase == .ended && steps?.next != nil }
+    private var continuing: Bool { steps?.continuing == true }
     private var holding: Bool { continuing || (!current && !waiting && listPosition != nil) }
     private var elapsed: Double { lastPosition ?? input.preview ?? player.position }
 
