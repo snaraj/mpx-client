@@ -542,6 +542,55 @@ enum ListenerCatalogTests {
             precondition(!script.active)
         }
 
+        // Compare the actual row identities with a complete stable sort.
+        // The second batch inserts before, between and after existing ties.
+        func titles(_ range: ClosedRange<Int>) throws -> Data {
+            let names = ["Suite 2", "Suite 10", "Été", "Suite 2", "Night", "E\u{301}té"]
+            let rows = range.map { n in
+                var row = item(n)
+                row["title"] = names[n % names.count]
+                row["album"] = "Album \(n % 3)"
+                if n == 19 || n == 47 {
+                    row["mime"] = mp3["mime"]
+                    row["audio"] = mp3["audio"]
+                }
+                return row
+            }
+            return try makePage(rows, next: range.upperBound)
+        }
+        let a = try titles(1...32), b = try titles(33...64)
+        let ordered = try ListenerCatalog(channel: CatalogScript(handshake + [a, b, a]))
+        let firstBatch = try ordered.load(.search(""))
+        let secondBatch = try ordered.load(.next(firstBatch))
+        let refreshedBatch = try ordered.revisit(firstBatch, from: secondBatch)
+        let both = [firstBatch, secondBatch]
+        let visit = UUID()
+        var results = GalleryResults()
+        func check(_ pages: [ListenerPage], _ layout: GalleryLayout, sorted: Bool = true,
+                   playable: Bool = false, source: UUID) {
+            results.update(pages, source: source, layout: layout, sorted: sorted, playableOnly: playable)
+            var expected = pages.flatMap(\.rows).filter { !playable || $0.playable }.map(GalleryTrack.init)
+            if sorted { expected.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
+            precondition(results.source == source)
+            precondition(results.tracks.map(\.id) == expected.map(\.id))
+            let groups = layout == .tracks || layout == .playlists ? [] :
+                GalleryGroup.collect(expected, byArtist: layout == .artists, adjacent: layout == .feed)
+            precondition(results.groups.map(\.key) == groups.map(\.key))
+            precondition(results.groups.map { $0.tracks.map(\.id) } == groups.map { $0.tracks.map(\.id) })
+        }
+        for layout in GalleryLayout.allCases {
+            check([firstBatch], layout, source: visit)
+            check(both, layout, source: visit)
+        }
+        check(both, .feed, playable: true, source: visit)
+        check(both, .albums, sorted: false, playable: true, source: visit)
+        check(both, .matrix, source: visit)
+        check([refreshedBatch, secondBatch], .matrix, source: visit)
+        check([], .tracks, source: UUID())
+        precondition(results.tracks.isEmpty && results.groups.isEmpty)
+        check(both, .artists, source: UUID())
+        print("PASS incremental shelf order, title ties, filters and refreshed row identities")
+
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in
             let end = 32 * (n + 1)

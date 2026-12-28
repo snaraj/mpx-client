@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Browse A–Z results more smoothly on Apple devices. As you scroll,
+  MPX sorts just the incoming tracks and keeps equal titles in order.
 - Make temporary playlists in an approved Apple library. Add a title
   from a row or the player, change the order and play repeated tracks.
   Hosts that allow track changes can play through the list.
