@@ -1,13 +1,17 @@
 """Local-only source and release-profile checks. Run only on trusted local changes."""
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from contextlib import chdir
+import os
 from pathlib import Path
 import platform
 import re
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
+from threading import Event, Lock
+import time
 import tomllib
 from xml.etree import ElementTree
 
@@ -26,6 +30,7 @@ def cargo(command, *args):
 
 
 def source():
+    subprocess.run([sys.executable, "-B", "-m", "unittest", "-q", "scripts.test_check"], check=True)
     subprocess.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
     manifest = tomllib.loads(Path("Cargo.toml").read_text())
     lock = tomllib.loads(Path("Cargo.lock").read_text())
@@ -74,8 +79,7 @@ def cli(binary, renderer):
             == ("missing" if renderer else "output_unavailable"), "missing file")
 
 
-def device_test_apps():
-    source = Path("apple/Sources/App.swift").read_bytes()
+def test_app_guard():
     project = Path("apple/MPX.xcodeproj/project.pbxproj").read_text()
     require("Trial.swift" not in project, "test entry point in normal target")
     helper = Path("apple/stage-test").resolve()
@@ -97,31 +101,35 @@ def device_test_apps():
                 rejection = subprocess.run(["sh", isolated, flavor, "device"], capture_output=True)
                 require(rejection.returncode == 1 and b"clean, unsigned" in rejection.stderr and
                         not (test / "target").exists(), "test staging accepted local override")
-    for case, target, sdk, entry in [("short", "simulator", "iphonesimulator", "Trial"),
-                                     ("background", "device", "iphoneos", "BackgroundTrial"),
-                                     ("offline", "device", "iphoneos", "OfflineTrial")]:
-        result = subprocess.run(["apple/stage-test", case, target], capture_output=True,
-                                text=True, timeout=300)
-        if result.returncode:
-            for line in result.stderr.splitlines():
-                if "error:" in line:
-                    print(line)
-            raise SystemExit(f"FAIL: unsigned {case} test build")
-        root = Path(result.stdout.strip())
-        require(root.resolve().parent == Path("target").resolve(), "test build outside target")
-        expected = Path(f"apple/Tests/Device/{entry}.swift").read_bytes()
-        if case == "short":
-            expected += Path("apple/Tests/Device/MeasuredOutput.swift").read_bytes()
-        if case == "offline":
-            for part in ["LocalChecks", "OfflineRun", "TransferChecks", "WaveSeries"]:
-                expected += Path(f"apple/Tests/Offline/{part}.swift").read_bytes()
-        require((root / "apple/Sources/App.swift").read_bytes() == expected, "wrong test entry point")
-        app = root / "target/apple/derived/Build/Products" / ("Release-" + sdk) / "MPX.app"
-        require(output("plutil", "-extract", "CFBundleIdentifier", "raw", app / "Info.plist") ==
-                f"org.example.mpx-test-{case}", "test bundle identity")
-        require(output("lipo", "-archs", app / "MPX") == "arm64" and
-                not (app / "embedded.mobileprovision").exists(), "test target or profile")
-        print(f"Unsigned {case} {sdk} test app built separately", flush=True)
+
+
+def test_app(case):
+    source = Path("apple/Sources/App.swift").read_bytes()
+    target, sdk, entry = {"short": ("simulator", "iphonesimulator", "Trial"),
+                          "background": ("device", "iphoneos", "BackgroundTrial"),
+                          "offline": ("device", "iphoneos", "OfflineTrial")}[case]
+    result = subprocess.run(["apple/stage-test", case, target], capture_output=True,
+                            text=True, timeout=300)
+    if result.returncode:
+        for line in result.stderr.splitlines():
+            if "error:" in line:
+                print(line)
+        raise SystemExit(f"FAIL: unsigned {case} test build")
+    root = Path(result.stdout.strip())
+    require(root.resolve().parent == Path("target").resolve(), "test build outside target")
+    expected = Path(f"apple/Tests/Device/{entry}.swift").read_bytes()
+    if case == "short":
+        expected += Path("apple/Tests/Device/MeasuredOutput.swift").read_bytes()
+    if case == "offline":
+        for part in ["LocalChecks", "OfflineRun", "TransferChecks", "WaveSeries"]:
+            expected += Path(f"apple/Tests/Offline/{part}.swift").read_bytes()
+    require((root / "apple/Sources/App.swift").read_bytes() == expected, "wrong test entry point")
+    app = root / "target/apple/derived/Build/Products" / ("Release-" + sdk) / "MPX.app"
+    require(output("plutil", "-extract", "CFBundleIdentifier", "raw", app / "Info.plist") ==
+            f"org.example.mpx-test-{case}", "test bundle identity")
+    require(output("lipo", "-archs", app / "MPX") == "arm64" and
+            not (app / "embedded.mobileprovision").exists(), "test target or profile")
+    print(f"Unsigned {case} {sdk} test app built separately", flush=True)
     require(source == Path("apple/Sources/App.swift").read_bytes(), "normal entry point changed")
 
 
@@ -136,9 +144,15 @@ def profiles():
         linked = output("otool", "-L", binary)
         require(("AudioToolbox.framework" in linked) == (name == "player"), "renderer linkage")
         print(name, binary.stat().st_size, "bytes", flush=True)
+
+
+def mac_shell():
     subprocess.run(["apple/build", "mac"], check=True)
     require(output("lipo", "-archs", "target/apple/MPX") == "arm64", "native Mac shell")
     print("Native shell", Path("target/apple/MPX").stat().st_size, "bytes")
+
+
+def ios_apps():
     for target, sdk in [("simulator", "iphonesimulator"), ("device", "iphoneos")]:
         result = subprocess.run(["apple/build", target], text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=300)
@@ -158,11 +172,52 @@ def profiles():
         require(sorted(built) == icons(), "app missing icons to choose from")
         require(not (app / "embedded.mobileprovision").exists(), "unexpected profile")
         print("Unsigned", sdk, "executable", (app / "MPX").stat().st_size, "bytes", flush=True)
-    device_test_apps()
+    test_app_guard()
+
+
+def swift_checks():
     subprocess.run(["sh", "scripts/apple-observer.sh"], check=True, timeout=180)
     subprocess.run(["sh", "scripts/apple-filter.sh", "--parity-only"], check=True)
     for locale in ("en_US", "tr_TR", "sv_SE", "ja_JP"):
         subprocess.run(["target/apple/filter", "--parity-only", "-AppleLocale", locale], check=True)
+
+
+# Independent work after the command-line builds, longest first. A lane keeps its
+# order. The two app builds share Xcode state. Each test app has its own source.
+LANES = {"sound": lambda: playback(), "apps": ios_apps, "mac": mac_shell, "swift": swift_checks,
+         **{case: lambda case=case: test_app(case) for case in ("short", "background", "offline")}}
+
+
+def lanes():
+    """Run each lane in its own process. Print its complete output in one piece."""
+    # Cargo rewrites this library on every call, so build it before anything links it.
+    Path("target/apple").mkdir(parents=True, exist_ok=True)
+    cargo("build", "--release", "--lib", "--features", "apple")
+    printing, failed = Lock(), Event()
+
+    def run(name):
+        if failed.is_set():
+            return
+        started = time.monotonic()
+        # Output goes through a file. A compiler that outlives a timed-out step
+        # cannot hold the gate open.
+        with TemporaryFile() as log:
+            code = subprocess.run([sys.executable, "-IB", "scripts/check.py", "lane", name], stdout=log,
+                                  stderr=subprocess.STDOUT, env={**os.environ, "MPX_HOST_LIBRARY": "built"}).returncode
+            if code:
+                failed.set()
+            log.seek(0)
+            with printing:
+                print(f"== {name}: {'FAILED' if code else 'passed'} in {time.monotonic() - started:.1f}s", flush=True)
+                sys.stdout.write(log.read().decode("utf-8", "replace"))
+                sys.stdout.flush()
+        require(not code, f"{name} lane")
+
+    # Xcode builds use several processors. Start at most one for every two.
+    workers = 1 if os.environ.get("MPX_CHECK_JOBS") == "1" else max(1, min(len(LANES), (os.cpu_count() or 1) // 2))
+    with ThreadPoolExecutor(workers) as pool:
+        for result in [pool.submit(run, name) for name in LANES]:
+            result.result()
     print("PASS mpx/arm64", flush=True)
 
 
@@ -289,7 +344,9 @@ def playback():
                     "target/release/libmpx_client.a", "-framework", "AudioToolbox", "-framework",
                     "CoreFoundation", "-framework", "Security", "-o", "target/apple/bridge"], check=True)
     subprocess.run(["target/apple/bridge"], check=True)
-    subprocess.run(["apple/build", "test", "--output"], check=True, timeout=180)
+    # The compiler gets the time of an app build. The limit on the test only covers the test.
+    subprocess.run(["apple/build", "test", "--build"], check=True, timeout=300)
+    subprocess.run(["target/apple/native-test", "--output"], check=True, timeout=180)
     print("PASS mpx/playback", flush=True)
 
 
@@ -299,29 +356,81 @@ def contract():
     print("PASS mpx/contract", flush=True)
 
 
+def git(*args):
+    return output("git", "--no-replace-objects", *args)
+
+
+def receipt(commit):
+    """Where a passing result for this commit is kept, or None if a tool is missing.
+
+    The name binds the tools and settings that the gate uses, besides the commit."""
+    xcode = Path("/Applications/Xcode.app/Contents/Developer")
+    if not os.environ.get("DEVELOPER_DIR") and not xcode.is_dir():
+        return None
+    # The app builds choose this Xcode themselves when no other one is selected.
+    apps = ["env", "DEVELOPER_DIR=" + (os.environ.get("DEVELOPER_DIR") or str(xcode)), "xcodebuild", "-version", "-sdk"]
+    config = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo", "config.toml")
+    try:
+        seen = [sys.version, output(*apps), output("cargo", "-vV"), output("rustc", "-vV"), output("swiftc", "--version"),
+                output("clang", "--version"), output("sw_vers"), config.read_text() if config.exists() else ""]
+    except (OSError, subprocess.SubprocessError):
+        return None
+    seen += sorted(f"{key}={value}" for key, value in os.environ.items() if key != "MPX_FRESH" and key.startswith(
+        ("MPX_", "CARGO", "RUST", "DEVELOPER_DIR", "SDKROOT", "XCODE_", "SWIFT", "TOOLCHAINS", "CPATH", "LIBRARY_PATH",
+         "MACOSX_", "IPHONEOS_", "C_INCLUDE", "HOME")))
+    name = f"{commit}-{sha256(json.dumps(seen).encode()).hexdigest()[:32]}.json"
+    return Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"), "mpx-gates", name)
+
+
+def merged_topic(head):
+    """The branch commit whose exact tree this landed merge has, otherwise None.
+
+    Only merges on the fetched main count. A reviewer's test merge of an open
+    pull request runs the whole gate."""
+    main = git("for-each-ref", "--format=%(objectname)", "refs/remotes/origin/main")
+    if not main or head not in git("rev-list", "--first-parent", "-n500", main).split():
+        return None
+    parents = git("rev-list", "--parents", "-n1", head).split()[1:]
+    same = len(parents) == 2 and git("rev-parse", head + "^{tree}") == git("rev-parse", parents[1] + "^{tree}")
+    return parents[1] if same else None
+
+
 def verify():
     require(not output("git", "status", "--porcelain"), "commit or isolate pending changes")
-    head = output("git", "rev-parse", "HEAD")
+    head = git("rev-parse", "HEAD")
+    passing = receipt(head)
+    topic = merged_topic(head) if passing and os.environ.get("MPX_FRESH") != "1" else None
+    if topic and (earlier := passing.with_name(passing.name.replace(head, topic))).is_file():
+        print(f"MPX gate not repeated. Merge {head} has the same source tree as {topic},\n"
+              f"which passed here at {json.loads(earlier.read_text())['passed']} with the same tools and settings.\n"
+              "Run MPX_FRESH=1 make verify to repeat it.")
+        return
     print("Verifying", head, flush=True)
     with TemporaryDirectory(prefix="mpx-verify-") as root:
         # Copy tracked regular files from the exact local commit. No siblings,
         # untracked inputs, working tree filters, target caches, or Git links.
-        for item in output("git", "ls-tree", "-rz", head).rstrip("\0").split("\0"):
+        for item in git("ls-tree", "-rz", head).rstrip("\0").split("\0"):
             attrs, name = item.split("\t", 1)
             mode, kind, oid = attrs.split()
             require(mode in ("100644", "100755") and kind == "blob", "unexpected source type")
             dest = Path(root, name)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(subprocess.check_output(["git", "cat-file", "blob", oid]))
+            dest.write_bytes(subprocess.check_output(["git", "--no-replace-objects", "cat-file", "blob", oid]))
             dest.chmod(int(mode, 8) & 0o777)
         with chdir(root):
             source()
             contract()
             profiles()
+            lanes()
             package()
-            playback()
     require(output("git", "rev-parse", "HEAD") == head and not output("git", "status", "--porcelain"),
             "checkout changed during verification")
+    # Keep the result only if the tools are still those it started with.
+    if passing and receipt(head) == passing:
+        passing.parent.mkdir(exist_ok=True)
+        with NamedTemporaryFile("w", dir=passing.parent, delete=False) as file:
+            json.dump({"passed": time.strftime("%Y-%m-%d %H:%M:%S %z")}, file)
+        os.replace(file.name, passing)
     print("All local gates passed at", head)
 
 
@@ -331,5 +440,7 @@ if __name__ == "__main__":
         contract()
     elif sys.argv[1:] == ["verify"]:
         verify()
+    elif sys.argv[1:2] == ["lane"] and len(sys.argv) == 3 and sys.argv[2] in LANES:
+        LANES[sys.argv[2]]()
     else:
         raise SystemExit("use check or verify")

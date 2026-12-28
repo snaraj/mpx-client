@@ -5,6 +5,10 @@ mkdir -p target/apple
 build_rust() {
     cargo build --locked --offline --release --lib --features apple "$@"
 }
+# The full gate builds this library once, before its lanes share it.
+build_host() {
+    [ "${MPX_HOST_LIBRARY:-}" = built ] || build_rust
+}
 build_mac() {
     swiftc -O -target "$(uname -m)-apple-macosx14.0" -swift-version 6 -warnings-as-errors \
         -module-cache-path target/apple/cache -import-objc-header include/mpx_client.h \
@@ -12,17 +16,17 @@ build_mac() {
 }
 case "${1:-}" in
     mac)
-        build_rust
-        build_mac apple/Sources/*.swift -o target/apple/MPX
+        build_host
+        build_mac -j4 apple/Sources/*.swift -o target/apple/MPX
         ;;
     test)
         shift
-        build_rust
-        build_mac apple/Sources/Library.swift apple/Sources/Output.swift apple/Sources/Player.swift \
+        build_host
+        build_mac -j4 apple/Sources/Library.swift apple/Sources/Output.swift apple/Sources/Player.swift \
             apple/Sources/Interface.swift apple/Sources/AppIcon.swift apple/Sources/LocalFLAC.swift apple/Sources/Listener*.swift apple/Tests/Listener*.swift \
             apple/Tests/Device/MeasuredOutput.swift apple/Tests/Offline/*.swift \
             apple/Tests/WaveSeriesTests.swift apple/Tests/Native.swift -o target/apple/native-test
-        target/apple/native-test "$@"
+        [ "${1:-}" = --build ] || target/apple/native-test "$@"
         ;;
     simulator|device)
         if [ -z "${DEVELOPER_DIR:-}" ] && [ -d /Applications/Xcode.app/Contents/Developer ]; then
@@ -39,5 +43,5 @@ case "${1:-}" in
         xcodebuild -project apple/MPX.xcodeproj -scheme MPX -configuration Release \
             -destination "$destination" -derivedDataPath target/apple/derived CODE_SIGNING_ALLOWED=NO build
         ;;
-    *) echo 'usage: apple/build mac | test [--preview] [--output] | simulator | device' >&2; exit 2 ;;
+    *) echo 'usage: apple/build mac | test [--build | --preview] [--output] | simulator | device' >&2; exit 2 ;;
 esac
