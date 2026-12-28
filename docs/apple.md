@@ -234,8 +234,10 @@ the separate listener shelf. Scroll to browse more
 music. MPX fetches up to 32 matches at a time and keeps at most 66 batches
 from this search in memory. Narrow the search to reach other matches. The
 wizard opens the view, sorting, filter and connection controls. Sorting
-applies to the loaded results. The feed groups tracks by artist and album
-labels. The illustrations are drawn locally, without requesting cover art.
+applies to the loaded results. Feed groups neighboring tracks with the same
+artist and album, keeping playback in the order you see. Albums and Matrix
+group matching tracks across all loaded results. MPX draws the illustrations
+locally, without requesting cover art.
 
 Tap a title to listen. If the recording came from an earlier batch, MPX
 rechecks that batch with the server first. Editing a search pauses selection
@@ -244,8 +246,17 @@ search once. In a listening visit, a changed catalog ends the visit.
 
 Use the slider to seek. Longer recordings also have ten-second jumps.
 Minimize the player to see this visit’s results. During playback, search
-filters loaded titles, albums and artists on this device. A single-use approval
-allows one selection. Use the wizard to disconnect and return to local music.
+filters loaded titles, albums and artists on this device. Selecting an
+earlier title keeps later results in view. A single-use approval allows one
+selection. Use the wizard to disconnect and return to local music.
+
+If the host supports changing tracks during a visit, tap another title
+or use **Previous track** and **Next track** in the player. These controls
+follow the current group or filtered results and skip unsupported tracks.
+In the original order, **Next track** can also fetch more results. While
+MPX checks a change, the controls stay in place and show the last track.
+Use **Stop and browse** on the mini player to end playback in this visit.
+
 Closing the shelf or losing access retires this foreground session. The
 local library and queue stay separate. The standard launch still opens the
 offline shelf. Neither the observer test adapter nor a server address is
