@@ -96,6 +96,8 @@ commit on Apple Silicon, Swift 6, Xcode with the iOS SDK, both Apple
 mobile Rust targets and working audio output. **`make verify` plays two
 quiet synthetic signals.** It builds unsigned apps. Signing, simulator
 runs and physical playback need [separate checks](docs/device-testing.md).
+App builds, Swift checks and sound tests run side by side. A busy Mac spreads
+their starts. `MPX_CHECK_JOBS=1` runs them one at a time.
 
 The [verification script](scripts/check.py) checks source, arm64 builds,
 playback, package manifests and protocol fixtures. See the

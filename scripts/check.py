@@ -1,13 +1,18 @@
 """Local-only source and release-profile checks. Run only on trusted local changes."""
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
 from hashlib import sha256
 import json
 from contextlib import chdir
+import os
 from pathlib import Path
 import platform
 import re
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
+from threading import Event, Lock
+import time
 import tomllib
 from xml.etree import ElementTree
 
@@ -21,11 +26,24 @@ def output(*cmd):
     return subprocess.check_output(cmd, text=True).strip()
 
 
+# Compilers use every processor. Other gates on this Mac may be running tests that
+# must keep time, so builds only take what those leave.
+GENTLY = ("nice", "-n", "10")
+
+
 def cargo(command, *args):
-    subprocess.run(["cargo", command, "--locked", "--offline", *args], check=True)
+    subprocess.run([*(() if command == "test" else GENTLY), "cargo", command, "--locked", "--offline", *args], check=True)
 
 
 def source():
+    # These tests mostly wait for Git, so they run beside the compilers.
+    with subprocess.Popen([sys.executable, "-B", "-m", "unittest", "-q", "scripts.test_check"]) as tests:
+        code()
+    require(tests.returncode == 0, "tests of this gate")
+    print("PASS mpx/source", flush=True)
+
+
+def code():
     subprocess.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
     manifest = tomllib.loads(Path("Cargo.toml").read_text())
     lock = tomllib.loads(Path("Cargo.lock").read_text())
@@ -38,7 +56,6 @@ def source():
     if sys.platform == "darwin":
         cargo("clippy", "--features", "apple", "--all-targets", "--", "-D", "warnings")
         cargo("test", "--features", "apple", "--lib")
-    print("PASS mpx/source", flush=True)
 
 
 def cli(binary, renderer):
@@ -74,8 +91,7 @@ def cli(binary, renderer):
             == ("missing" if renderer else "output_unavailable"), "missing file")
 
 
-def device_test_apps():
-    source = Path("apple/Sources/App.swift").read_bytes()
+def test_app_guard():
     project = Path("apple/MPX.xcodeproj/project.pbxproj").read_text()
     require("Trial.swift" not in project, "test entry point in normal target")
     helper = Path("apple/stage-test").resolve()
@@ -97,31 +113,35 @@ def device_test_apps():
                 rejection = subprocess.run(["sh", isolated, flavor, "device"], capture_output=True)
                 require(rejection.returncode == 1 and b"clean, unsigned" in rejection.stderr and
                         not (test / "target").exists(), "test staging accepted local override")
-    for case, target, sdk, entry in [("short", "simulator", "iphonesimulator", "Trial"),
-                                     ("background", "device", "iphoneos", "BackgroundTrial"),
-                                     ("offline", "device", "iphoneos", "OfflineTrial")]:
-        result = subprocess.run(["apple/stage-test", case, target], capture_output=True,
-                                text=True, timeout=300)
-        if result.returncode:
-            for line in result.stderr.splitlines():
-                if "error:" in line:
-                    print(line)
-            raise SystemExit(f"FAIL: unsigned {case} test build")
-        root = Path(result.stdout.strip())
-        require(root.resolve().parent == Path("target").resolve(), "test build outside target")
-        expected = Path(f"apple/Tests/Device/{entry}.swift").read_bytes()
-        if case == "short":
-            expected += Path("apple/Tests/Device/MeasuredOutput.swift").read_bytes()
-        if case == "offline":
-            for part in ["LocalChecks", "OfflineRun", "TransferChecks", "WaveSeries"]:
-                expected += Path(f"apple/Tests/Offline/{part}.swift").read_bytes()
-        require((root / "apple/Sources/App.swift").read_bytes() == expected, "wrong test entry point")
-        app = root / "target/apple/derived/Build/Products" / ("Release-" + sdk) / "MPX.app"
-        require(output("plutil", "-extract", "CFBundleIdentifier", "raw", app / "Info.plist") ==
-                f"org.example.mpx-test-{case}", "test bundle identity")
-        require(output("lipo", "-archs", app / "MPX") == "arm64" and
-                not (app / "embedded.mobileprovision").exists(), "test target or profile")
-        print(f"Unsigned {case} {sdk} test app built separately", flush=True)
+
+
+def test_app(case):
+    source = Path("apple/Sources/App.swift").read_bytes()
+    target, sdk, entry = {"short": ("simulator", "iphonesimulator", "Trial"),
+                          "background": ("device", "iphoneos", "BackgroundTrial"),
+                          "offline": ("device", "iphoneos", "OfflineTrial")}[case]
+    result = subprocess.run([*GENTLY, "apple/stage-test", case, target], capture_output=True,
+                            text=True, timeout=600)
+    if result.returncode:
+        for line in result.stderr.splitlines():
+            if "error:" in line:
+                print(line)
+        raise SystemExit(f"FAIL: unsigned {case} test build")
+    root = Path(result.stdout.strip())
+    require(root.resolve().parent == Path("target").resolve(), "test build outside target")
+    expected = Path(f"apple/Tests/Device/{entry}.swift").read_bytes()
+    if case == "short":
+        expected += Path("apple/Tests/Device/MeasuredOutput.swift").read_bytes()
+    if case == "offline":
+        for part in ["LocalChecks", "OfflineRun", "TransferChecks", "WaveSeries"]:
+            expected += Path(f"apple/Tests/Offline/{part}.swift").read_bytes()
+    require((root / "apple/Sources/App.swift").read_bytes() == expected, "wrong test entry point")
+    app = root / "target/apple/derived/Build/Products" / ("Release-" + sdk) / "MPX.app"
+    require(output("plutil", "-extract", "CFBundleIdentifier", "raw", app / "Info.plist") ==
+            f"org.example.mpx-test-{case}", "test bundle identity")
+    require(output("lipo", "-archs", app / "MPX") == "arm64" and
+            not (app / "embedded.mobileprovision").exists(), "test target or profile")
+    print(f"Unsigned {case} {sdk} test app built separately", flush=True)
     require(source == Path("apple/Sources/App.swift").read_bytes(), "normal entry point changed")
 
 
@@ -136,12 +156,18 @@ def profiles():
         linked = output("otool", "-L", binary)
         require(("AudioToolbox.framework" in linked) == (name == "player"), "renderer linkage")
         print(name, binary.stat().st_size, "bytes", flush=True)
-    subprocess.run(["apple/build", "mac"], check=True)
+
+
+def mac_shell():
+    subprocess.run([*GENTLY, "apple/build", "mac"], check=True)
     require(output("lipo", "-archs", "target/apple/MPX") == "arm64", "native Mac shell")
     print("Native shell", Path("target/apple/MPX").stat().st_size, "bytes")
+
+
+def ios_apps():
     for target, sdk in [("simulator", "iphonesimulator"), ("device", "iphoneos")]:
-        result = subprocess.run(["apple/build", target], text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=300)
+        result = subprocess.run([*GENTLY, "apple/build", target], text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=600)
         if result.returncode:
             for line in result.stdout.splitlines():
                 if "error:" in line:
@@ -158,11 +184,82 @@ def profiles():
         require(sorted(built) == icons(), "app missing icons to choose from")
         require(not (app / "embedded.mobileprovision").exists(), "unexpected profile")
         print("Unsigned", sdk, "executable", (app / "MPX").stat().st_size, "bytes", flush=True)
-    device_test_apps()
+    test_app_guard()
+
+
+def swift_checks():
     subprocess.run(["sh", "scripts/apple-observer.sh"], check=True, timeout=180)
     subprocess.run(["sh", "scripts/apple-filter.sh", "--parity-only"], check=True)
     for locale in ("en_US", "tr_TR", "sv_SE", "ja_JP"):
         subprocess.run(["target/apple/filter", "--parity-only", "-AppleLocale", locale], check=True)
+
+
+# Independent work after the command-line builds, longest first. A lane keeps its
+# order. The two app builds share Xcode state. Each test app has its own source.
+LANES = {"sound": lambda: playback(), "apps": ios_apps, "mac": mac_shell, "swift": swift_checks,
+         **{case: lambda case=case: test_app(case) for case in ("short", "background", "offline")}}
+
+
+def idle_cores(sample=0.2):
+    """Processors that were idle just now."""
+    system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    system.mach_host_self.restype = ctypes.c_uint32
+
+    def ticks():  # user, system, idle, nice
+        values, size = (ctypes.c_uint32 * 4)(), ctypes.c_uint32(4)
+        if system.host_statistics(system.mach_host_self(), 3, values, ctypes.byref(size)):
+            raise OSError("CPU counters unavailable")
+        return list(values)
+
+    before = ticks()
+    time.sleep(sample)
+    spent = [(after - start) % (1 << 32) for start, after in zip(before, ticks())]
+    return (os.cpu_count() or 1) * spent[2] / max(1, sum(spent))
+
+
+def lanes():
+    """Run each lane in its own process. Print its complete output in one piece.
+
+    One lane at a time is let in: when three processors are idle, when no other
+    lane is running or ten seconds after the one before it."""
+    # Cargo rewrites this library on every call, so build it before anything links it.
+    Path("target/apple").mkdir(parents=True, exist_ok=True)
+    cargo("build", "--release", "--lib", "--features", "apple")
+    printing, failed, door, running = Lock(), Event(), Lock(), []
+
+    def lane(name):
+        with door:
+            patience = time.monotonic() + 10
+            while running and not failed.is_set() and idle_cores() < 3 and time.monotonic() < patience:
+                time.sleep(0.5)
+            running.append(name)
+        try:
+            if not failed.is_set():
+                run(name)
+        finally:
+            running.remove(name)
+
+    def run(name):
+        started = time.monotonic()
+        # Output goes through a file. A compiler that outlives a timed-out step
+        # cannot hold the gate open.
+        with TemporaryFile() as log:
+            code = subprocess.run([sys.executable, "-IB", "scripts/check.py", "lane", name], stdout=log,
+                                  stderr=subprocess.STDOUT, env={**os.environ, "MPX_HOST_LIBRARY": "built"}).returncode
+            if code:
+                failed.set()
+            log.seek(0)
+            with printing:
+                print(f"== {name}: {'FAILED' if code else 'passed'} in {time.monotonic() - started:.1f}s", flush=True)
+                sys.stdout.write(log.read().decode("utf-8", "replace"))
+                sys.stdout.flush()
+        require(not code, f"{name} lane")
+
+    # Xcode builds use several processors. Start at most one for every two.
+    workers = 1 if os.environ.get("MPX_CHECK_JOBS") == "1" else max(1, min(len(LANES), (os.cpu_count() or 1) // 2))
+    with ThreadPoolExecutor(workers) as pool:
+        for result in [pool.submit(lane, name) for name in LANES]:
+            result.result()
     print("PASS mpx/arm64", flush=True)
 
 
@@ -289,7 +386,9 @@ def playback():
                     "target/release/libmpx_client.a", "-framework", "AudioToolbox", "-framework",
                     "CoreFoundation", "-framework", "Security", "-o", "target/apple/bridge"], check=True)
     subprocess.run(["target/apple/bridge"], check=True)
-    subprocess.run(["apple/build", "test", "--output"], check=True, timeout=180)
+    # The compiler gets the time of an app build. The limit on the test only covers the test.
+    subprocess.run([*GENTLY, "apple/build", "test", "--build"], check=True, timeout=600)
+    subprocess.run(["target/apple/native-test", "--output"], check=True, timeout=180)
     print("PASS mpx/playback", flush=True)
 
 
@@ -318,8 +417,8 @@ def verify():
             source()
             contract()
             profiles()
+            lanes()
             package()
-            playback()
     require(output("git", "rev-parse", "HEAD") == head and not output("git", "status", "--porcelain"),
             "checkout changed during verification")
     print("All local gates passed at", head)
@@ -331,5 +430,7 @@ if __name__ == "__main__":
         contract()
     elif sys.argv[1:] == ["verify"]:
         verify()
+    elif sys.argv[1:2] == ["lane"] and len(sys.argv) == 3 and sys.argv[2] in LANES:
+        LANES[sys.argv[2]]()
     else:
         raise SystemExit("use check or verify")
