@@ -233,7 +233,8 @@ until you submit or restore it. A general observer can restart a changed
 search once. In a listening visit, a changed catalog ends the visit.
 
 Use the slider to seek. Longer recordings also have ten-second jumps.
-Minimize the player to see this visit’s results. A single-use approval
+Minimize the player to see this visit’s results. During playback, search
+filters loaded titles, albums and artists on this device. A single-use approval
 allows one selection. Use the wizard to disconnect and return to local music.
 Closing the shelf or losing access retires this foreground session. The
 local library and queue stay separate. The standard launch still opens the

@@ -200,9 +200,11 @@ struct ListenerShelf: View {
     @ViewState private var renderedPages = [UUID]()
     @AppStorage("MPX.gallery.compact") private var compactArt = false
     @ViewState private var replacing = false
+    @ViewState private var localSearch = false
     @ViewState private var scrollAnchor: UInt64?
     @ViewState private var unfilteredAnchor: UInt64?
     @ViewState private var restore: UInt64?
+    @ViewState private var priorBatchCount = 0
 
     private var icon: AppIcon { IconSystem.device?.used ?? .night }
     private var tint: Color { icon.highlight }
@@ -243,6 +245,7 @@ struct ListenerShelf: View {
                 selectedGroup = nil
                 expanded = false
                 replacing = false
+                localSearch = false
                 scrollAnchor = nil
                 unfilteredAnchor = nil
                 restore = nil
@@ -253,6 +256,15 @@ struct ListenerShelf: View {
                 rebuild()
             }
             .onChange(of: player.stream?.recording.row.id, initial: true) {
+                if player.stream != nil && searching && !localSearch {
+                    searching = false
+                    draft = query
+                }
+                if player.stream == nil && !replacing && localSearch {
+                    localSearch = false
+                    draft = query
+                    searching = !query.isEmpty
+                }
                 expanded = player.stream != nil && !replacing
                 if player.stream != nil {
                     replacing = false
@@ -288,13 +300,13 @@ struct ListenerShelf: View {
         artists = GalleryGroup.collect(visible, byArtist: true)
         // Restore only a display position. No rows leave the current search.
         if let anchor = restore, query.isEmpty, !pages.isEmpty {
-            if visible.contains(where: { $0.order == anchor }) {
-                scrollAnchor = anchor
-                restore = nil
-            } else if let last = pages.last, last.hasNext, last.number < 66,
-                      let end = last.rows.last, end.displayOrder < anchor, player.phase == .results {
+            // With an incomplete last screen, SwiftUI clamps the restored
+            // row to the bottom. Refill its previous viewport before scrolling.
+            if let last = pages.last, last.hasNext, last.number < priorBatchCount,
+               player.phase == .results {
                 advance(last)
             } else {
+                if visible.contains(where: { $0.order == anchor }) { scrollAnchor = anchor }
                 restore = nil
             }
         }
@@ -304,16 +316,26 @@ struct ListenerShelf: View {
         HStack(spacing: 9) {
             WizardButton(icon: icon, connected: player.connected) { showingOptions = true }
             if searching && !expanded {
-                TextField("Search music", text: $draft)
+                TextField(localSearch ? "Search loaded music" : "Search music", text: $draft)
                     .textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
-                    .submitLabel(.search).onSubmit { search(draft) }
-                    .disabled(player.phase != .results)
+                    .submitLabel(.search).onSubmit {
+                        if localSearch { focused = false } else { search(draft) }
+                    }
+                    .disabled(!localSearch && player.phase != .results)
                     .accessibilityIdentifier("listener.query")
                 Button {
-                    if !query.isEmpty { search("") }
-                    draft = ""
-                    searching = false
-                } label: { symbol("xmark") }.accessibilityLabel("Clear search").disabled(player.phase != .results)
+                    if localSearch {
+                        localSearch = false
+                        draft = query
+                        searching = false
+                        focused = false
+                    } else {
+                        if !query.isEmpty { search("") }
+                        draft = ""
+                        searching = false
+                    }
+                } label: { symbol("xmark") }.accessibilityLabel("Clear search")
+                    .disabled(!localSearch && player.phase != .results)
             } else {
                 Text(expanded ? "Now playing" : "Library").font(.title2.weight(.bold))
                     .accessibilityAddTraits(.isHeader).lineLimit(2)
@@ -322,9 +344,23 @@ struct ListenerShelf: View {
                     Button { expanded = false } label: { symbol("chevron.down") }
                         .accessibilityLabel("Minimize player").accessibilityIdentifier("listener.minimize")
                 } else {
-                    Button { searching = true; focused = true } label: { symbol("magnifyingglass") }
-                        .accessibilityLabel("Search library")
-                        .accessibilityIdentifier("listener.search").disabled(player.phase != .results)
+                    Button {
+                        if query.isEmpty {
+                            unfilteredAnchor = scrollAnchor
+                            priorBatchCount = player.pages.count
+                            if !sorted, let anchor = scrollAnchor, let batch = player.pages.first(where: {
+                                $0.rows.contains { $0.displayOrder == anchor }
+                            }) {
+                                priorBatchCount = min(priorBatchCount, batch.number + 1)
+                            }
+                        }
+                        localSearch = player.stream != nil
+                        searching = true
+                        focused = true
+                    } label: { symbol("magnifyingglass") }
+                        .accessibilityLabel(player.stream == nil ? "Search library" : "Search loaded music")
+                        .accessibilityIdentifier("listener.search")
+                        .disabled(player.phase != .results && player.stream == nil)
                 }
             }
         }.buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 4)
@@ -340,7 +376,6 @@ struct ListenerShelf: View {
         let key = source
         focused = false
         if text.utf8.elementsEqual(query.utf8) { return }
-        if query.isEmpty { unfilteredAnchor = scrollAnchor }
         restore = text.isEmpty ? unfilteredAnchor : nil
         scrollAnchor = nil
         selectedGroup = nil
@@ -398,45 +433,70 @@ struct ListenerShelf: View {
                         .font(.subheadline.bold()).frame(minHeight: 44)
                 }.buttonStyle(.plain).foregroundStyle(tint).accessibilityHint("Clear filter and sorting.")
             }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if !ListenerCatalog.accepts(draft) {
-                        Text("Use up to 256 characters on one line.").foregroundStyle(tint)
-                    } else if searching && queryChanged {
-                        Button("Restore search") { draft = query }.frame(minHeight: 44)
-                    }
-                    if let message = connectionMessage {
-                        Text(message).foregroundStyle(mist).padding(.vertical, 16)
-                        if let reconnect { Button("Connect", action: reconnect).frame(minHeight: 44) }
-                    } else if player.phase == .failed {
-                        Text("Session ended. Choose the library again.").foregroundStyle(mist)
-                        if let disconnect { Button("Back to library", action: disconnect).frame(minHeight: 44) }
-                    } else if !player.connected || player.pages.isEmpty || source != displayedSource {
-                        placeholder
-                    } else {
-                        if player.pages.last?.sourceTagsOnly == true {
-                            Text("Showing original tags").font(.callout).foregroundStyle(mist)
-                        }
-                        if player.pages.last?.restarted == true {
-                            Text("Library updated").font(.callout).foregroundStyle(mist)
-                        }
-                        if tracks.isEmpty {
-                            Text(playableOnly ? "No playable matches so far." : "No recordings found.")
-                                .foregroundStyle(mist).padding(.vertical, 24)
-                        }
-                        content.disabled(queryChanged || player.phase == .preparing)
-                        if let tail = player.pages.last, tail.hasNext, player.stream == nil, !queryChanged {
-                            if tail.number < 66 {
-                                Color.clear.frame(height: 20).id(tail.id)
-                                    .onAppear { advance(tail) }
-                            } else {
-                                Text("Refine your search to see more recordings.").foregroundStyle(mist)
-                            }
-                        }
-                    }
-                }.scrollTargetLayout().padding(.horizontal, 20).padding(.vertical, 16)
-            }.scrollPosition(id: $scrollAnchor, anchor: .top).scrollDismissesKeyboard(.interactively).id(listKey)
+            ZStack {
+                catalogResults.opacity(localSearch ? 0 : 1)
+                    .accessibilityHidden(localSearch).allowsHitTesting(!localSearch)
+                if localSearch && player.connected && displayedSource == source { loadedResults }
+            }
         }
+    }
+
+    private var loadedResults: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if ListenerCatalog.accepts(draft) {
+                    let matches = draft.isEmpty ? tracks : tracks.filter {
+                        $0.title.localizedCaseInsensitiveContains(draft) ||
+                        $0.artist.localizedCaseInsensitiveContains(draft) ||
+                        $0.album.localizedCaseInsensitiveContains(draft)
+                    }
+                    Text(matches.isEmpty ? "No matches in loaded music." : "Loaded music")
+                        .font(.subheadline).foregroundStyle(mist).padding(.vertical, 12)
+                    ForEach(matches, id: \.order) { row in recording(row, detail: true) }
+                } else { Text("Use up to 256 characters on one line.").foregroundStyle(tint) }
+            }.padding(.horizontal, 20)
+        }.scrollDismissesKeyboard(.interactively)
+    }
+
+    private var catalogResults: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if !ListenerCatalog.accepts(draft) {
+                    Text("Use up to 256 characters on one line.").foregroundStyle(tint)
+                } else if searching && queryChanged {
+                    Button("Restore search") { draft = query }.frame(minHeight: 44)
+                }
+                if let message = connectionMessage {
+                    Text(message).foregroundStyle(mist).padding(.vertical, 16)
+                    if let reconnect { Button("Connect", action: reconnect).frame(minHeight: 44) }
+                } else if player.phase == .failed {
+                    Text("Session ended. Choose the library again.").foregroundStyle(mist)
+                    if let disconnect { Button("Back to library", action: disconnect).frame(minHeight: 44) }
+                } else if !player.connected || player.pages.isEmpty || source != displayedSource {
+                    placeholder
+                } else {
+                    if player.pages.last?.sourceTagsOnly == true {
+                        Text("Showing original tags").font(.callout).foregroundStyle(mist)
+                    }
+                    if player.pages.last?.restarted == true {
+                        Text("Library updated").font(.callout).foregroundStyle(mist)
+                    }
+                    if tracks.isEmpty {
+                        Text(playableOnly ? "No playable matches so far." : "No recordings found.")
+                            .foregroundStyle(mist).padding(.vertical, 24)
+                    }
+                    content.disabled(queryChanged || player.phase == .preparing)
+                    if let tail = player.pages.last, tail.hasNext, player.stream == nil, !queryChanged, restore == nil {
+                        if tail.number < 66 {
+                            Color.clear.frame(height: 20).id(tail.id)
+                                .onAppear { advance(tail) }
+                        } else {
+                            Text("Refine your search to see more recordings.").foregroundStyle(mist)
+                        }
+                    }
+                }
+            }.scrollTargetLayout().padding(.horizontal, 20).padding(.vertical, 16)
+        }.scrollPosition(id: $scrollAnchor, anchor: .top).scrollDismissesKeyboard(.interactively).id(listKey)
     }
 
     private var placeholder: some View {
@@ -557,11 +617,18 @@ struct ListenerShelf: View {
                 if current { Image(systemName: "waveform").foregroundStyle(tint) }
             }.padding(.vertical, 10).frame(minHeight: 49).contentShape(Rectangle())
                 .overlay(alignment: .bottom) { Rectangle().fill(mist.opacity(0.22)).frame(height: 0.5) }
-        }.buttonStyle(.plain)
+        }.buttonStyle(TrackStyle())
             .disabled(!row.playable || (player.stream != nil && !current && switchTrack == nil))
             .accessibilityLabel(Text(verbatim: (current ? "Now playing " : row.playable ? "Play " : "Unavailable ") +
                 [row.title, row.artist, row.album].filter { !$0.isEmpty }.joined(separator: ", ")))
             .accessibilityIdentifier((layout == .tracks ? "listener.track." : "listener.play.") + String(row.order))
+    }
+
+    // Keep unsupported-format explanations legible when the action is disabled.
+    private struct TrackStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.68 : 1)
+        }
     }
 
     private func mini(_ stream: ListenerStream) -> some View {
