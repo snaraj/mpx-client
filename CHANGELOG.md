@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Prevent a crash when pausing the Apple player before the first audio
+  frame. Keep the last known position until the clock is ready.
 - Keep loaded results when playing an earlier title in an approved Apple
   library. Hosts that support changing tracks can offer Previous and Next
   in the player. The mini player shows the artist alongside the title.
