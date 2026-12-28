@@ -188,17 +188,22 @@ def copies(code):
         return f"{max(.35, sum(map(float.__mul__, (.2126, .7152, .0722), light)) ** .5):.2f}"
 
     def painted(drawing, size, color, rows, *more):
-        """What every pixel shows. Shapes may only be rows of pixels, and a later one covers the ones below it."""
-        cells, row = {}, r"M(\d+)[ ,](\d+)h(\d+)v1h-\3z"
+        """What every pixel shows. Shapes may only be rows of pixels. A later one covers the ones below it,
+        and see-through ones may not overlap, because they would add up."""
+        cells, row = {}, r"M([0-9]+)[ ,]([0-9]+)h([0-9]+)v1h-\3z"
         require(drawing.attrib == size, "size of the wizard's copies")
         for path in drawing:
             require(path.tag == "path" and not len(path) and set(path.keys()) == {color, rows, *more}
                     and re.fullmatch(f"(?:{row})+", path.get(rows)), "shapes in the wizard's copies")
             for x, y, width in re.findall(row, path.get(rows)):
-                cells.update({(int(x) + i, int(y)): [path.get(name) for name in (color, *more)] for i in range(int(width))})
+                run = {(int(x) + i, int(y)): [path.get(name) for name in (color, *more)] for i in range(int(width))}
+                require(not more or run.keys().isdisjoint(cells), "overlapping parts in the themed icon")
+                cells.update(run)
         return cells
 
-    mark = ElementTree.fromstring(re.search(r'<symbol id="mark".*?</symbol>', Path("browser/index.html").read_text())[0])
+    page = Path("browser/index.html").read_text()
+    require(page.count('id="mark"') == 1, "one mark in the browser player")
+    mark = ElementTree.fromstring(re.search(r'<symbol id="mark".*?</symbol>', page)[0])
     require(painted(mark, {"id": "mark", "viewBox": "0 0 36 36"}, "fill", "d")
             == {cell: ["#" + cobalt[letter]] for cell, letter in tile.items()}, "pixels of the browser player's mark")
     a = "{http://schemas.android.com/apk/res/android}"

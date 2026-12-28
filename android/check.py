@@ -16,12 +16,13 @@ if ([item.tag for item in manifest] != ["uses-sdk", "application"]
         or application.get(android + "allowBackup") != "false"
         or application.get(android + "usesCleartextTraffic") != "false"):
     raise SystemExit("Expected one activity, no permissions, backup disabled and cleartext disabled.")
-icon = ElementTree.parse(base / "res/drawable/icon.xml").getroot()
 layers = {"background": "icon_sky", "foreground": "icon_wizard", "monochrome": "icon_mono"}
-if (application.get(android + "icon") != "@drawable/icon" or icon.tag != "adaptive-icon"
-        or [(layer.tag, layer.attrib) for layer in icon]
-        != [(tag, {android + "drawable": "@drawable/" + name}) for tag, name in layers.items()]
-        or {path.stem for path in (base / "res").rglob("*") if path.is_file()} != {"icon", *layers.values()}):
+icon = "".join(f'    <{tag} android:drawable="@drawable/{name}" />\n' for tag, name in layers.items())
+if (application.get(android + "icon") != "@drawable/icon"
+        or not (base / "res/drawable/icon.xml").read_text().endswith(
+            f'<adaptive-icon xmlns:android="{android[1:-1]}">\n{icon}</adaptive-icon>\n')
+        or {str(path.relative_to(base / "res")) for path in (base / "res").rglob("*") if path.is_file()}
+        != {f"drawable/{name}.xml" for name in ("icon", *layers.values())}):
     raise SystemExit("Expected the icon in three layers and no other resources.")
 with tempfile.TemporaryDirectory() as temp:
     work = Path(temp)
