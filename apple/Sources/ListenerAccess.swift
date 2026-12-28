@@ -97,12 +97,43 @@ struct ListeningDeadline {
     }
 }
 
+// One visit, at most one read in progress. The clock must keep ticking
+// even while the file worker or certificate evaluation is blocked.
+@MainActor
+final class ListeningArrival {
+    private enum State { case waiting, reading, finished }
+    private var state = State.waiting
+
+    func cancel() { state = .finished }
+
+    @discardableResult
+    func poll<Reply: Sendable>(on worker: ListenerWorker, read: @escaping @Sendable () throws -> Reply,
+                               finish: @escaping @MainActor (Reply?) -> Void) -> Task<Void, Never>? {
+        guard state == .waiting else { return nil }
+        state = .reading
+        return Task { [weak self] in
+            guard self?.state == .reading else { return }
+            let reply: Reply?
+            do {
+                reply = try await worker.run(read)
+            } catch ListeningMailbox.Pending.missing {
+                if self?.state == .reading { self?.state = .waiting }
+                return
+            } catch { reply = nil }
+            guard self?.state == .reading else { return }
+            self?.state = .finished
+            finish(reply)
+        }
+    }
+}
+
 @MainActor @Observable
 final class ListenerAccess {
-    enum State { case idle, preparing, waiting, checking, approved, failed }
+    enum State { case idle, preparing, waiting, approved, failed }
     // Publication order must match selection order across separate sheets.
     // A canceled older visit can never overwrite a newer request.
     private static let requests = ListenerWorker()
+    private let arrival = ListeningArrival()
     private let current = OSAllocatedUnfairLock(initialState: true)
     private let policy = ListeningPolicy.installed()
     private var visit: ListeningVisit?
@@ -138,6 +169,7 @@ final class ListenerAccess {
             expiry = Task { [weak self] in
                 while !Task.isCancelled {
                     guard self?.checkTime() == true else { return }
+                    self?.checkApproval()
                     do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 }
             }
@@ -149,21 +181,17 @@ final class ListenerAccess {
         return true
     }
 
-    func check() async {
-        guard state == .waiting, checkTime(), let policy, let visit else { return }
-        state = .checking
-        do {
-            let signed = try await Self.requests.run { try visit.approval(policy) }
-            guard !Task.isCancelled, state == .checking, checkTime(),
+    private func checkApproval() {
+        guard state == .waiting, let policy, let visit else { return }
+        arrival.poll(on: Self.requests, read: { try visit.approval(policy) }) { [weak self] signed in
+            guard let self, self.state == .waiting else { return }
+            guard let signed, self.checkTime(),
                   let window = ListenerLifetime(issued: signed.issued, expires: signed.expires,
-                                                anchor: visit.wall, start: visit.start) else { cancel(); return }
-            receipt = signed
-            lifetime = window
-            state = .approved
-        } catch ListeningMailbox.Pending.missing {
-            guard !Task.isCancelled, state == .checking, checkTime() else { cancel(); return }
-            state = .waiting
-        } catch { cancel() }
+                                                anchor: visit.wall, start: visit.start) else { self.cancel(); return }
+            self.receipt = signed
+            self.lifetime = window
+            self.state = .approved
+        }
     }
 
     // Consume before handing out a single channel, including failed opens.
@@ -178,6 +206,7 @@ final class ListenerAccess {
     }
 
     func cancel() {
+        arrival.cancel()
         expiry?.cancel()
         expiry = nil
         deadline = nil
@@ -239,7 +268,7 @@ struct ListeningMailbox: Sendable {
 
     private func bytes(_ directory: Int32, _ name: String, limit: Int) throws -> Data {
         let fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-        if fd < 0 && errno == ENOENT { throw Pending.missing }
+        if fd < 0 && errno == ENOENT && name != "request.json" { throw Pending.missing }
         guard fd >= 0 else { throw LocalError.file }
         defer { close(fd) }
         var file = stat()

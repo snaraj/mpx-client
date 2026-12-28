@@ -65,6 +65,7 @@ final class ListenerPlayer {
         case .next(let origin), .previous(let origin), .first(let origin):
             guard origin.id == displayed else { return }
         }
+        if case .next = action { appending = true } else { pages.removeAll() }
         phase = .browsing
         page = nil
         do {
@@ -77,11 +78,53 @@ final class ListenerPlayer {
             guard generation == key else { return }
             guard source.active, !Task.isCancelled else { stop(.failed); return }
             catalog = current
+            if !appending || result.number == 1 { pages.removeAll() }
+            if pages.count >= 66 { pages.removeFirst() }
+            pages.append(result)
             page = result
             phase = .results
+            appending = false
+            if let id = pendingTap {
+                pendingTap = nil
+                await chooseVisible(id, source: key)
+            }
         } catch {
             if generation == key { stop(.failed) }
         }
+    }
+
+    // Keep only the current search, bounded by the supported cursor chain.
+    // A tap during a page fetch is coalesced to the most recent visible row.
+    private(set) var pages = [ListenerPage]()
+    private var pendingTap: UUID?
+    private var appending = false
+
+    func chooseVisible(_ id: UUID, source key: UUID) async {
+        guard generation == key, !Task.isCancelled, let source = channel, let catalog,
+              let index = pages.firstIndex(where: { $0.rows.contains { $0.id == id && $0.playable } }),
+              let offset = pages[index].rows.firstIndex(where: { $0.id == id }) else { return }
+        if appending && phase == .browsing { pendingTap = id; return }
+        guard phase == .results, let current = page else { return }
+        let target = pages[index]
+        if target.id != current.id {
+            phase = .browsing
+            page = nil
+            do {
+                let verified = try await withTaskCancellationHandler {
+                    try await ListenerWorker().run { try catalog.revisit(target, from: current) }
+                } onCancel: { source.cancel() }
+                guard generation == key else { return }
+                guard source.active, !Task.isCancelled else { stop(.failed); return }
+                pages.removeSubrange(index...)
+                pages.append(verified)
+                page = verified
+                phase = .results
+            } catch {
+                if generation == key { stop(.failed) }
+                return
+            }
+        }
+        await select(rows[offset])
     }
 
     func select(_ row: ListenerRow) async {
@@ -179,6 +222,9 @@ final class ListenerPlayer {
         #if os(iOS)
         disruptions = nil
         #endif
+        pages.removeAll()
+        appending = false
+        pendingTap = nil
         channel = nil
         stream = nil
         catalog = nil
@@ -198,121 +244,5 @@ final class ListenerPlayer {
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
-    }
-}
-
-/// A source host presents this screen only for an explicit grant.
-/// Closing the screen ends the grant, even during a pending probe.
-struct ListenerShelf: View {
-    let player: ListenerPlayer
-    @Environment(\.scenePhase) private var scene
-    @Environment(\.dynamicTypeSize) private var type
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Brand()
-                if player.connected { Text(player.label).font(.title2) }
-                Text(player.phase.rawValue).foregroundStyle(citrus)
-                if player.phase == .results, let page = player.page {
-                    let source = player.generation
-                    ListenerSearch(player: player, source: source, page: page).id(page.id)
-                    if page.sourceTagsOnly { Text("Edits unavailable. Showing original tags.") }
-                    if page.rows.isEmpty { Text("No matching recordings.") }
-                    ForEach(page.rows) { row in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(row.title).font(.headline)
-                            Text([row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · "))
-                            if row.playable {
-                                Button("Play") { Task { await player.select(row) } }
-                                    .accessibilityLabel("Play \(row.title), \(row.artist)")
-                                    .frame(minHeight: 44)
-                            } else { Text("Unsupported format · \(row.mime)").foregroundStyle(citrus) }
-                        }
-                        Divider()
-                    }
-                }
-                if let stream = player.stream {
-                    let row = stream.recording.row
-                    Text(row.title).font(.title.bold())
-                    Text(row.artist)
-                    Text(stream.format.summary)
-                    if let route = player.route { Text(route).font(.caption) }
-                    Text("\(clock(player.position)) / \(clock(stream.format.seconds))").monospacedDigit()
-                    ViewThatFits(in: .horizontal) {
-                        if !type.isAccessibilitySize {
-                            HStack { transport(row) }.fixedSize(horizontal: true, vertical: false)
-                        }
-                        VStack(alignment: .leading) { transport(row) }
-                    }.buttonStyle(.bordered).controlSize(.large)
-                }
-                if player.connected {
-                    Button("Stop and disconnect") { player.stop() }.frame(minHeight: 44)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
-        }.foregroundStyle(paper).tint(citrus).background(ink.ignoresSafeArea()).preferredColorScheme(.dark)
-            .onDisappear { player.stop() }
-            .onChange(of: scene) { if scene != .active { player.stop() } }
-            .task {
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-                    player.sample()
-                }
-            }
-    }
-
-    @ViewBuilder private func transport(_ row: ListenerRow) -> some View {
-        Button("Back 10 s") { player.seek(player.position - 10, selection: row.id) }
-        Button(player.active ? "Pause" : "Play") {
-            if player.active { player.pause() } else { player.play() }
-        }
-        Button("Forward 10 s") { player.seek(player.position + 10, selection: row.id) }
-    }
-}
-
-private struct ListenerSearch: View {
-    let player: ListenerPlayer
-    let source: UUID
-    let page: ListenerPage
-    @Environment(\.dynamicTypeSize) private var type
-    @ViewState private var query: String
-
-    init(player: ListenerPlayer, source: UUID, page: ListenerPage) {
-        self.player = player
-        self.source = source
-        self.page = page
-        _query = ViewState(initialValue: page.query)
-    }
-
-    var body: some View {
-        let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
-        layout {
-            TextField("Search the server", text: $query).onSubmit { submit(.search(query)) }
-            Button("Search") { submit(.search(query)) }.frame(minHeight: 44)
-        }
-        if !ListenerCatalog.accepts(query) { Text("Use up to 256 characters on one line.") }
-        if page.restarted { Text("The library changed. Results restarted at page 1.") }
-        if !query.utf8.elementsEqual(page.query.utf8) {
-            Text("Showing previous results until you search.")
-            Button("Restore search") { query = page.query }.frame(minHeight: 44)
-        } else if page.number > 1 || page.hasNext {
-            Text("Page \(page.number)").font(.headline).accessibilityAddTraits(.isHeader)
-            ViewThatFits(in: .horizontal) {
-                HStack { controls }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading) { controls }
-            }.buttonStyle(.bordered).controlSize(.large)
-        }
-    }
-
-    @ViewBuilder private var controls: some View {
-        if page.number > 2 || (page.number > 1 && !page.hasPrevious) {
-            Button("First") { submit(.first(page)) }
-        }
-        if page.hasPrevious { Button("Previous") { submit(.previous(page)) } }
-        if page.hasNext { Button("Next") { submit(.next(page)) } }
-    }
-
-    private func submit(_ action: ListenerPageRequest) {
-        Task { await player.load(action, source: source, displayed: page.id) }
     }
 }

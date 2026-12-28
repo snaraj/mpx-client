@@ -135,6 +135,62 @@ enum ListenerReceiptTests {
         print("PASS canonical signed listening receipt, device binding, direct TLS chain, host, pin and expiry")
     }
 
+    @MainActor static func arrivals() async throws {
+        let worker = ListenerWorker()
+        let files = FileManager.default
+        let base = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: base, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: base) }
+        let folder = base.appendingPathComponent("MPX Listening", isDirectory: true)
+        let box = try ListeningMailbox(base: base, challenge: challenge, point: Data([4]) + Data(count: 64))
+        for suffixes in [[".json", ".der"], [".der", ".json"]] {
+            try box.publish()
+            let arrival = ListeningArrival()
+            var results = 0
+            func poll() -> Task<Void, Never>? {
+                arrival.poll(on: worker, read: { try box.read() }) { reply in
+                    precondition(reply?.0 == Data([1]) && reply?.1 == Data([2]))
+                    results += 1
+                }
+            }
+            for suffix in suffixes {
+                let pending = poll()!
+                for _ in 0..<1_000 { precondition(poll() == nil) }
+                await pending.value
+                precondition(results == 0)
+                let url = folder.appendingPathComponent(challenge + suffix)
+                try Data([suffix == ".json" ? 1 : 2]).write(to: url, options: [.atomic, .completeFileProtection])
+                try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
+            await poll()!.value
+            precondition(results == 1 && poll() == nil)
+            try box.clear()
+        }
+        // Disappearing requests are terminal, unlike a pending reply.
+        let removed = ListeningArrival()
+        var failed = false
+        await removed.poll(on: worker, read: { try box.read() }) { failed = $0 == nil }!.value
+        precondition(failed && removed.poll(on: worker, read: { 1 }, finish: { _ in }) == nil)
+
+        // Cancel while the worker is paused, then let a valid result arrive.
+        let late = ListeningArrival()
+        let release = DispatchSemaphore(value: 0)
+        var delivered = false
+        var pending: Task<Void, Never>?
+        await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+            pending = late.poll(on: worker, read: {
+                started.resume()
+                guard release.wait(timeout: .now() + 5) == .success else { throw LocalError.file }
+                return 1
+            }) { _ in delivered = true }
+        }
+        late.cancel()
+        release.signal()
+        await pending!.value
+        precondition(!delivered && late.poll(on: worker, read: { 1 }, finish: { _ in }) == nil)
+        print("PASS both approval orders, overlapping ticks, missing request and cancellation during read")
+    }
+
     private static func checkMailbox() throws {
         let files = FileManager.default
         let base = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

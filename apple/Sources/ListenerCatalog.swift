@@ -15,6 +15,7 @@ struct ListenerRow: Identifiable, Sendable {
     var album: String { display(item.album) }
     var mime: String { item.mime }
     var playable: Bool { item.playable }
+    var displayOrder: UInt64 { item.sequence }
 
     func matches(_ format: Format) -> Bool {
         playable && item.rate == UInt64(format.rate) && item.channels == UInt64(format.channels) &&
@@ -31,9 +32,10 @@ struct ListenerRow: Identifiable, Sendable {
     }
 }
 
-/// An immutable view of one search. Previous pages retain only their
-/// exclusive starting cursors, never recordings or selection rights.
+/// An immutable display batch. Only the current page can authorize a
+/// selection. An older batch must be fetched and checked again.
 struct ListenerPage: Sendable {
+    fileprivate let visit: UUID
     let id: UUID
     let rows: [ListenerRow]
     let query: String
@@ -73,6 +75,7 @@ final class ListenerCatalog: Sendable {
     private let server: UInt64
     private let library: String
     private let session: UInt8
+    private let visit = UUID()
     private let gate = Gate()
     static let pageSize = 32
     private static let replyLimit = 1_048_576
@@ -161,7 +164,7 @@ final class ListenerCatalog: Sendable {
             }
             try checkBinding()
             try gate.finish(page: result.id, pinned: channel.profile == .listening ? result.revision?.catalog : nil)
-            return ListenerPage(id: result.id, rows: result.rows, query: query, number: number,
+            return ListenerPage(visit: visit, id: result.id, rows: result.rows, query: query, number: number,
                                 restarted: restarted, after: after, next: result.next,
                                 firstEnd: number == 1 ? result.next : origin?.firstEnd,
                                 history: history, revision: result.revision)
@@ -218,6 +221,36 @@ final class ListenerCatalog: Sendable {
             throw ListenerCatalogError.invalidReply
         }
         return (page, rows, next is NSNull ? nil : last, revision)
+    }
+
+    // An older row is only a display hint. Fetch the page again on this
+    // channel and compare the full ordered projection before selecting.
+    func revisit(_ old: ListenerPage, from current: ListenerPage) throws -> ListenerPage {
+        guard old.visit == visit, current.visit == visit,
+              old.number < current.number, old.query.utf8.elementsEqual(current.query.utf8),
+              let revision = old.revision, revision == current.revision,
+              old.firstEnd == current.firstEnd, old.next != nil else { throw ListenerCatalogError.stale }
+        try gate.begin(selection: current.id)
+        do {
+            try checkBinding()
+            let fresh = try fetch(old.query, after: old.after)
+            guard fresh.revision == revision, fresh.next == old.next,
+                  fresh.rows.count == old.rows.count else { throw ListenerCatalogError.changed }
+            for (prior, new) in zip(old.rows, fresh.rows) {
+                let a = prior.item, b = new.item
+                guard a.matches(b), a.digest == b.digest, a.sourceOnly == b.sourceOnly,
+                      a.title.utf8.elementsEqual(b.title.utf8), a.artist.utf8.elementsEqual(b.artist.utf8),
+                      a.album.utf8.elementsEqual(b.album.utf8) else { throw ListenerCatalogError.changed }
+            }
+            try checkBinding()
+            try gate.finish(page: fresh.id, pinned: channel.profile == .listening ? revision.catalog : nil)
+            return ListenerPage(visit: visit, id: fresh.id, rows: fresh.rows, query: old.query, number: old.number,
+                                restarted: old.restarted, after: old.after, next: fresh.next, firstEnd: old.firstEnd,
+                                history: old.history, revision: revision)
+        } catch {
+            retire()
+            throw error
+        }
     }
 
     func prepare(_ row: ListenerRow) throws -> ListenerRecording {

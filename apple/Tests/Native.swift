@@ -77,6 +77,7 @@ struct Native {
             try ListenerBookmarkTests.run()
             ListenerTransportTests.run()
         }
+        try await ListenerReceiptTests.arrivals()
         try await ListenerBookmarkTests.presentation()
         await iconChecks()
         try await ListenerStreamTests.run()

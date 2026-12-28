@@ -214,6 +214,14 @@ final class ListenerVisit: Identifiable {
         selected = host
     }
 
+    // Keep the explicit request separate from a plain selection. A stale
+    // button must never upgrade a selection to a request during readback.
+    func requestSaved(_ host: String) {
+        guard !ended, selected == nil, access.host == host, bookmark.state == .saved else { return }
+        selected = host
+        request()
+    }
+
     private func perform(_ operation: @escaping @MainActor (ListenerVisit) async -> Void) {
         guard !ended, !busy, !browsing, !refused, let selected, selected == access.host else { return }
         busy = true
@@ -229,13 +237,6 @@ final class ListenerVisit: Identifiable {
         perform { visit in
             guard case .idle = visit.access.state else { return }
             await visit.access.request()
-        }
-    }
-
-    func check() {
-        perform { visit in
-            guard case .waiting = visit.access.state else { return }
-            await visit.access.check()
         }
     }
 
@@ -278,31 +279,35 @@ struct ListenerConnect: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(visit.remote.connected ? "Disconnect and return" : "Back to library", action: close)
-                .buttonStyle(.plain).font(.headline).foregroundStyle(citrus)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .padding(.horizontal, 22).padding(.vertical, 8)
-                .keyboardShortcut(.cancelAction)
-                .accessibilityIdentifier("listener.close")
-            Divider()
             if visit.browsing {
-                ListenerShelf(player: visit.remote)
+                ListenerShelf(player: visit.remote, disconnect: close)
             } else {
+                Button("Back to library", systemImage: "chevron.left", action: close)
+                    .buttonStyle(.plain).font(.headline).foregroundStyle(citrus)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 22).padding(.vertical, 8)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("listener.close")
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
                         Text("Listen from a server").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                        if visit.selected == nil { savedChoice }
                         if let host = visit.access.host {
                             if let selected = visit.selected {
                                 label("Selected server", selected)
                                 if visit.refused || host != selected { failure }
                                 else { actions }
+                            } else if visit.bookmark.state == .saved {
+                                label("Saved server", host)
+                                Text("Request read-only access for one session. Your queue stays on this device.")
+                                action("Request approval", id: "listener.saved.request") { visit.requestSaved(host) }
+                                savedChoice
                             } else {
+                                savedChoice
                                 Text("Choose a server to request access. Your queue stays on this device.")
                                 Button { visit.choose(host) } label: {
                                     VStack(alignment: .leading, spacing: 10) {
                                         Text(verbatim: host).font(.headline)
-                                        Text(visit.bookmark.state == .saved ? "Select saved server" : "Select server")
+                                        Text("Select server")
                                             .font(.subheadline.bold()).foregroundStyle(citrus)
                                     }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
                                         .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
@@ -311,6 +316,7 @@ struct ListenerConnect: View {
                                 .disabled(visit.bookmark.state == .idle || visit.bookmark.state == .working)
                             }
                         } else {
+                            savedChoice
                             Text("No server configured").font(.title2.bold()).foregroundStyle(citrus)
                             Text("This build needs an approved server configuration for this device. " +
                                  "Return to your library to play saved recordings.")
@@ -388,11 +394,8 @@ struct ListenerConnect: View {
         case .preparing:
             ProgressView("Preparing request")
         case .waiting:
-            Text("Waiting for approval").font(.title2.bold())
-            Text("After the server operator approves this device, check for the signed approval here.")
-            action("Check approval", id: "listener.check", visit.check)
-        case .checking:
-            ProgressView("Checking approval")
+            ProgressView("Waiting for approval").accessibilityIdentifier("listener.waiting")
+            Text("Keep MPX open. Review the library and expiry here when approval arrives.")
         case .approved:
             if let receipt = visit.access.receipt, receipt.host == visit.selected {
                 label("Approved library", receipt.library)
