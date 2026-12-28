@@ -5,6 +5,9 @@
 - Add a Windows development player for one local PCM WAV. Open it to
   choose a recording or drop the file onto the executable. The Windows
   CLI also gains local output. Device verification remains open.
+- Open an album or artist and return to the same spot in your library.
+  The back button stays in reach as you scroll through songs. On iPhone
+  and iPad, the launch screen uses the same dark appearance as the player.
 - Reconnect to a supported Apple library with one wide Connect button.
   Albums and Matrix keep their grid spacing while the library opens.
 - Browse A–Z results more smoothly on Apple devices. As you scroll,
