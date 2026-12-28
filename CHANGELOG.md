@@ -5,6 +5,9 @@
 - Add a Windows development player for one local PCM WAV. Open it to
   choose a recording or drop the file onto the executable. The Windows
   CLI also gains local output. Device verification remains open.
+- Add an isolated Rust worker for resuming a selected WAV at the last
+  confirmed frame with a fresh authorized channel. It leaves player
+  behavior and network access unchanged.
 - Reconnect to a supported Apple library with one wide Connect button.
   Albums and Matrix keep their grid spacing while the library opens.
 - Browse A–Z results more smoothly on Apple devices. As you scroll,
