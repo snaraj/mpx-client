@@ -812,7 +812,9 @@ struct ListenerShelf: View {
             } label: {
                 HStack {
                     Text(layout.rawValue).font(.headline)
+                    #if os(iOS)
                     Image(systemName: "chevron.down")
+                    #endif
                 }.frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading)
             }.padding(.horizontal, 20).accessibilityHint("Choose a library view.")
                 .accessibilityIdentifier("listener.view")
@@ -903,8 +905,18 @@ struct ListenerShelf: View {
                     Button("Restore search") { draft = query }.frame(minHeight: 44)
                 }
                 if let message = connectionMessage {
-                    Text(message).foregroundStyle(mist).padding(.vertical, 16)
-                    if let reconnect { Button("Connect", action: reconnect).frame(minHeight: 44) }
+                    Text(message).foregroundStyle(mist)
+                        .fixedSize(horizontal: false, vertical: true).padding(.vertical, 16)
+                    if let reconnect {
+                        Button(action: reconnect) {
+                            Text("Connect").font(.headline).foregroundStyle(midnight)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                                .background(tint, in: RoundedRectangle(cornerRadius: 14))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("listener.reconnect")
+                    }
                 } else if player.phase == .failed ||
                             (player.phase == .stopped && !player.connected && disconnect != nil) {
                     Text("Session ended. Choose the library again.").foregroundStyle(mist)
@@ -936,7 +948,35 @@ struct ListenerShelf: View {
         }.scrollPosition(id: $scrollAnchor, anchor: .top).scrollDismissesKeyboard(.interactively).id(listKey)
     }
 
+    private var sleeveColumns: [GridItem] {
+        let width: CGFloat = layout == .matrix ? 94 : 158
+        return [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 255 : width), spacing: 12)]
+    }
+
     private var placeholder: some View {
+        Group {
+            if layout == .albums || layout == .matrix {
+                LazyVGrid(columns: sleeveColumns, alignment: .leading, spacing: 20) {
+                    ForEach(0..<(layout == .albums ? 8 : 18), id: \.self) { _ in
+                        VStack(alignment: .leading, spacing: 7) {
+                            RoundedRectangle(cornerRadius: 9).fill(ivory.opacity(0.055))
+                                .aspectRatio(1, contentMode: .fit)
+                            if layout == .albums || type.isAccessibilitySize {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Album title").font(.headline)
+                                    Text("Artist").font(.subheadline)
+                                }.redacted(reason: .placeholder).foregroundStyle(mist)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            } else {
+                feedPlaceholder
+            }
+        }.accessibilityElement(children: .ignore).accessibilityLabel("Connecting to library")
+    }
+
+    private var feedPlaceholder: some View {
         VStack(alignment: .leading, spacing: 16) {
             RoundedRectangle(cornerRadius: 9).fill(ivory.opacity(0.055)).aspectRatio(1, contentMode: .fit)
             ForEach([0.58, 0.35, 0.8], id: \.self) { width in
@@ -944,7 +984,7 @@ struct ListenerShelf: View {
                     Capsule().fill(ivory.opacity(0.08)).frame(width: box.size.width * width, height: 12)
                 }.frame(height: 16)
             }
-        }.accessibilityElement(children: .ignore).accessibilityLabel("Connecting to library")
+        }
     }
 
     private func advance(_ tail: ListenerPage) {
@@ -1194,9 +1234,7 @@ struct ListenerShelf: View {
                     }.buttonStyle(.plain).accessibilityIdentifier("listener.artist." + String(group.id))
                 }
             case .albums, .matrix:
-                let width: CGFloat = layout == .matrix ? 94 : 158
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 255 : width), spacing: 12)],
-                          alignment: .leading, spacing: 20) {
+                LazyVGrid(columns: sleeveColumns, alignment: .leading, spacing: 20) {
                     ForEach(results.groups) { group in
                         Button { self.selectedGroup = group.key } label: {
                             VStack(alignment: .leading, spacing: 7) {
@@ -1420,7 +1458,7 @@ struct ListenerShelf: View {
     private var options: some View {
         NavigationStack {
             Form {
-                Section("Library") {
+                Section {
                     Picker("View", selection: $layout) {
                         ForEach(GalleryLayout.allCases) { item in Text(item.rawValue).tag(item) }
                     }
@@ -1430,6 +1468,10 @@ struct ListenerShelf: View {
                     if IconSystem.device != nil && player.stream == nil {
                         Button("App icon") { showingIcons = true }
                     }
+                } header: {
+                    Text("Library")
+                } footer: {
+                    Text("MPX draws original illustrations when cover art is unavailable.")
                 }
                 Section("Connection") {
                     if !player.label.isEmpty { Text(verbatim: player.label) }
@@ -1441,7 +1483,6 @@ struct ListenerShelf: View {
                         Button("Forget server", role: .destructive) { pendingForget = true; showingOptions = false }
                     }
                 }
-                Section { Text("MPX draws original illustrations when cover art is unavailable.").font(.footnote) }
             }.navigationTitle("Library options")
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingOptions = false } } }
                 .sheet(isPresented: $showingIcons) {

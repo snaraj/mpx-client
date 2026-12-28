@@ -5,6 +5,8 @@
 - Add a Windows development player for one local PCM WAV. Open it to
   choose a recording or drop the file onto the executable. The Windows
   CLI also gains local output. Device verification remains open.
+- Reconnect to a supported Apple library with one wide Connect button.
+  Albums and Matrix keep their grid spacing while the library opens.
 - Browse A–Z results more smoothly on Apple devices. As you scroll,
   MPX sorts just the incoming tracks and keeps equal titles in order.
   Library options and player credits adapt to larger text.

@@ -248,6 +248,11 @@ playback in the order you see. Albums and Matrix
 group matching tracks across all loaded results. MPX draws the illustrations
 locally, without requesting cover art.
 
+Albums and Matrix show empty sleeves while the library opens. If the
+host offers reconnection, tap **Connect** below the message to return
+to your library. You can also find **Connect** in the wizard. A single-use
+session still requires a new approval.
+
 Tap a title to listen. If the recording came from an earlier batch, MPX
 rechecks that batch with the server first. Editing a search pauses selection
 until you submit or restore it. A general observer can restart a changed
@@ -385,6 +390,15 @@ screen rendering and asynchronous disk writes. Use `--preview` on a Mac to
 produce offscreen SwiftUI views in `target/apple/` using synthetic display
 metadata. Inspect library, queue, details, compact help and accessibility layouts.
 These are macOS views. Typography, keyboard and VoiceOver need device checks.
+
+Check the two `listener-reconnect` previews. On a synthetic host, record
+Albums opening, the connected grid and the screen after **Disconnect**.
+Return from the Home Screen and verify that the library stays disconnected.
+Tap near the lower right corner of **Connect**. Confirm a single request
+and check that the titles appear only after the host grants access. Repeat
+with large text and in Matrix. With no reconnect action supplied, verify
+that the message has no Connect button. Refresh captures when this flow
+changes and keep them outside the source tree.
 
 For a connected playlist check, use a synthetic library and a host that
 can change tracks. Capture the empty view, the picker after adding A, B,
