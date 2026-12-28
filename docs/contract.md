@@ -188,10 +188,18 @@ revocation and an independent integrity check for every range.
    host must reject old approvals even after a restart.
 3. Call `connect` to probe the WAV and seek to the confirmed frame.
    Call `stage` on a serial worker outside the output callback. It can
-   hold one verified batch while up to four blocks are scheduled.
+   hold one verified batch while up to four blocks are scheduled by default.
    A block has the sample rate divided by ten, rounded down, in frames.
    A batch starts at four blocks or as many as fit in 115,200 bytes.
-   When a read takes at most a quarter of its nominal duration, the next
+   If the host measured setup round trips locally, it may instead call
+   `connect_measured` with their mean for this negotiation. At 100 ms
+   or longer, use up to six blocks, still within 115,200 bytes per read.
+   Only if five or six blocks fit, allow that many scheduled blocks
+   and hold this larger batch size until disconnect. At 44.1 kHz stereo
+   PCM16 this reserves up to 105,840 bytes each for scheduling and
+   staging, excluding transport and decoder buffers. Extra coverage
+   costs startup time and can waste bytes on a skip. For smaller batches,
+   when a read takes at most a quarter of its nominal duration, the next
    batch shrinks by one block down to one. At three quarters or more,
    it returns to the largest allowed batch. Smaller reads limit waste
    on interruption and can increase request counts. This policy needs

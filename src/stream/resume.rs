@@ -9,7 +9,7 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// At most four 100 ms blocks, limited to one 192 kHz stereo PCM24 block.
+/// At most six 100 ms blocks per read. Only one 192 kHz stereo PCM24 block fits.
 pub const MAX_BYTES: usize = 115_200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,6 +150,7 @@ struct Visit<'a, C> {
     id: Arc<()>,
     wave: Wave<Input<'a, C>>,
     blocks: usize,
+    queue_blocks: usize,
 }
 
 /// Identifies a verified read. Commit one or more frame-aligned slices
@@ -266,6 +267,13 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
     /// Probe each new peer independently before seeking to the last confirmed
     /// frame. A rejected grant or malformed recording ends this worker.
     pub fn connect(&mut self, channel: C) -> Result<Format, Error> {
+        self.connect_measured(channel, Duration::ZERO)
+    }
+
+    /// Optional latency hint measured locally during the new negotiation.
+    /// Pass the mean duration of setup round trips, or zero if unknown.
+    /// This only selects a bounded read and queue budget for this visit.
+    pub fn connect_measured(&mut self, channel: C, mean_setup: Duration) -> Result<Format, Error> {
         if self.visit.is_some() {
             return Err(Error::Invalid);
         }
@@ -306,11 +314,16 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
             return Err(self.discard(Error::Rejected));
         }
         self.layout = Some(layout);
-        let blocks = max_blocks(format);
+        let blocks = if mean_setup >= Duration::from_millis(100) {
+            capacity(format).min(6)
+        } else {
+            max_blocks(format)
+        };
         self.visit = Some(Visit {
             id: Arc::new(()),
             wave,
             blocks,
+            queue_blocks: blocks.max(4),
         });
         drop(self.admit()?);
         Ok(format)
@@ -340,7 +353,11 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
             Err(e) => return Err(self.failed(e)),
         };
         self.staged.truncate(frames * format.frame_bytes());
-        visit.blocks = adapt(format, visit.blocks, start.elapsed());
+        // Keep the larger reserve for this visit. A single unusually fast
+        // response gives little evidence that later jitter has subsided.
+        if visit.queue_blocks == 4 {
+            visit.blocks = adapt(format, visit.blocks, start.elapsed());
+        }
         let pending = (frames > 0).then(|| Pending {
             id: visit.id.clone(),
             start: self.scheduled,
@@ -376,7 +393,7 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
             .ok_or(Error::Invalid)?;
         let end = self.scheduled + (output.len() / stride) as u64;
         let queued = end - gate.confirmed;
-        if queued > (4 * quantum(format)) as u64 {
+        if queued > (visit.queue_blocks * quantum(format)) as u64 {
             return Err(Error::QueueFull);
         }
         let duration =
@@ -411,8 +428,12 @@ fn quantum(format: Format) -> usize {
     format.sample_rate as usize / 10
 }
 
+fn capacity(format: Format) -> usize {
+    MAX_BYTES / (quantum(format) * format.frame_bytes())
+}
+
 fn max_blocks(format: Format) -> usize {
-    (MAX_BYTES / (quantum(format) * format.frame_bytes())).min(4)
+    capacity(format).min(4)
 }
 
 // Start grouped. Reduce speculative transfer gradually on a fast path,

@@ -411,3 +411,40 @@ fn identical_pending_offsets_from_different_visits_do_not_match() {
     worker.commit(&fresh, &mut data).unwrap();
     assert_eq!(data, fixture.media[44..]);
 }
+
+#[test]
+fn setup_latency_budget_is_bounded_and_recomputed_on_every_visit() {
+    let fixture = Fixture::new(44_100, 16, 88_200);
+    let (mut worker, _) = Worker::new(fixture.selection());
+    for (serial, ms, blocks) in [(1, 99, 4), (2, 100, 6), (3, 400, 6), (4, 0, 4)] {
+        worker
+            .connect_measured(fixture.peer(serial, Fault::None), Duration::from_millis(ms))
+            .unwrap();
+        let first = worker.stage().unwrap().unwrap();
+        assert_eq!(first.bytes(), blocks * 17_640);
+        let mut out = vec![0; first.bytes()];
+        let ticket = worker.commit(&first, &mut out).unwrap();
+        let start = 44 + worker.confirmed() as usize * 4;
+        assert_eq!(&out[..], &fixture.media[start..start + out.len()]);
+        let second = worker.stage().unwrap().unwrap();
+        if blocks == 6 {
+            assert_eq!(second.bytes(), first.bytes());
+        }
+        assert_eq!(
+            worker.commit(&second, &mut out[..4]).err(),
+            Some(Error::QueueFull)
+        );
+        let through = worker.confirmed() + 1;
+        worker.confirm(&ticket, through).unwrap();
+        worker.commit(&second, &mut out[..4]).unwrap();
+        worker.disconnect().unwrap();
+    }
+    for (rate, bits, expected) in [(48_000, 16, 115_200), (192_000, 24, 115_200)] {
+        let fixture = Fixture::new(rate, bits, rate);
+        let (mut worker, _) = Worker::new(fixture.selection());
+        worker
+            .connect_measured(fixture.peer(1, Fault::None), Duration::MAX)
+            .unwrap();
+        assert_eq!(worker.stage().unwrap().unwrap().bytes(), expected);
+    }
+}
