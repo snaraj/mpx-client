@@ -905,11 +905,16 @@ enum ListenerStreamTests {
                 await shelf.chooseVisible(initial.rows[6].id, source: key)
             }
             precondition(sink.starts == [0] && channel.requestCount == 7 && channel.offsets == [0])
-            precondition(shelf.pages.count == 1 && shelf.stream?.recording.row.id == shelf.pages[0].rows[6].id)
-            shelf.stop()
+            precondition(shelf.pages.count == 2 && shelf.stream?.recording.row.id == shelf.pages[0].rows[6].id)
+            precondition(shelf.pages[0].id != initial.id && shelf.pages[1].rows.map(\.displayOrder) == [33])
+            // Later rows remain searchable, without granting a second start.
+            await shelf.chooseVisible(shelf.pages[1].rows[0].id, source: key)
+            precondition(sink.starts == [0] && channel.requestCount == 7)
+            shelf.receive(.servicesLost)
+            precondition(shelf.phase == .stopped && !shelf.connected && shelf.stream == nil)
             precondition(shelf.pages.isEmpty && !channel.active)
         }
-        print("PASS retained selection, last tap during fetch and complete shelf clearing")
+        print("PASS retained search, last tap during fetch, single selection and interruption cleanup")
         let browse = try StreamScript(7, holdPage: true)
         let selected = StreamOutput()
         let secondPage = ListenerPlayer(output: selected)

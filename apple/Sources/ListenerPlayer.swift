@@ -115,8 +115,9 @@ final class ListenerPlayer {
                 } onCancel: { source.cancel() }
                 guard generation == key else { return }
                 guard source.active, !Task.isCancelled else { stop(.failed); return }
-                pages.removeSubrange(index...)
-                pages.append(verified)
+                // Keep the rest of the search visible. Only the refreshed
+                // page can authorize a selection on this channel.
+                pages[index] = verified
                 page = verified
                 phase = .results
             } catch {
