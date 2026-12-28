@@ -1,21 +1,30 @@
 # MPX Client
 
-<a href="https://github.com/snaraj/mpx/blob/main/docs/icon.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-night.gif"><img src="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-day.gif" width="256" height="256" alt="A pixel art wizard in a tall hat. Quavers rise from his pipe, grow and drift apart like smoke."></picture></a>
+Play a WAV file on this device without an account or server. The browser
+player keeps a temporary queue. The native apps can save their own copies.
+This is [development software](CHANGELOG.md). For an indexed library, see
+[MPX](https://github.com/snaraj/mpx).
 
-A local player and controller for MPX. Start with a PCM WAV on an
-Apple Silicon Mac. No account, server, package registry, media import,
-network connection or configuration is needed.
+<a href="https://github.com/snaraj/mpx/blob/main/docs/icon.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-night.gif"><img src="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-day.gif" width="128" height="128" alt="The MPX wizard with musical notes drifting from his pipe."></picture></a>
 
 ## Try it
 
-For the [local browser player](browser/README.md), open
-`browser/index.html` directly from your checkout. Choose local WAV files
-and press Play. The library and queue last until you reload or close the tab.
+1. Open `browser/index.html` from the checkout in a desktop browser with
+   JavaScript enabled. Keep the other files in that directory.
+2. Select **Choose WAV files** and pick an uncompressed PCM WAV stored
+   locally. A cloud file provider may download a file on selection.
+3. Press **Play** beside a track. Use **+** to queue another, then open
+   **Queue** to change the order.
+
+Reloading clears the selection and queue. The files stay untouched.
+If playback fails, check the [browser limits](browser/README.md#boundaries)
+and try a short, uncompressed file.
 
 ### Command line
 
-Use stable Rust 1.90+ with Cargo. Install the native development tools for
-the host. The macOS build links Apple's AudioToolbox for output.
+On an Apple Silicon Mac with stable Rust 1.90+, Cargo and native
+development tools, replace `Selected.wav` with your file's path.
+The last command plays through the current output.
 
 ```sh
 cargo build --offline --locked --release
@@ -24,100 +33,58 @@ target/release/mpx snapshot --fixture
 target/release/mpx play --local "Selected.wav"
 ```
 
-Play sends a selected regular file to the current output. Use signed integer
-PCM, mono or stereo, 16 or 24 bits. See [audio limits](docs/renderer.md).
-The CLI exits after the host queue drains. No device format or physical
-playback claim follows from that event.
+Use mono or stereo signed PCM, 16 or 24 bits, at 8–192 kHz.
+The [reader](docs/renderer.md) rejects WAVE extensible. A successful
+drain means the host queue finished. The OS may mix or resample audio.
 
-For a controller without the decoder and audio output, build with
-`cargo build --offline --locked --release --no-default-features`.
-Run without arguments for JSON discovery. Schema 1 lists exact argument
-forms and side effects. Snapshot returns two synthetic libraries with the
-same name, library number, session and copy IDs on different servers.
-It cannot control a real session. Unknown arguments fail closed. One JSON
-object goes to standard output on success or standard error on failure.
-
-| Exit | Meaning |
-| --- | --- |
-| 0 | The requested operation completed |
-| 2 | Wrong command or argument count |
-| 3 | No output adapter in this build |
-| 4 | Missing, invalid, unsupported or unreadable file, or output failure |
+`discover` lists commands and side effects. The fixture simulates two
+libraries with matching names on different servers. Add
+`--no-default-features` to the build for a controller without audio output.
+Exit codes are 0 for success, 2 for invalid arguments, 3 for a missing
+output adapter and 4 for a file, format or playback failure.
 
 ## Compatibility and ownership
 
-| Target | Current boundary |
-| --- | --- |
-| macOS ARM64 | [Native player](docs/apple.md), CLI discovery, controller simulation and local PCM playback |
-| Desktop browser | [Offline WAV player](browser/README.md) with browser decoding and a tab-local queue |
-| Other Rust hosts | Headless source profile, no system output adapter qualified |
-| iPhone and iPad | iPhone SwiftUI target in development. See [device checks](docs/apple.md). iPad remains planned |
-| Android | [Native local player](android/README.md) in development. Foreground PCM16 WAV playback and private copies |
-| Linux, Windows, appliances and small controllers | Planned platform work. No package or device qualification |
-| MPX v0.3.0-alpha.6 | [Offline reference](docs/contract.md) with 55 observed server exchanges |
-| Listener v1 development build | 50 recorded local exchanges. Typed capabilities, state, seek and ownership transfer tested in memory |
-| MPX v0.4.0-alpha.7 | [Offline playlist plans](docs/contract.md#offline-playlist-planning) checked against 25 local listener exchanges |
-| Earlier servers | No live client compatibility established |
+- **Mac and iPhone** — [Save WAV offline](docs/apple.md#run-on-a-mac)
+  imports a private copy. Standard builds accept WAV. FLAC requires an
+  optional private decoder. The first native store holds 500 recordings.
+- **Android** — [Save WAV](android/README.md) imports one local PCM16
+  file at a time. Playback is foreground only. Keep the originals.
+  The development build has no library deletion control.
+- **Other Rust hosts** — use the headless profile. System output is
+  unqualified. iPad support remains planned.
 
-The client owns the local queue, renderer, native integration, offline store
-and command surface. MPX owns connected sessions, grant enforcement and
-source preservation. Current controllers run entirely in memory. See
-[issue #1](https://github.com/snaraj/mpx-client/issues/1) for acceptance
-and [MPX #37](https://github.com/snaraj/mpx/issues/37) for the listener.
+The client manages local playback and storage. MPX controls connected
+sessions and access. Standard Apple builds show **No server configured**.
+[Private test sessions](docs/apple.md#connect-to-a-library) allow
+foreground browsing and streaming with approval. They cannot save
+a permanent copy or edit the server queue.
 
-The reference inventory at MPX commit
-`eef0bc8bff5aabc81e15a1760b2306517b48109a` includes the Rust FLAC decoder
-and PCM comparisons in `src/flac.rs` and `src/audio_tests.rs`, WAVE probing
-in `src/probe/wave.rs`, session logic in `src/room.rs`, and range framing
-in `src/transport.rs`. The synchronized component today is the versioned
-synthetic fixture set. No server source is vendored. No independent license
-grant was found for reuse. Keep future shared decoder work with its owner
-until a versioned interface, provenance, terms and parity vectors are agreed.
-Rust standard libraries and host OS frameworks retain their platform terms.
-No third-party runtime crates, bundled fonts or external artwork.
+[Protocol evidence](docs/contract.md) covers 55 alpha.6 exchanges,
+50 development listener exchanges and 25 alpha.7 playlist observations.
+These are offline fixtures. [Device acceptance](https://github.com/snaraj/mpx-client/issues/1)
+is separate. Server code remains with its owner. The projects share
+versioned fixtures without a general source reuse grant.
 
 ## Reporting problems
 
-[Open an issue](https://github.com/snaraj/mpx-client/issues/new) with
-reproduction steps, expected behavior and the tested version. Use synthetic
-examples. Leave out personal music, logs containing identifiers, credentials,
-private paths and account or device details. The owner and designated agents
-manage branches and merges. Automated execution of contributions is disabled.
-See [the contribution contract](AGENTS.md) for review and testing requirements.
-
-For a sensitive security report, use
-[private reporting](https://github.com/snaraj/mpx-client/security/advisories/new).
-Keep sensitive details out of public issues.
+[File an issue](https://github.com/snaraj/mpx-client/issues/new) with the
+version, steps and expected result. Use synthetic files. Omit personal
+media, credentials, paths, logs with identifiers and device details.
+[Report security concerns privately](https://github.com/snaraj/mpx-client/security/advisories/new).
 
 ## Verify
 
-See [shelf search measurements](docs/search.md) for filter timing at up to one
-million synthetic album rows. The test isolates filtering from rendering.
-The first native store is capped at 500 imported recordings.
+[Shelf measurements](docs/search.md#host-measurements) isolate filtering
+from rendering and playback. The million-row synthetic workload measures
+search performance independently of the import limit.
 
-Use a trusted checkout with Rustfmt, Clippy, Make, Git and Python 3.11+.
-`make check` runs silent checks. `make verify` requires a clean committed
-checkout on Apple Silicon, native developer tools, and a working default
-audio output. Install the Swift 6 toolchain and Rust standard libraries
-for `aarch64-apple-ios` and `aarch64-apple-ios-sim`. Full Xcode with the iOS SDK is required. The
-gate compiles both unsigned iOS apps and exercises the native shell on Mac.
-Three [synthetic test apps](docs/device-testing.md) also compile separately.
-Signing, simulator execution and hardware checks are separate. Use a consistent
-toolchain for the whole run. If standalone tools are selected on a Mac with
-a standard Xcode installation, run
-`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer make verify`.
-The gate reconstructs the local commit in a fresh temporary directory
-and plays two quiet, synthetic test signals. It does not publish anything.
+Use Python 3.11+, Make, Git, Rustfmt and Clippy. Run `make check` for silent checks. Full verification requires a clean
+commit on Apple Silicon, Swift 6, Xcode with the iOS SDK, both Apple
+mobile Rust targets and working audio output. **`make verify` plays two
+quiet synthetic signals.** It builds unsigned apps. Signing, simulator
+runs and physical playback need [separate checks](docs/device-testing.md).
 
-| Required status | Evidence |
-| --- | --- |
-| mpx/source | Locked offline builds, dependency check, formatting, lint, tests with and without renderer |
-| mpx/arm64 | Native release binaries, unsigned iPhone and simulator apps, linked audio boundary and CLI behavior |
-| mpx/playback | PCM, C bridge, AudioQueue drains and two native silent occurrences across controls |
-| mpx/manifests | CLI archive inventory, bytes and modes, Apple project and audio background declaration |
-| mpx/contract | Pinned observed and proposed examples, topology tests and binary range conformance |
-
-Before publishing, run both Gitleaks scans with full redaction on the
-committed range and a clean source export. Follow [AGENTS.md](AGENTS.md)
-for exact-head independent review, guarded merging and release policy.
-[0.1.0-alpha.1](CHANGELOG.md) is an unreleased development version.
+The [verification script](scripts/check.py) checks source, arm64 builds,
+playback, package manifests and protocol fixtures. See the
+[contribution requirements](AGENTS.md) for scanning and review.
