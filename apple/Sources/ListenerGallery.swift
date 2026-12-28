@@ -628,7 +628,7 @@ struct ListenerShelf: View {
             .sheet(item: $sheet) { playlistSheet($0).dynamicTypeSize(type) }
             .sheet(isPresented: $showingOptions, onDismiss: {
                 if pendingForget { pendingForget = false; forget?() }
-            }) { options }
+            }) { options.dynamicTypeSize(type) }
             .onChange(of: player.pages.map(\.id), initial: true) { rebuild() }
             .onChange(of: layout) {
                 selectedGroup = nil
@@ -1474,18 +1474,38 @@ private struct ChangingTrack: View {
 private struct GalleryTitle: View {
     let track: GalleryTrack
     let artWidth: CGFloat
+    let compact: Bool
+
+    private var artwork: some View {
+        Sleeve(seed: track.sleeve)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var title: some View {
+        Text(verbatim: track.title).font(.system(.title, design: .serif, weight: .semibold))
+            .accessibilityAddTraits(.isHeader)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Sleeve(seed: track.sleeve)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .frame(maxWidth: artWidth).frame(maxWidth: .infinity).padding(.vertical, 10)
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: track.title).font(.system(.title, design: .serif, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Text(verbatim: [track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.body).foregroundStyle(mist)
+            if compact {
+                title
+                HStack(alignment: .top, spacing: 14) {
+                    artwork.frame(width: 76)
+                    VStack(alignment: .leading, spacing: 3) {
+                        if !track.artist.isEmpty { Text(verbatim: track.artist).font(.body) }
+                        if !track.album.isEmpty { Text(verbatim: track.album).font(.subheadline) }
+                    }.foregroundStyle(mist)
+                }
+            } else {
+                artwork.frame(maxWidth: artWidth).frame(maxWidth: .infinity).padding(.vertical, 10)
+                VStack(alignment: .leading, spacing: 6) {
+                    title
+                    Text(verbatim: [track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.body).foregroundStyle(mist)
+                }
             }
-        }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -1512,7 +1532,8 @@ private struct GalleryPlayback: View {
                 let reserve: CGFloat = type.isAccessibilitySize ? 210 : 108
                 let width = min(440, max(96, box.size.height - reserve))
                 ScrollView {
-                    GalleryTitle(track: row, artWidth: width)
+                    GalleryTitle(track: row, artWidth: width,
+                                 compact: type.isAccessibilitySize && box.size.height < 480)
                         .fixedSize(horizontal: false, vertical: true)
                     if let listPosition, !type.isAccessibilitySize {
                         Text(verbatim: "\(listPosition.name) · \(listPosition.index) of \(listPosition.count)")
