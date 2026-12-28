@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Read the next WAV range while the Apple player has a full audio queue
+  to reduce stalls on slower connections.
 - Prevent a crash when pausing the Apple player before the first audio
   frame. Keep the last known position until the clock is ready.
 - Keep loaded results when playing an earlier title in an approved Apple
