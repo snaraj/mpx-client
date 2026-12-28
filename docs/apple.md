@@ -203,13 +203,14 @@ old choice appears as unavailable. Use **Forget server** to remove the
 choice offline, even without a configured server. This leaves server
 access and your local queue unchanged.
 
-Tap **Request approval**. After the operator approves the request,
-choose **Check approval**. Check the selected library and expiry before
+Tap **Request approval**. If your saved choice still matches, you can
+do this directly from its card. Keep the app open. It checks for a signed
+reply automatically. Review the selected library and expiry before
 choosing **Connect and browse**. Select a recording to start listening.
 This session can read audio and browse one library. It cannot change the
 server queue, edit metadata or download a permanent copy.
 
-Keep MPX in the foreground. **Disconnect and return**, leaving the app,
+Keep MPX in the foreground. **Disconnect** in the wizard menu, leaving the app,
 a change to the bound catalog, expiry or a failed connection ends this
 visit. Reopen **Connect** for a new approval. The player never retries
 the last command or resumes a different source. Your paused local queue
@@ -219,14 +220,22 @@ remain open.
 ## Read-only stream qualification
 
 A host with an authorized [observer](contract.md#native-observer) can present
-the separate listener shelf. Search one library and browse up to 32 matches
-at a time. **Next** appears only if more matches exist. **Previous** goes
-back up to 64 pages. **First** returns to the start of longer searches.
-While editing a search, submit it or choose **Restore search** to keep
-paging through the current results. In the general observer only, a
-library change can restart the search once. Select the source again if a second change ends the session.
+the separate listener shelf. Scroll to browse more
+music. MPX fetches up to 32 matches at a time and keeps at most 66 batches
+from this search in memory. Narrow the search to reach other matches. The
+wizard opens the view, sorting, filter and connection controls. Sorting
+applies to the loaded results. The feed groups tracks by artist and album
+labels. The illustrations are drawn locally, without requesting cover art.
 
-Select a supported recording and play, pause or seek in ten-second steps.
+Tap a title to listen. If the recording came from an earlier batch, MPX
+rechecks that batch with the server first. Editing a search pauses selection
+until you submit or restore it. A general observer can restart a changed
+search once. In a listening visit, a changed catalog ends the visit.
+
+Use the slider to seek. Longer recordings also have ten-second jumps.
+Minimize the player to see this visit’s results. During playback, search
+filters loaded titles, albums and artists on this device. A single-use approval
+allows one selection. Use the wizard to disconnect and return to local music.
 Closing the shelf or losing access retires this foreground session. The
 local library and queue stay separate. The standard launch still opens the
 offline shelf. Neither the observer test adapter nor a server address is

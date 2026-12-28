@@ -402,6 +402,40 @@ enum ListenerCatalogTests {
         let start = try makePage((1...32).map { item($0 * 3) }, next: 96)
         let peer = try ListenerCatalog(channel: CatalogScript(handshake + [start]))
         let foreign = try peer.load(.search(query))
+        // A tap on an older visible row is not a new playback grant. Recheck
+        // its entire batch, including an unrelated, canonically equal label.
+        var batch = (1...32).map { item($0 * 3) }
+        batch[6]["title"] = "Résonance"
+        let original = try makePage(batch, next: 96)
+        let following = try makePage([item(105)])
+        let foreignChannel = CatalogScript(handshake + [original])
+        let unrelated = try ListenerCatalog(channel: foreignChannel).load(.search(query))
+        for fault in 0...4 {
+            var refreshed = batch
+            switch fault {
+            case 1: refreshed[6]["title"] = "Re\u{301}sonance"
+            case 2: refreshed[19]["sha256"] = String(repeating: "7", count: 64)
+            case 3: refreshed[12]["version"] = String(repeating: "8", count: 64)
+            default: break
+            }
+            let reprobe = try fault == 4 ? makePage(refreshed) : makePage(refreshed, next: 96)
+            let transport = CatalogScript(handshake + [original, following, reprobe])
+            let catalog = try ListenerCatalog(channel: transport)
+            let issued = try catalog.load(.search(query))
+            let tail = try catalog.load(.next(issued))
+            fails(.stale) { _ = try catalog.revisit(unrelated, from: tail) }
+            if fault == 0 {
+                let fresh = try catalog.revisit(issued, from: tail)
+                precondition(fresh.rows.count == 32 && fresh.id != issued.id && fresh.rows[0].id != issued.rows[0].id)
+                fails(.stale) { _ = try catalog.prepare(issued.rows[0]) }
+                precondition(transport.active)
+            } else {
+                fails(.changed) { _ = try catalog.revisit(issued, from: tail) }
+                precondition(!transport.active)
+            }
+            try requests(transport, [0, 96, 0])
+        }
+        print("PASS visible row recheck, cross-visit rejection, neighbor bytes and changed cursor")
         for count in [0, 1, 31, 32, 33, 64, 65] {
             let pages = try stride(from: 0, to: max(1, count), by: 32).map { offset in
                 let end = min(count, offset + 32)

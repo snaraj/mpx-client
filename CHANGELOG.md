@@ -2,6 +2,12 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Browse approved Apple results in a continuous feed or by album, artist,
+  title or compact grid. Tap a track to play. The wizard opens library
+  options and connection controls. MPX draws the record sleeves locally.
+- Show signed listening approvals automatically on Apple devices. You can
+  request access directly from a matching saved server. Check the library
+  and expiry before connecting.
 - Give MPX its own icon: a pixel art wizard whose pipe smoke is a stream
   of quavers. The iPhone app follows light, dark, clear and tinted Home
   Screens. The local browser player shows it in its tab.

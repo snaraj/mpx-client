@@ -68,7 +68,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
         return frames
     }
 
-    init(_ server: UInt64, hold: Int? = nil, fail: Int? = nil, holdPage: Bool = false,
+    init(_ server: UInt64, hold: Int? = nil, fail: Int? = nil, holdPage: Bool = false, revisit: Bool = false,
          holdDetail: Bool = false, delayRetiredReply: Bool = false, flac: Int? = nil,
          truncated: Bool = false, longFlac: Bool = false) throws {
         self.holdDetail = holdDetail
@@ -86,7 +86,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
         let detail = try response("playlist", 19)
         let envelope = try JSONSerialization.jsonObject(with: detail) as! [String: Any]
         let copy = envelope["result"] as! [String: Any]
-        track = copy["id"] as! String
+        track = revisit ? String(format: "%032x", 7) : copy["id"] as! String
         var script = try [response("playlist", 1), response("listener", 6)]
         let search = try response("playlist", 3)
         if let bits = flac {
@@ -136,9 +136,12 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
                 return try JSONSerialization.data(withJSONObject: ["ok": true, "result": ["items": items, "next": next]]) + Data([10])
             }
             var prepared = copy
-            prepared["seq"] = 33
+            prepared["seq"] = revisit ? 7 : 33
+            prepared["id"] = track
             let reply = try JSONSerialization.data(withJSONObject: ["ok": true, "result": prepared]) + Data([10])
-            script += try [page(1...32, 32), page(33...33, NSNull()), reply]
+            script += try [page(1...32, 32), page(33...33, NSNull())]
+            if revisit { script.append(try page(1...32, 32)) }
+            script.append(reply)
         } else {
             script += [search, detail]
         }
@@ -183,7 +186,11 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
         if (holdPage && index == 3) || (holdDetail && index == replies.count - 1) {
             guard release.wait(timeout: .now() + 5) == .success else { throw LocalError.file }
         }
-        if holdPage && index == 4 {
+        if holdPage && index == 4 && replies.count == 6 {
+            let fields = try JSONSerialization.jsonObject(with: request) as! [String: Any]
+            precondition(fields["op"] as? String == "search" && fields["after"] == nil)
+        }
+        if holdPage && index == replies.count - 1 {
             let fields = try JSONSerialization.jsonObject(with: request) as! [String: Any]
             precondition(fields["op"] as? String == "detail" && fields["track"] as? String == track)
         }
@@ -835,6 +842,33 @@ enum ListenerStreamTests {
             default: precondition(!paged.active && player.page?.number == 1 && player.label == "Replacement")
             }
         }
+        for delayed in [true, false] {
+            let channel = try StreamScript(19, holdPage: true, revisit: true)
+            let sink = StreamOutput()
+            let shelf = ListenerPlayer(output: sink)
+            await shelf.connect(channel, label: "Demo")
+            let initial = shelf.page!, key = shelf.generation
+            let advance = Task { await shelf.load(.next(initial), source: key, displayed: initial.id) }
+            try await waitUntil { channel.requestCount == 4 }
+            if delayed {
+                await shelf.chooseVisible(initial.rows[0].id, source: key)
+                await shelf.chooseVisible(initial.rows[6].id, source: key)
+                precondition(sink.starts.isEmpty)
+            }
+            channel.release.signal()
+            await advance.value
+            if !delayed {
+                precondition(shelf.pages.count == 2)
+                await shelf.chooseVisible(initial.rows[6].id, source: UUID())
+                precondition(channel.requestCount == 4)
+                await shelf.chooseVisible(initial.rows[6].id, source: key)
+            }
+            precondition(sink.starts == [0] && channel.requestCount == 7 && channel.offsets == [0])
+            precondition(shelf.pages.count == 1 && shelf.stream?.recording.row.id == shelf.pages[0].rows[6].id)
+            shelf.stop()
+            precondition(shelf.pages.isEmpty && !channel.active)
+        }
+        print("PASS retained selection, last tap during fetch and complete shelf clearing")
         let browse = try StreamScript(7, holdPage: true)
         let selected = StreamOutput()
         let secondPage = ListenerPlayer(output: selected)

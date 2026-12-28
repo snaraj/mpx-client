@@ -10,6 +10,28 @@ enum AppIcon: String, CaseIterable, Identifiable {
     var file: String? { self == .cobalt ? nil : rawValue }
     init(file: String?) { self = file.flatMap(Self.init) ?? .cobalt }
 
+    // The same pixels without the icon background. Move only the notes.
+    private static let layers = Dictionary(uniqueKeysWithValues: allCases.map { icon in
+        let inks = colors[icon]?.split(separator: " ").compactMap { UInt32($0, radix: 16) } ?? []
+        let paint = Dictionary(uniqueKeysWithValues: zip(letters, inks))
+        let layers = [false, true].map { notes -> CGImage? in
+            var rgba = [UInt8]()
+            for letter in tile where letter != "\n" {
+                if !"12345".contains(letter), "Nn".contains(letter) == notes, let c = paint[letter] {
+                    rgba += [UInt8(c >> 16), UInt8(c >> 8 & 255), UInt8(c & 255), 255]
+                } else { rgba += [0, 0, 0, 0] }
+            }
+            guard rgba.count == 36 * 36 * 4, let data = CGDataProvider(data: Data(rgba) as CFData),
+                  let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+            return CGImage(width: 36, height: 36, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 144,
+                           space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                           provider: data, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        }
+        return (icon, layers)
+    })
+    var wizard: CGImage? { Self.layers[self]?[0] }
+    var notes: CGImage? { Self.layers[self]?[1] }
+
     /// The drawing, one pixel for each letter.
     var picture: CGImage? {
         let inks = colors[self]?.split(separator: " ").compactMap { UInt32($0, radix: 16) } ?? []

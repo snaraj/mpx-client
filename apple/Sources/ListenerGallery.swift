@@ -1,0 +1,801 @@
+import AVKit
+import SwiftUI
+
+private let midnight = Color(red: 0.042, green: 0.049, blue: 0.083)
+private let ivory = Color(red: 0.977, green: 0.965, blue: 0.94)
+private let mist = Color(red: 0.69, green: 0.71, blue: 0.79)
+
+extension AppIcon {
+    var highlight: Color {
+        switch self {
+        case .cobalt, .night: Color(red: 0.58, green: 0.71, blue: 1)
+        case .silver, .graphite: ivory
+        case .amethyst, .ultraviolet: Color(red: 0.80, green: 0.68, blue: 1)
+        }
+    }
+}
+
+struct WizardButton: View {
+    let icon: AppIcon
+    let connected: Bool
+    let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var scene
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .bottomTrailing) {
+                if let body = icon.wizard, let notes = icon.notes {
+                    Image(decorative: body, scale: 1).resizable().interpolation(.none)
+                    TimelineView(.periodic(from: .now, by: reduced || scene != .active ? 86400 : 0.45)) { clock in
+                        let beat = Int(clock.date.timeIntervalSinceReferenceDate / 0.45) % 4
+                        Image(decorative: notes, scale: 1).resizable().interpolation(.none)
+                            .offset(y: reduced ? 0 : [0, -2, -4, -2][beat])
+                    }
+                } else { Image(systemName: "music.note").font(.title) }
+                Circle().fill(connected ? Color.mint : mist)
+                    .frame(width: 7, height: 7).padding(2)
+                    .background(midnight, in: Circle())
+            }.frame(width: 48, height: 48).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel("Library options")
+            .accessibilityValue(connected ? "Connected" : "Disconnected")
+            .accessibilityHint("Manage your connection and customize the library.")
+            .accessibilityIdentifier("listener.wizard")
+    }
+}
+
+// Display labels are grouping hints only. Playback always uses the row's
+// transient identity and the channel-bound catalog, including for duplicates.
+struct GalleryTrack: Identifiable {
+    let id: UUID
+    let order: UInt64
+    let title, artist, album, mime: String
+    let playable: Bool
+    let sleeve: UInt32
+    init(_ row: ListenerRow) {
+        id = row.id
+        order = row.displayOrder
+        title = row.title
+        artist = row.artist
+        album = row.album
+        mime = row.mime
+        playable = row.playable
+        let label = artist + "\0" + (album.isEmpty ? title : album)
+        sleeve = label.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
+    }
+}
+
+struct GalleryGroup: Identifiable {
+    let lead: GalleryTrack
+    var tracks: [GalleryTrack]
+    var id: UInt64 { lead.order }
+
+    static func collect(_ tracks: [GalleryTrack], byArtist: Bool = false) -> [Self] {
+        var indices = [[String]: Int]()
+        var result = [Self]()
+        for track in tracks {
+            let key = byArtist ? [track.artist] : [track.artist, track.album]
+            let named = byArtist ? !track.artist.isEmpty : !track.album.isEmpty
+            if named, let index = indices[key] {
+                result[index].tracks.append(track)
+            } else {
+                if named { indices[key] = result.count }
+                result.append(Self(lead: track, tracks: [track]))
+            }
+        }
+        return result
+    }
+}
+
+// Locally drawn record sleeves. The restricted listener has no artwork scope.
+// They never trigger a media read or masquerade as publisher-supplied covers.
+private struct Sleeve: View {
+    let seed: UInt32
+    private static let stocks: [[UInt32]] = [
+        [0x172e52,0xff855f,0xffdc87,0x8359ac], [0x163434,0x54977e,0xd2edbd,0xeb804d],
+        [0x321e45,0xd479ad,0xffcd8d,0xa483db], [0x172d7c,0x426fff,0xd4e9fe,0x74ded4],
+        [0x341c23,0xcb4432,0xf8bc75,0xe98ca1], [0x241939,0x6947ac,0xebb3e2,0xf6693a],
+        [0x112833,0x357897,0xf1ddb0,0xf2785a], [0x341e34,0xb92a54,0xffb466,0xffdfa7]
+    ]
+    var body: some View {
+        Canvas(opaque: true) { c, size in
+            c.scaleBy(x: size.width / 320, y: size.height / 320)
+            let tones = Self.stocks[Int((seed >> 8) % 8)].map { value in
+                Color(red: Double(value >> 16) / 255, green: Double((value >> 8) & 255) / 255,
+                      blue: Double(value & 255) / 255)
+            }
+            let frame = CGRect(x: 0, y: 0, width: 320, height: 320)
+            let x = CGFloat(84 + seed % 155)
+            func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> Path {
+                Path(ellipseIn: CGRect(x: x-r, y: y-r, width: r*2, height: r*2))
+            }
+            c.fill(Path(frame), with: .linearGradient(Gradient(colors: [tones[0], tones[1], tones[2]]),
+                startPoint: .zero, endPoint: CGPoint(x: 75, y: 300)))
+            switch (seed >> 16) % 4 {
+            case 0:
+                c.fill(circle(x, 145, 84), with: .color(tones[2]))
+                for k in 0..<55 {
+                    let y = CGFloat(165 + k*4)
+                    var line = Path()
+                    line.move(to: CGPoint(x: -2, y: y))
+                    line.addCurve(to: CGPoint(x: 322, y: y-30),
+                        control1: CGPoint(x: 156, y: y-130+CGFloat(k)*2),
+                        control2: CGPoint(x: x, y: y+91-CGFloat(k)*3))
+                    c.stroke(line, with: .color(k % 5 == 0 ? tones[3] : tones[0]), lineWidth: 3)
+                }
+            case 1:
+                c.fill(Path(frame), with: .color(tones[2]))
+                for i in 0..<16 {
+                    let r = CGFloat(220-12*i)
+                    let path = circle(x+CGFloat(i)*3, 220-CGFloat(i)*6, r)
+                    c.fill(path, with: .color(tones[(i/4)%4]))
+                    c.stroke(path, with: .color(tones[2].opacity(0.7)), lineWidth: 1)
+                }
+                c.fill(circle(82, 75, 31), with: .color(tones[3]))
+            case 2:
+                c.fill(circle(x, 124, 62), with: .color(tones[2]))
+                for k in 0..<6 {
+                    var ridge = Path()
+                    ridge.move(to: CGPoint(x: 0, y: 320))
+                    for j in 0...64 {
+                        let a = CGFloat(j) / 64
+                        let y = 157 + CGFloat(k)*23 + 41*sin(a*4 + CGFloat(k)*0.9)
+                        ridge.addLine(to: CGPoint(x: a*320, y: y + 8*cos(a*15 + x)))
+                    }
+                    ridge.addLine(to: CGPoint(x: 320, y: 320))
+                    ridge.closeSubpath()
+                    c.fill(ridge, with: .color(tones[k % 2 == 0 ? 0 : 3].opacity(0.58+Double(k)*0.075)))
+                }
+            default:
+                c.fill(Path(frame), with: .color(tones[0]))
+                c.translateBy(x: 160, y: 160)
+                c.rotate(by: .degrees(Double(seed % 180)))
+                for i in 0..<41 {
+                    c.rotate(by: .degrees(8.78))
+                    let leaf = Path(ellipseIn: CGRect(x: 26, y: -29, width: x*0.58, height: 68))
+                    c.stroke(leaf, with: .color(tones[1+i/14]), lineWidth: 2.5)
+                }
+                c.fill(circle(0, 0, 19), with: .color(tones[2]))
+            }
+        }.aspectRatio(1, contentMode: .fit).clipped()
+            .accessibilityLabel("MPX illustration")
+    }
+}
+
+enum GalleryLayout: String, CaseIterable, Identifiable {
+    case feed = "Feed", albums = "Albums", artists = "Artists", tracks = "Tracks", matrix = "Matrix"
+    var id: Self { self }
+}
+
+/// A source host supplies a foreground visit. Only the host can grant another
+/// selection. The single-selection path never acquires that capability.
+struct ListenerShelf: View {
+    let player: ListenerPlayer
+    var disconnect: (() -> Void)?
+    var returnToResults: (() async -> Void)?
+    var switchTrack: ((UUID, UUID, UUID) async -> Void)?
+    var cancelConnection: (() -> Void)?
+    var reconnect: (() -> Void)?
+    var connectionMessage: String?
+    var forget: (() -> Void)?
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var type
+    @AppStorage("MPX.gallery.layout") private var layout = GalleryLayout.feed
+    @ViewState private var showingOptions = false
+    @ViewState private var showingIcons = false
+    @ViewState private var pendingForget = false
+    @ViewState private var searching = false
+    @ViewState private var draft = ""
+    @FocusState private var focused: Bool
+    @ViewState private var playableOnly = false
+    @ViewState private var selectedGroup: UInt64?
+    @ViewState private var expanded = false
+    @ViewState private var tracks = [GalleryTrack]()
+    @ViewState private var albums = [GalleryGroup]()
+    @ViewState private var artists = [GalleryGroup]()
+    @ViewState private var listKey = UUID()
+    @ViewState private var sorted = false
+    @ViewState private var displayedSource: UUID?
+    @ViewState private var renderedPages = [UUID]()
+    @AppStorage("MPX.gallery.compact") private var compactArt = false
+    @ViewState private var replacing = false
+    @ViewState private var localSearch = false
+    @ViewState private var scrollAnchor: UInt64?
+    @ViewState private var unfilteredAnchor: UInt64?
+    @ViewState private var restore: UInt64?
+    @ViewState private var priorBatchCount = 0
+
+    private var icon: AppIcon { IconSystem.device?.used ?? .night }
+    private var tint: Color { icon.highlight }
+    private var query: String { player.pages.last?.query ?? "" }
+    private var queryChanged: Bool { !query.utf8.elementsEqual(draft.utf8) }
+    private var source: UUID { player.generation }
+    private var playing: GalleryTrack? { player.stream.map { GalleryTrack($0.recording.row) } }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            ZStack {
+                library.opacity(expanded ? 0 : 1)
+                    .accessibilityHidden(expanded).allowsHitTesting(!expanded)
+                if expanded, let stream = player.stream {
+                    GalleryPlayback(player: player, stream: stream, tint: tint)
+                        .id(stream.recording.row.id)
+                }
+            }
+            if !expanded, let stream = player.stream { mini(stream) }
+        }.frame(maxWidth: 780, maxHeight: .infinity)
+            .frame(maxWidth: .infinity).foregroundStyle(ivory).tint(tint)
+            .background(midnight.ignoresSafeArea()).preferredColorScheme(.dark)
+            .sheet(isPresented: $showingOptions, onDismiss: {
+                if pendingForget { pendingForget = false; forget?() }
+            }) { options }
+            .onChange(of: player.pages.last?.id, initial: true) { rebuild(append: true) }
+            .onChange(of: layout) {
+                selectedGroup = nil
+                unfilteredAnchor = nil
+                scrollAnchor = nil
+                restore = nil
+                listKey = UUID()
+            }
+            .onChange(of: source) {
+                draft = ""
+                searching = false
+                selectedGroup = nil
+                expanded = false
+                replacing = false
+                localSearch = false
+                scrollAnchor = nil
+                unfilteredAnchor = nil
+                restore = nil
+                pendingForget = false
+                showingOptions = false
+                playableOnly = false
+                sorted = false
+                rebuild()
+            }
+            .onChange(of: player.stream?.recording.row.id, initial: true) {
+                if player.stream != nil && searching && !localSearch {
+                    searching = false
+                    draft = query
+                }
+                if player.stream == nil && !replacing && localSearch {
+                    localSearch = false
+                    draft = query
+                    searching = !query.isEmpty
+                }
+                expanded = player.stream != nil && !replacing
+                if player.stream != nil {
+                    replacing = false
+                    focused = false
+                }
+            }
+            .onChange(of: playableOnly) { rebuild() }
+            .onChange(of: sorted) { rebuild() }
+            .onChange(of: scene) { if scene != .active { player.stop() } }
+            .onDisappear { player.stop() }
+            .task(id: player.active) {
+                while player.active {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    player.sample()
+                }
+            }
+    }
+
+    private func rebuild(append: Bool = false) {
+        let pages = player.pages
+        let canAppend = append && !sorted && source == displayedSource &&
+            pages.count == renderedPages.count + 1 && pages.dropLast().map(\.id) == renderedPages
+        var visible = canAppend ? tracks : []
+        for page in pages.dropFirst(canAppend ? renderedPages.count : 0) {
+            visible.append(contentsOf: page.rows.map(GalleryTrack.init))
+        }
+        renderedPages = pages.map(\.id)
+        displayedSource = source
+        if playableOnly { visible.removeAll { !$0.playable } }
+        if sorted { visible.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
+        tracks = visible
+        albums = GalleryGroup.collect(visible)
+        artists = GalleryGroup.collect(visible, byArtist: true)
+        // Restore only a display position. No rows leave the current search.
+        if let anchor = restore, query.isEmpty, !pages.isEmpty {
+            // With an incomplete last screen, SwiftUI clamps the restored
+            // row to the bottom. Refill its previous viewport before scrolling.
+            if let last = pages.last, last.hasNext, last.number < priorBatchCount,
+               player.phase == .results {
+                advance(last)
+            } else {
+                if visible.contains(where: { $0.order == anchor }) { scrollAnchor = anchor }
+                restore = nil
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 9) {
+            WizardButton(icon: icon, connected: player.connected) { showingOptions = true }
+            if searching && !expanded {
+                TextField(localSearch ? "Search loaded music" : "Search music", text: $draft)
+                    .textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
+                    .submitLabel(.search).onSubmit {
+                        if localSearch { focused = false } else { search(draft) }
+                    }
+                    .disabled(!localSearch && player.phase != .results)
+                    .accessibilityIdentifier("listener.query")
+                Button {
+                    if localSearch {
+                        localSearch = false
+                        draft = query
+                        searching = false
+                        focused = false
+                    } else {
+                        if !query.isEmpty { search("") }
+                        draft = ""
+                        searching = false
+                    }
+                } label: { symbol("xmark") }.accessibilityLabel("Clear search")
+                    .disabled(!localSearch && player.phase != .results)
+            } else {
+                Text(expanded ? "Now playing" : "Library").font(.title2.weight(.bold))
+                    .accessibilityAddTraits(.isHeader).lineLimit(2)
+                Spacer(minLength: 0)
+                if expanded {
+                    Button { expanded = false } label: { symbol("chevron.down") }
+                        .accessibilityLabel("Minimize player").accessibilityIdentifier("listener.minimize")
+                } else {
+                    Button {
+                        if query.isEmpty {
+                            unfilteredAnchor = scrollAnchor
+                            priorBatchCount = player.pages.count
+                            if !sorted, let anchor = scrollAnchor, let batch = player.pages.first(where: {
+                                $0.rows.contains { $0.displayOrder == anchor }
+                            }) {
+                                priorBatchCount = min(priorBatchCount, batch.number + 1)
+                            }
+                        }
+                        localSearch = player.stream != nil
+                        searching = true
+                        focused = true
+                    } label: { symbol("magnifyingglass") }
+                        .accessibilityLabel(player.stream == nil ? "Search library" : "Search loaded music")
+                        .accessibilityIdentifier("listener.search")
+                        .disabled(player.phase != .results && player.stream == nil)
+                }
+            }
+        }.buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 4)
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name).font(.title3.weight(.medium))
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+
+    private func search(_ text: String) {
+        guard ListenerCatalog.accepts(text), let page = player.page, player.phase == .results else { return }
+        let key = source
+        focused = false
+        if text.utf8.elementsEqual(query.utf8) { return }
+        restore = text.isEmpty ? unfilteredAnchor : nil
+        scrollAnchor = nil
+        selectedGroup = nil
+        listKey = UUID()
+        Task { await player.load(.search(text), source: key, displayed: page.id) }
+    }
+
+    @ViewBuilder private var tabs: some View {
+        if type.isAccessibilitySize {
+            Menu {
+                Picker("Library view", selection: $layout) {
+                    ForEach(GalleryLayout.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                }
+            } label: {
+                HStack {
+                    Text(layout.rawValue).font(.headline)
+                    Image(systemName: "chevron.down")
+                }.frame(minHeight: 44).frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(.horizontal, 20).accessibilityHint("Choose a library view.")
+                .accessibilityIdentifier("listener.view")
+        } else { standardTabs }
+    }
+
+    private var standardTabs: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 22) {
+                ForEach(GalleryLayout.allCases) { mode in
+                    Button {
+                        selectedGroup = nil
+                        layout = mode
+                    } label: {
+                        Text(mode.rawValue).font(.subheadline.weight(.semibold))
+                            .foregroundStyle(mode == layout ? ivory : mist)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                            .overlay(alignment: .bottom) {
+                                if mode == layout { Capsule().fill(tint).frame(height: 2) }
+                            }
+                    }.buttonStyle(.plain).accessibilityAddTraits(mode == layout ? .isSelected : [])
+                        .accessibilityIdentifier("listener.mode." + mode.rawValue)
+                }
+            }.padding(.horizontal, 20)
+        }.scrollIndicators(.hidden)
+    }
+
+    private var library: some View {
+        VStack(spacing: 0) {
+            tabs
+            if playableOnly || sorted {
+                Button {
+                    sorted = false
+                    playableOnly = false
+                } label: {
+                    Label([playableOnly ? "Playable" : "", sorted ? "A–Z" : ""]
+                        .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "xmark.circle.fill")
+                        .font(.subheadline.bold()).frame(minHeight: 44)
+                }.buttonStyle(.plain).foregroundStyle(tint).accessibilityHint("Clear filter and sorting.")
+            }
+            ZStack {
+                catalogResults.opacity(localSearch ? 0 : 1)
+                    .accessibilityHidden(localSearch).allowsHitTesting(!localSearch)
+                if localSearch && player.connected && displayedSource == source { loadedResults }
+            }
+        }
+    }
+
+    private var loadedResults: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if ListenerCatalog.accepts(draft) {
+                    let matches = draft.isEmpty ? tracks : tracks.filter {
+                        $0.title.localizedCaseInsensitiveContains(draft) ||
+                        $0.artist.localizedCaseInsensitiveContains(draft) ||
+                        $0.album.localizedCaseInsensitiveContains(draft)
+                    }
+                    Text(matches.isEmpty ? "No matches in loaded music." : "Loaded music")
+                        .font(.subheadline).foregroundStyle(mist).padding(.vertical, 12)
+                    ForEach(matches, id: \.order) { row in recording(row, detail: true) }
+                } else { Text("Use up to 256 characters on one line.").foregroundStyle(tint) }
+            }.padding(.horizontal, 20)
+        }.scrollDismissesKeyboard(.interactively)
+    }
+
+    private var catalogResults: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if !ListenerCatalog.accepts(draft) {
+                    Text("Use up to 256 characters on one line.").foregroundStyle(tint)
+                } else if searching && queryChanged {
+                    Button("Restore search") { draft = query }.frame(minHeight: 44)
+                }
+                if let message = connectionMessage {
+                    Text(message).foregroundStyle(mist).padding(.vertical, 16)
+                    if let reconnect { Button("Connect", action: reconnect).frame(minHeight: 44) }
+                } else if player.phase == .failed {
+                    Text("Session ended. Choose the library again.").foregroundStyle(mist)
+                    if let disconnect { Button("Back to library", action: disconnect).frame(minHeight: 44) }
+                } else if !player.connected || player.pages.isEmpty || source != displayedSource {
+                    placeholder
+                } else {
+                    if player.pages.last?.sourceTagsOnly == true {
+                        Text("Showing original tags").font(.callout).foregroundStyle(mist)
+                    }
+                    if player.pages.last?.restarted == true {
+                        Text("Library updated").font(.callout).foregroundStyle(mist)
+                    }
+                    if tracks.isEmpty {
+                        Text(playableOnly ? "No playable matches so far." : "No recordings found.")
+                            .foregroundStyle(mist).padding(.vertical, 24)
+                    }
+                    content.disabled(queryChanged || player.phase == .preparing)
+                    if let tail = player.pages.last, tail.hasNext, player.stream == nil, !queryChanged, restore == nil {
+                        if tail.number < 66 {
+                            Color.clear.frame(height: 20).id(tail.id)
+                                .onAppear { advance(tail) }
+                        } else {
+                            Text("Refine your search to see more recordings.").foregroundStyle(mist)
+                        }
+                    }
+                }
+            }.scrollTargetLayout().padding(.horizontal, 20).padding(.vertical, 16)
+        }.scrollPosition(id: $scrollAnchor, anchor: .top).scrollDismissesKeyboard(.interactively).id(listKey)
+    }
+
+    private var placeholder: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            RoundedRectangle(cornerRadius: 9).fill(ivory.opacity(0.055)).aspectRatio(1, contentMode: .fit)
+            ForEach([0.58, 0.35, 0.8], id: \.self) { width in
+                GeometryReader { box in
+                    Capsule().fill(ivory.opacity(0.08)).frame(width: box.size.width * width, height: 12)
+                }.frame(height: 16)
+            }
+        }.accessibilityElement(children: .ignore).accessibilityLabel("Connecting to library")
+    }
+
+    private func advance(_ tail: ListenerPage) {
+        guard player.page?.id == tail.id, player.phase == .results, !queryChanged,
+              tail.hasNext, tail.number < 66 else { return }
+        let key = source
+        Task { await player.load(.next(tail), source: key, displayed: tail.id) }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let selectedGroup, let group = (layout == .artists ? artists : albums).first(where: { $0.id == selectedGroup }) {
+            Button { self.selectedGroup = nil } label: {
+                Label(layout.rawValue, systemImage: "chevron.left").frame(minHeight: 44)
+            }.buttonStyle(.plain).foregroundStyle(tint)
+            release(group, artist: layout == .artists)
+        } else {
+            switch layout {
+            case .feed:
+                ForEach(albums) { group in release(group, artist: false) }
+            case .tracks:
+                ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
+            case .artists:
+                ForEach(artists) { group in
+                    Button { self.selectedGroup = group.id } label: {
+                        HStack(spacing: 14) {
+                            art(group.lead).frame(width: 64)
+                            Text(verbatim: group.lead.artist.isEmpty ? "Unknown artist" : group.lead.artist)
+                                .font(.headline).multilineTextAlignment(.leading)
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundStyle(mist)
+                        }.padding(.vertical, 8).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("listener.artist." + String(group.id))
+                }
+            case .albums, .matrix:
+                let width: CGFloat = layout == .matrix ? 94 : 158
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 255 : width), spacing: 12)],
+                          alignment: .leading, spacing: 20) {
+                    ForEach(albums) { group in
+                        Button { self.selectedGroup = group.id } label: {
+                            VStack(alignment: .leading, spacing: 7) {
+                                art(group.lead)
+                                if layout == .albums || type.isAccessibilitySize { credits(group.lead) }
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: albumName(group.lead) + ", " + group.lead.artist))
+                            .accessibilityIdentifier((layout == .matrix ? "listener.tile." : "listener.album.") + String(group.id))
+                    }
+                }
+            }
+        }
+    }
+
+    private func art(_ row: GalleryTrack) -> some View {
+        Sleeve(seed: row.sleeve).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private func albumName(_ row: GalleryTrack) -> String { row.album.isEmpty ? row.title : row.album }
+
+    private func credits(_ row: GalleryTrack) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: albumName(row)).font(.headline)
+            if !row.artist.isEmpty { Text(verbatim: row.artist).font(.subheadline).foregroundStyle(mist) }
+        }.multilineTextAlignment(.leading)
+    }
+
+    private func release(_ group: GalleryGroup, artist: Bool) -> some View {
+        let lead = group.lead
+        return VStack(alignment: .leading, spacing: 0) {
+            art(lead).frame(maxWidth: compactArt ? 190 : 490).frame(maxWidth: .infinity, alignment: .leading)
+            Text(verbatim: artist ? (lead.artist.isEmpty ? "Unknown artist" : lead.artist) : albumName(lead))
+                .font(.system(.title, design: .serif, weight: .semibold)).padding(.top, 13)
+                .accessibilityAddTraits(.isHeader)
+            if !artist && !lead.artist.isEmpty {
+                Text(verbatim: lead.artist).font(.subheadline.weight(.medium)).foregroundStyle(tint).padding(.top, 3)
+            }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(group.tracks, id: \.order) { row in recording(row, detail: artist) }
+            }
+        }.frame(maxWidth: 490).frame(maxWidth: .infinity).padding(.bottom, 28)
+    }
+
+    private func recording(_ row: GalleryTrack, detail: Bool) -> some View {
+        let current = playing?.id == row.id
+        let key = source
+        return Button {
+            if current { expanded = true; return }
+            let previous = player.stream?.recording.row.id
+            Task {
+                guard player.generation == key, player.stream?.recording.row.id == previous else { return }
+                if let previous, let switchTrack {
+                    replacing = true
+                    await switchTrack(row.id, key, previous)
+                    if player.generation == key && player.stream == nil { replacing = false }
+                } else { await player.chooseVisible(row.id, source: key) }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                if detail { art(row).frame(width: 46).accessibilityHidden(true) }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: row.title).font(.body.weight(.medium)).foregroundStyle(current ? tint : ivory)
+                    if detail {
+                        Text(verbatim: [row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.subheadline).foregroundStyle(mist)
+                    }
+                    if !row.playable { Text("Unsupported format · \(row.mime)").font(.caption).foregroundStyle(mist) }
+                }.multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if current { Image(systemName: "waveform").foregroundStyle(tint) }
+            }.padding(.vertical, 10).frame(minHeight: 49).contentShape(Rectangle())
+                .overlay(alignment: .bottom) { Rectangle().fill(mist.opacity(0.22)).frame(height: 0.5) }
+        }.buttonStyle(TrackStyle())
+            .disabled(!row.playable || (player.stream != nil && !current && switchTrack == nil))
+            .accessibilityLabel(Text(verbatim: (current ? "Now playing " : row.playable ? "Play " : "Unavailable ") +
+                [row.title, row.artist, row.album].filter { !$0.isEmpty }.joined(separator: ", ")))
+            .accessibilityIdentifier((layout == .tracks ? "listener.track." : "listener.play.") + String(row.order))
+    }
+
+    // Keep unsupported-format explanations legible when the action is disabled.
+    private struct TrackStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.68 : 1)
+        }
+    }
+
+    private func mini(_ stream: ListenerStream) -> some View {
+        HStack {
+            Button { expanded = true } label: {
+                HStack {
+                    art(GalleryTrack(stream.recording.row)).frame(width: 44)
+                    Text(verbatim: stream.recording.row.title).font(.headline).lineLimit(1)
+                    Spacer()
+                }.contentShape(Rectangle())
+            }.accessibilityLabel("Show player").accessibilityValue(Text(verbatim: stream.recording.row.title))
+                .accessibilityIdentifier("listener.mini")
+            Button { if player.active { player.pause() } else { player.play() } } label: {
+                symbol(player.active ? "pause.fill" : "play.fill")
+            }.accessibilityLabel(player.active ? "Pause" : "Play")
+            if let returnToResults {
+                Button { Task { await returnToResults() } } label: { symbol("xmark") }
+                    .accessibilityLabel("Stop and browse").disabled(player.phase == .preparing)
+            }
+        }.buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 8)
+            .background(ivory.opacity(0.09))
+    }
+
+    private var options: some View {
+        NavigationStack {
+            Form {
+                Section("Library") {
+                    Picker("View", selection: $layout) {
+                        ForEach(GalleryLayout.allCases) { item in Text(item.rawValue).tag(item) }
+                    }
+                    Toggle("Compact sleeves", isOn: $compactArt)
+                    Toggle("Playable tracks only", isOn: $playableOnly)
+                    Toggle("Sort loaded tracks A–Z", isOn: $sorted)
+                    if IconSystem.device != nil && player.stream == nil {
+                        Button("App icon") { showingIcons = true }
+                    }
+                }
+                Section("Connection") {
+                    if !player.label.isEmpty { Text(verbatim: player.label) }
+                    if let cancelConnection { Button("Cancel connection") { showingOptions = false; cancelConnection() } }
+                    else if player.connected { Button("Disconnect") { showingOptions = false; (disconnect ?? player.stop)() } }
+                    else if let reconnect { Button("Connect") { showingOptions = false; reconnect() } }
+                    else if let disconnect { Button("Back to library") { showingOptions = false; disconnect() } }
+                    if forget != nil {
+                        Button("Forget server", role: .destructive) { pendingForget = true; showingOptions = false }
+                    }
+                }
+                Section { Text("MPX draws original illustrations when cover art is unavailable.").font(.footnote) }
+            }.navigationTitle("Library options")
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingOptions = false } } }
+                .sheet(isPresented: $showingIcons) {
+                    if let icons = IconSystem.device { AppSettings(icons: icons) }
+                }
+        }.preferredColorScheme(.dark).tint(tint)
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 420)
+        #endif
+    }
+}
+
+private struct GalleryPlayback: View {
+    let player: ListenerPlayer
+    let stream: ListenerStream
+    let tint: Color
+    @ViewState private var input = SeekInput()
+    private var row: ListenerRow { stream.recording.row }
+    private var current: Bool { player.stream?.recording === stream.recording }
+    private var elapsed: Double { input.preview ?? player.position }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Sleeve(seed: GalleryTrack(row).sleeve)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .frame(maxWidth: 440).frame(maxWidth: .infinity).padding(.vertical, 10)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: row.title).font(.system(.title, design: .serif, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text(verbatim: [row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.body).foregroundStyle(mist)
+                }
+                VStack(spacing: 0) {
+                    Slider(value: Binding(get: { elapsed }, set: { seek(.value($0)) }),
+                           in: 0...stream.format.seconds, onEditingChanged: { seek($0 ? .begin : .end) })
+                        .frame(minHeight: 44).accessibilityLabel("Playback position")
+                        .accessibilityIdentifier("listener.position")
+                        .accessibilityValue("\(clock(elapsed)) of \(clock(stream.format.seconds))")
+                        .accessibilityAdjustableAction { direction in
+                            switch direction {
+                            case .increment: seek(.forward)
+                            case .decrement: seek(.backward)
+                            @unknown default: break
+                            }
+                        }
+                    HStack {
+                        Text(clock(elapsed))
+                        Spacer()
+                        Text(player.phase.rawValue).accessibilityIdentifier("listener.status")
+                        Spacer()
+                        Text(clock(stream.format.seconds))
+                    }.font(.footnote.monospacedDigit()).foregroundStyle(mist)
+                }
+                HStack(spacing: 28) {
+                    if stream.format.seconds > 10 {
+                        jump(.backward, symbol: "gobackward.10", label: "Back 10 seconds")
+                    }
+                    Button {
+                        guard current else { return }
+                        if player.active { player.pause() } else { player.play() }
+                    } label: {
+                        Image(systemName: player.active ? "pause.fill" : "play.fill")
+                            .font(.system(size: 26, weight: .bold)).foregroundStyle(midnight)
+                            .frame(width: 68, height: 68).background(tint, in: Circle())
+                    }.accessibilityLabel(player.active ? "Pause" : player.phase == .ended ? "Replay" : "Play")
+                        .accessibilityIdentifier("listener.toggle")
+                    if stream.format.seconds > 10 {
+                        jump(.forward, symbol: "goforward.10", label: "Forward 10 seconds")
+                    }
+                }.buttonStyle(.plain).frame(maxWidth: .infinity)
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        let format = stream.format
+                        let rate = (Double(format.rate) / 1000).formatted(.number.precision(.fractionLength(0...3)))
+                        Text("\(format.bits)-bit PCM · \(rate) kHz · \(format.channels == 1 ? "Mono" : "Stereo")")
+                        if let route = player.route { Text(verbatim: route) }
+                    }.font(.caption).foregroundStyle(mist)
+                    Spacer()
+                    GalleryRoutePicker().frame(width: 48, height: 48)
+                        .accessibilityLabel("AirPlay").accessibilityIdentifier("listener.airplay")
+                }
+            }.frame(maxWidth: 440).padding(.horizontal, 28).padding(.bottom, 20).frame(maxWidth: .infinity)
+        }
+    }
+
+    private func jump(_ action: SeekInput.Action, symbol: String, label: String) -> some View {
+        Button { seek(action) } label: {
+            Image(systemName: symbol).font(.title2).foregroundStyle(ivory)
+                .frame(width: 48, height: 48).contentShape(Rectangle())
+        }.accessibilityLabel(Text(verbatim: label))
+    }
+
+    private func seek(_ action: SeekInput.Action) {
+        guard current else { return }
+        switch action {
+        case .forward, .backward: player.sample()
+        default: break
+        }
+        if let seconds = input.target(action, occurrence: 1, current: current ? 1 : nil,
+                                      position: player.position, lastFrame: stream.format.lastFrameSeconds) {
+            player.seek(seconds, selection: row.id)
+        }
+    }
+}
+
+#if os(iOS)
+private struct GalleryRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView(frame: .zero)
+        picker.tintColor = UIColor(ivory)
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+#elseif os(macOS)
+private struct GalleryRoutePicker: NSViewRepresentable {
+    func makeNSView(context: Context) -> AVRoutePickerView { AVRoutePickerView(frame: .zero) }
+    func updateNSView(_ view: AVRoutePickerView, context: Context) {}
+}
+#endif
