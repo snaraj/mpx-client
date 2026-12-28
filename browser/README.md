@@ -28,8 +28,8 @@ Use **Refresh report** to include new events. **Copy events** copies
 the visible JSON Lines report. If clipboard access is unavailable, copy
 the selected text. **Export JSON Lines** saves it as a local file.
 
-The tab holds up to 128 events for five minutes, starting with the next
-play attempt. Capture is off on a fresh page. Choose **Clear** to discard
+The five-minute window starts when you turn on Developer mode.
+The tab holds up to 128 events from new play attempts. Capture is off on a fresh page. Choose **Clear** to discard
 the report while recording. Turning Developer mode off, leaving the page
 or reaching the time limit clears the events. Copies you already made
 may persist. Relative times can reveal activity. Reports omit filenames,

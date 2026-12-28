@@ -498,6 +498,7 @@ final class Player {
 
     func receive(_ change: AudioChange) {
         if change != .interruptionEnded { lastDisruption = .now }
+        if change == .unplugged || change == .noOutput { attempt?.record(.route, .unavailable) }
         switch change {
         case .interruptionBegan: suspend("Paused · Interrupted")
         case .interruptionEnded: break

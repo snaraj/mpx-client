@@ -44,6 +44,9 @@ queries, device names or audio. Even relative times can reveal activity.
 
 | Stage | What the player observed |
 | --- | --- |
+| output.route | The output disconnected or became unavailable |
+| catalog.changed or catalog.stale | The player saw a publication change or could no longer confirm a selection |
+| stream.session | The listening session was unavailable. The reason may be unknown. |
 | stream.prepare or stream.probe | Selection or format checks for the connected recording |
 | range.first_fragment | The built-in transport took its first range fragment. “duration_ms” includes scheduling from request dispatch. Server time is unknown. |
 | decode.first_pcm | The decoder supplied samples |

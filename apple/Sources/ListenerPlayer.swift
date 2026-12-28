@@ -58,6 +58,16 @@ final class ListenerPlayer {
         await load(.search(""), source: key, displayed: nil)
     }
 
+    private func recordIssue(_ error: Error) {
+        guard let attempt, let fault = error as? ListenerCatalogError else { return }
+        switch fault {
+        case .retired: attempt.record(.session, .unavailable)
+        case .changed: attempt.record(.publication, .unavailable)
+        case .stale: attempt.record(.stale, .unavailable)
+        default: break
+        }
+    }
+
     func load(_ action: ListenerPageRequest, source key: UUID, displayed: UUID?) async {
         guard generation == key, let source = channel, phase == .results || phase == .stopped,
               displayed == page?.id else { return }
@@ -94,7 +104,7 @@ final class ListenerPlayer {
                 await chooseVisible(id, source: key)
             }
         } catch {
-            if generation == key { stop(.failed) }
+            if generation == key { recordIssue(error); stop(.failed) }
         }
     }
 
@@ -119,6 +129,7 @@ final class ListenerPlayer {
         accepted()
         let target = pages[index]
         if target.id != current.id {
+            attempt = PlaybackJournal.shared.begin(.catalog)
             phase = .browsing
             page = nil
             do {
@@ -129,11 +140,13 @@ final class ListenerPlayer {
                 guard source.active, !Task.isCancelled else { stop(.failed); return }
                 // Keep the rest of the search visible. Only the refreshed
                 // page can authorize a selection on this channel.
+                attempt?.record(.catalog)
+                attempt = nil
                 pages[index] = verified
                 page = verified
                 phase = .results
             } catch {
-                if generation == key { stop(.failed) }
+                if generation == key { recordIssue(error); stop(.failed) }
                 return
             }
         }
@@ -177,6 +190,7 @@ final class ListenerPlayer {
             play()
         } catch {
             if generation == key {
+                recordIssue(error)
                 attempt?.record(stage, error is CancellationError ? .cancelled : .failed)
                 stop(.failed)
             }
@@ -248,6 +262,7 @@ final class ListenerPlayer {
 
     func receive(_ change: Player.AudioChange) {
         guard connected, change != .interruptionEnded else { return }
+        if change == .unplugged || change == .noOutput { attempt?.record(.route, .unavailable) }
         attempt?.record(.interrupted, .cancelled)
         stop(.stopped, discardGraph: change == .servicesLost || change == .servicesReset)
     }

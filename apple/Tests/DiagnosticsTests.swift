@@ -63,6 +63,11 @@ enum DiagnosticsTests {
         precondition(remote.records.map(\.stage).contains(.prepare))
         precondition(remote.records.map(\.stage).contains(.probe))
         precondition(remote.records.last?.stage == .pause && !remote.jsonLines().contains("Demo"))
+        player.play()
+        player.receive(.unplugged)
+        let interrupted = journal.snapshot()!.records.suffix(3)
+        precondition(interrupted.map(\.stage) == [.route, .interrupted, .end])
+        precondition(interrupted.first?.result == .unavailable)
         player.stop()
         print("PASS private diagnostic export, stale attempts, stream, expiry, overflow and revocation",
               records.count, "records", export.utf8.count, "bytes")

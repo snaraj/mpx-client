@@ -5,6 +5,7 @@ import Observation
 enum PlaybackStage: String, Sendable {
     case play = "play.requested", resume = "play.resume", seek = "play.seek"
     case pause = "play.paused", interrupted = "play.interrupted", end = "play.end"
+    case route = "output.route", publication = "catalog.changed", stale = "catalog.stale"
     case catalog = "catalog.load", prepare = "stream.prepare", probe = "stream.probe"
     case firstByte = "range.first_fragment", session = "stream.session", open = "input.open", first = "decode.first_pcm"
     case refill = "input.refill", read = "input.read", admission = "output.admission"
@@ -47,6 +48,9 @@ struct PlaybackRecord: Identifiable, Sendable {
     var explanation: String {
         if result.failed {
             switch stage {
+            case .route: return "The audio output route became unavailable."
+            case .publication: return "The library changed during the request."
+            case .stale: return "The original library selection could not be confirmed."
             case .catalog: return "The library request failed."
             case .prepare: return "The selected recording could not be prepared."
             case .probe: return "The player could not read or validate the stream format."
