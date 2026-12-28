@@ -253,7 +253,8 @@ rechecks that batch with the server first. Editing a search pauses selection
 until you submit or restore it. A general observer can restart a changed
 search once. In a listening visit, a changed catalog ends the visit.
 
-Use the slider to seek. Longer recordings also have ten-second jumps.
+Use the slider to seek. On tracks longer than ten seconds, ten-second
+jumps appear when the player has no previous and next track controls.
 Minimize the player to see this visit’s results. During playback, search
 filters loaded titles, albums and artists on this device. Selecting an
 earlier title keeps later results in view. A single-use approval allows one
@@ -268,18 +269,23 @@ Use **Stop and browse** on the mini player to end playback in this visit.
 
 ### Make a playlist for this visit
 
-Choose **Playlists**, then **New playlist**. Enter a name and choose **Create**
-to open the track picker. To add more later, choose **Add tracks**. Each tap
-on a track adds one copy. The count beside a track
-shows how many times it appears. Use **Undo** to remove the latest addition.
-You can also press and hold a playable track, or use the add button in the
-player, to put it in a new or existing list.
+1. Open **Playlists**. If you see search results, tap **×** (Clear search)
+   to see your lists.
+2. Tap **New playlist**, enter a name and tap **Create**. In the picker,
+   tap each song in order. Each tap adds one copy. The count shows how
+   often the song appears. **Undo** removes the latest addition.
+3. Tap **Done** to return to the list. To add more, tap **Add tracks**.
+   You can also press and hold a playable track and choose **Add to playlist**,
+   or use the add button in the player.
 
 Tap a numbered row to play that occurrence. On hosts that allow track
 changes, the player follows the list in order, skips unavailable entries
 and stops at the end. Sorting the library leaves the list in place.
-Choose **Edit** to rename the list, move or remove a track or delete the
-list. Choose **Done** to save your changes.
+
+To rename the list or change its order, tap **Edit**. Tap **…** beside an
+entry for **Move up**, **Move down** or **Remove**. Tap **Done** to save.
+To delete the whole list, tap **Edit → Delete playlist**. Confirming
+deletes it immediately.
 
 Lists stay in memory for this visit. Leaving the library, losing access
 or replacing the catalog clears them. They never sync to the server.
