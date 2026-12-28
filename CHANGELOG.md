@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Add an offline Rust worker for separately approved cover previews.
+  It limits memory and discards late replies. The player and listening
+  permissions remain unchanged.
 - Reconnect to a supported Apple library with one wide Connect button.
   Albums and Matrix keep their grid spacing while the library opens.
 - Browse A–Z results more smoothly on Apple devices. As you scroll,

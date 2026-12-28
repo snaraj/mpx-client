@@ -65,6 +65,53 @@ build never downloads fixtures or opens another working tree.
   Repeated IDs retain their order. The observed restart preserves lists
   and replaces the numbered session generation.
 
+## Optional cover previews in isolation
+
+The [Rust preview worker](../src/stream/preview.rs) exercises the
+[MPX artwork proposal](https://github.com/snaraj/mpx/issues/118) with synthetic
+data. It has no network, audio reader, file access or display of its own.
+The restricted listener still denies artwork operations. No player uses
+this worker. Run the offline checks with
+`cargo test --locked --offline --lib stream::preview`.
+
+1. Construct one cache per approved device, library, publication and visit.
+   Use the trusted host's absolute monotonic deadline, at most 300 seconds away.
+   The device, library
+   and visit each use 1 to 64 ASCII letters, digits or hyphens. Pin the
+   publication by its SHA-256. The host must authenticate the source and
+   independently authorize each exact row before calling `admit`, including
+   external covers and repeated images. Never take approval from a reply.
+2. Each row binds a 32-digit lowercase hexadecimal track ID, recording
+   version, embedded or external origin, source image digest, pixel digest,
+   width and height. Use 64 lowercase hexadecimal digits for the version and
+   all SHA-256 values. Missing approval, art or provenance leaves a placeholder.
+   Reuse requires the same origin, source and pixel digests and dimensions
+   within a visit.
+3. Keep the returned tile for that admission. Cancel it on reuse or removal.
+   The worker accepts 16 live tiles. A visible tile can displace the oldest
+   nearby tile. Dispatch visible misses first and stop dispatching if audio
+   needs the bandwidth. Two transfers may be outstanding, including cancelled
+   work until acknowledged. Check `active` before sending. Interrupt cancelled
+   transfers and return each completion once via `finish`.
+4. Bound the response before buffering it. Accept exactly one tightly packed
+   top-down sRGB RGB8 raster with both dimensions in 1–128 pixels. Pass
+   independently parsed reply fields, the pixels and a trusted SHA-256
+   function to `Fetch::check` outside the cache owner. Use `Fetch::failed`
+   on transport failure or cancellation. A malformed response needs fresh
+   admission. No fallback fetch of the original recording is permitted.
+5. Serialize admission, cancellation, completion, presentation and retirement.
+   Use `present` for synchronous assignment only. On a miss clear the tile.
+   At expiry, withdrawal, a source or publication change, suspension or restart,
+   retire the cache, clear visible pixels, cancel and drain outstanding work.
+   The worker checks expiry on use. The host schedules the actual cutoff.
+   Obtain fresh approval and a new cache even when the identifiers repeat.
+
+The 16 resident images hold at most 786,432 pixel bytes. Two checked
+completions can add 98,304 bytes. These bounds exclude caller buffers,
+handles, allocator overhead and display memory. The synthetic tests use
+independent digest constants for known byte arrays. They establish neither
+physical rendering nor live authorization.
+
 ## Listener v1 development contract
 
 The [session controller](../src/listener.rs) works on typed replies. The
