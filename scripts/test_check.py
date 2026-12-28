@@ -145,10 +145,12 @@ class Lanes(unittest.TestCase):
             self.idle.return_value = 0.5
             check.lanes()
             self.assertEqual(log.getvalue().count(": passed in"), len(check.LANES))
-            # The same lanes do overlap, and so collide, when processors are idle.
-            self.idle.return_value = 8
-            with self.assertRaises(SystemExit):
-                check.lanes()
+            # The same lanes do overlap, and so collide, when processors are idle
+            # or when a lane has waited long enough.
+            for idle, clock in ((8, check.time.monotonic), (0.5, iter(range(0, 10**6, 11)).__next__)):
+                self.idle.return_value = idle
+                with patch.object(check.time, "monotonic", clock), self.assertRaises(SystemExit):
+                    check.lanes()
 
     def test_failure_shows_output_and_fails_the_gate(self):
         original = subprocess.run

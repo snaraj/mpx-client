@@ -214,8 +214,8 @@ def idle_cores(sample=0.2):
 def lanes():
     """Run each lane in its own process. Print its complete output in one piece.
 
-    A lane starts when three processors are idle or no other lane is running. On a
-    busy Mac the lanes so run one at a time and leave room for other work."""
+    A lane starts when three processors are idle, no other lane is running or it
+    waited ten seconds. A busy Mac so spreads the starts."""
     # Cargo rewrites this library on every call, so build it before anything links it.
     Path("target/apple").mkdir(parents=True, exist_ok=True)
     cargo("build", "--release", "--lib", "--features", "apple")
@@ -223,7 +223,8 @@ def lanes():
 
     def lane(name):
         with door:
-            while running and not failed.is_set() and idle_cores() < 3:
+            patience = time.monotonic() + 10
+            while running and not failed.is_set() and idle_cores() < 3 and time.monotonic() < patience:
                 time.sleep(0.5)
             running.append(name)
         try:
