@@ -7,6 +7,7 @@ The MPX server collection and its portable player remain separate.
 
 1. Select **Choose WAV files** or drop files onto the page. Use WAV files
    already on this device. A cloud file provider may otherwise download them.
+   After the first selection, use **Open WAV** to add more.
    Selecting files never starts playback.
 2. Search titles, albums or artists. Open a track for details, then choose
    an album or artist to find related tracks. The Albums and Artists views
@@ -55,3 +56,16 @@ up. Verify the paused position follows the selection. Advance to the
 second copy, check that it remains paused at zero, then explicitly resume.
 Check a keyboard-only pass, an unsupported file, Help and dismissal, and a
 refresh. Confirm the refreshed library is empty and the originals unchanged.
+
+## Refresh the player image
+
+On every interface change, run `node docs/local-player.cjs` from the
+repository root with local Playwright and Chromium. It opens six silent
+WAVs, plays **Folded Map**, queues **Cut Glass** and **Ebb Tide**, pauses
+at one second and checks that reloading clears the queue.
+
+Compare [the image](../docs/local-player.png) with the controls and
+[playback steps](../README.md#play-a-local-file). Update both in the same
+PR. Record the revision you checked. Keep older views with their original
+versions. Run `node docs/local-player.cjs --check` with the same browser,
+OS and fonts to compare without writing.

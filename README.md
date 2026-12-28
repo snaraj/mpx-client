@@ -8,7 +8,7 @@ Play local WAV files without an account or server.
 
 **[Browser](#play-a-local-file)** · [Mac and iPhone](docs/apple.md) · [Android](android/README.md) · [CLI](#play-from-a-terminal) · [Development status](CHANGELOG.md)
 
-![The browser player showing a local WAV collection, playback controls and a three-track queue](docs/local-player.png)
+![The browser player paused one second into Folded Map, the first of three queued tracks](docs/local-player.png)
 
 </div>
 
