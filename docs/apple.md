@@ -166,13 +166,17 @@ late callbacks on cancellation and reports the system mixer's output rate and
 channels separately from the source format. The OS may resample.
 
 When starting a streamed WAV or seeking, the first range can fill up to
-four of those blocks. For 44.1 kHz stereo PCM16 this means one 70,560-byte
-range. For 192 kHz stereo PCM24 a single block uses the full 115,200-byte
-limit. The decoder clips the last range to the remaining audio. Later
-refills request one block at a time. A larger first transfer can delay
-the first decoded block or use more bytes if playback stops immediately.
-Each scheduled block still needs a live grant. The decoder discards the
-old attempt on a seek or withdrawal.
+four blocks. Once playback starts with a full queue, the decoder can
+request one more range while those blocks play. It holds that range in
+memory and consumes it one block at a time. If the queue needs audio
+before it fills again, an ordinary read requests one block.
+
+For 44.1 kHz stereo PCM16 the extra range can cost 70,560 bytes on a
+pause or skip. At 192 kHz stereo PCM24 a single block uses the full
+115,200-byte limit. All reads stop at the end of the audio data. A
+larger transfer can delay the first decoded block. The queue still
+holds at most four scheduled buffers. Each needs a live grant. A seek
+or withdrawal invalidates the old attempt and its unplayed bytes.
 
 Gapless transitions, acoustic onset, external DAC output and underrun counts
 are unqualified.
@@ -269,7 +273,8 @@ alternating order. Every output plane is checked bit for bit. The benchmark
 excludes network, UI, buffer allocation and output device latency.
 
 Run `cargo run --offline --locked --example refill` for a deterministic
-comparison of range policies. The model assumes a constant 100 Mbit/s
+comparison of earlier range policies. The model predates WAV read-ahead
+and assumes a constant 100 Mbit/s
 payload link with a delay per request. It reports time from prepared
 detail to a full startup queue, gaps and the upper bound on discarded
 audio if paused at 550 ms, including an outstanding request. It assumes

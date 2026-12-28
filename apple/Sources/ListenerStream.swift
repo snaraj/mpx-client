@@ -276,15 +276,15 @@ struct ListenerStream: Sendable {
     fileprivate let layout: Layout
     let format: Format
 
-    func read(frame: UInt64, attempt: UUID, starting: Bool = false) async throws -> [UInt8] {
+    func read(frame: UInt64, attempt: UUID, batch: Bool = false) async throws -> [UInt8] {
         guard frame < format.frames else { throw LocalError.format }
         switch layout {
         case .wave(let wave):
             let stride = Int(format.channels) * Int(format.bits / 8)
-            // Coalesce only the first output fill. Keep the same upper bound
+            // Batch startup and read-ahead. Keep the same upper bound
             // as one 192 kHz stereo PCM24 quantum. Rust clips at the data end.
             let block = Int(format.rate / 10) * stride
-            let blocks = starting ? min(4, 115_200 / block) : 1
+            let blocks = batch ? min(4, 115_200 / block) : 1
             return try await recording.block(wave, frame: frame, capacity: block * blocks, attempt: attempt)
         case .flac(let flac):
             return try await recording.decoded(flac, format: format, frame: frame, attempt: attempt)

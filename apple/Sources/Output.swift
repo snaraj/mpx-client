@@ -10,8 +10,7 @@ actor Decoder {
     }
     private let source: Source
     private var frame: UInt64
-    // One decoder belongs to exactly one playback attempt. Only the
-    // first WAV range can cover more than one scheduled buffer.
+    // The unplayed part of one range belongs to exactly one attempt.
     private var firstRead = true
     private var reading = false
     private var remainder = ArraySlice<UInt8>()
@@ -45,6 +44,26 @@ actor Decoder {
         if case .local(let handle) = source { mpx_wave_close(handle) }
     }
 
+    private func read(_ stream: ListenerStream, _ attempt: UUID, batch: Bool) async throws -> [UInt8] {
+        guard !reading, !Task.isCancelled, stream.recording.active,
+              stream.recording.attempt == attempt else { throw CancellationError() }
+        reading = true
+        defer { reading = false }
+        let data = try await stream.read(frame: frame, attempt: attempt, batch: batch)
+        guard !Task.isCancelled, stream.recording.active,
+              stream.recording.attempt == attempt else { throw CancellationError() }
+        return data
+    }
+
+    // Do not advance the cursor until next() consumes a block. A second
+    // request must wait until this entire range has been consumed.
+    func readAhead() async throws {
+        guard case .listener(let stream, let attempt) = source,
+              stream.recording.row.mime == "audio/wav", remainder.isEmpty, frame < format.frames else { return }
+        let data = try await read(stream, attempt, batch: true)
+        remainder = data[...]
+    }
+
     func next() async throws -> sending AVAudioPCMBuffer {
         let channels = Int(format.channels)
         let width = Int(format.bits / 8)
@@ -63,15 +82,9 @@ actor Decoder {
             count = bytes.count / (channels * width)
             frame += UInt64(count)
         case .listener(let stream, let attempt):
-            guard !reading, !Task.isCancelled, stream.recording.active,
-                  stream.recording.attempt == attempt else { throw CancellationError() }
             let block = capacity * channels * width
             if remainder.isEmpty {
-                reading = true
-                defer { reading = false }
-                let data = try await stream.read(frame: frame, attempt: attempt, starting: firstRead)
-                guard !Task.isCancelled, stream.recording.active,
-                      stream.recording.attempt == attempt else { throw CancellationError() }
+                let data = try await read(stream, attempt, batch: firstRead)
                 firstRead = false
                 if data.count > block {
                     remainder = data.dropFirst(block)
@@ -80,6 +93,8 @@ actor Decoder {
                     bytes = data
                 }
             } else {
+                guard !Task.isCancelled, stream.recording.active,
+                      stream.recording.attempt == attempt else { throw CancellationError() }
                 bytes = Array(remainder.prefix(block))
                 remainder = remainder.count > block ? remainder.dropFirst(block) : []
             }
@@ -274,6 +289,15 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
                     node.play()
                     let out = engine.outputNode.outputFormat(forBus: 0)
                     event?(.started("Float32 mix → \(Int(out.sampleRate)) Hz · \(out.channelCount) ch"))
+                }
+                // Use the time already queued to cover the next exchange.
+                // Completions can run during the read, including starvation.
+                if token == id, queued == 4, sent < frames, recording?.row.mime == "audio/wav" {
+                    filling = true
+                    try await reader.readAhead()
+                    guard token == id else { return }
+                    filling = false
+                    if queued < 4 { fill(token) }
                 }
             } catch {
                 if id == token { finish(.failed) }

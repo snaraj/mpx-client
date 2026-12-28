@@ -558,6 +558,61 @@ enum ListenerStreamTests {
         print("WAV first fill, single refill, short tail, bad range, seek and retirement passed.")
     }
 
+    private static func waveReadAhead() async throws {
+        enum Case: CaseIterable { case full, short, seek, withdraw, pending, broken }
+        for (index, test) in Case.allCases.enumerated() {
+            let source = try StreamScript(60 + UInt64(index), hold: test == .pending ? 3 : nil,
+                                          fail: test == .broken ? 3 : nil)
+            defer { source.cancel() }
+            let player = ListenerPlayer(output: StreamOutput())
+            await player.connect(source, label: "Library")
+            await player.select(player.rows[0])
+            guard let stream = player.stream else { throw LocalError.file }
+            let start: UInt64 = test == .short ? 176400 - 4 * 4410 - 3 : 0
+            let decoder = Decoder(stream: stream, start: start)
+            for _ in 0..<4 {
+                let size = try await silentBlock(decoder)
+                precondition(size == 4410)
+            }
+            let first = 44 + 4 * start
+            let ranges: [UInt64] = [0, first, first + 70560]
+            if test == .pending {
+                let pending = Task { try await decoder.readAhead() }
+                try await waitUntil { source.offsets == ranges }
+                do { _ = try await decoder.next(); preconditionFailure("Concurrent read") }
+                catch is CancellationError {}
+                stream.recording.cancelPending()
+                source.release.signal()
+                do { try await pending.value; preconditionFailure("Accepted obsolete reply") }
+                catch is CancellationError {}
+                precondition(source.active && source.offsets == ranges)
+                continue
+            }
+            if test == .broken {
+                do { try await decoder.readAhead(); preconditionFailure("Accepted truncated reply") } catch {}
+                precondition(!source.active && source.offsets == ranges)
+                continue
+            }
+            try await decoder.readAhead()
+            precondition(source.offsets == ranges)
+            if test == .seek || test == .withdraw {
+                if test == .seek { stream.recording.cancelPending() } else { source.cancel() }
+                do { _ = try await decoder.next(); preconditionFailure("Consumed retired range") }
+                catch is CancellationError {}
+                precondition(source.offsets == ranges)
+                continue
+            }
+            for _ in 0..<(test == .short ? 1 : 4) {
+                try await decoder.readAhead()
+                let count = try await silentBlock(decoder)
+                precondition(count == (test == .short ? 3 : 4410) && source.offsets == ranges)
+            }
+            try await decoder.readAhead()
+            precondition(source.offsets == (test == .short ? ranges : ranges + [first + 141120]))
+        }
+        print("WAV read-ahead retained one range, rejected stale and broken replies, and clipped at EOF.")
+    }
+
     // Exercise the real MPX1 reader, FLAC decoder and planar conversion.
     // StreamOutput observes retirement only. No output hardware is involved.
     private static func progressiveFlac() async throws {
@@ -850,6 +905,7 @@ enum ListenerStreamTests {
     static func run() async throws {
         try await localPreview()
         try await waveStart()
+        try await waveReadAhead()
         try await flacBlocks()
         try await flacIntegration()
         try await selectionCancellation()
