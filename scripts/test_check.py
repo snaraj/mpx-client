@@ -123,6 +123,7 @@ class Receipts(unittest.TestCase):
 
 class Lanes(unittest.TestCase):
     def setUp(self):
+        self.idle = self.enterContext(patch.object(check, "idle_cores", return_value=8))
         self.enterContext(chdir(self.enterContext(TemporaryDirectory())))
 
     def test_a_process_that_outlives_its_step_does_not_hold_the_gate(self):
@@ -134,6 +135,20 @@ class Lanes(unittest.TestCase):
             check.lanes()
         self.assertLess(check.time.monotonic() - started, 10)
         self.assertIn("timed out", log.getvalue())
+
+    def test_a_busy_mac_runs_one_lane_at_a_time(self):
+        code = "import os,time\nos.mkdir('busy')\ntime.sleep(.3)\nos.rmdir('busy')"
+        original, wait = subprocess.run, check.time.sleep
+        with (patch.object(check, "cargo"), redirect_stdout(io.StringIO()) as log,
+              patch.object(check.time, "sleep", lambda seconds: wait(min(seconds, .05))),
+              patch.object(check.subprocess, "run", lambda args, **options: original([sys.executable, "-c", code], **options))):
+            self.idle.return_value = 0.5
+            check.lanes()
+            self.assertEqual(log.getvalue().count(": passed in"), len(check.LANES))
+            # The same lanes do overlap, and so collide, when processors are idle.
+            self.idle.return_value = 8
+            with self.assertRaises(SystemExit):
+                check.lanes()
 
     def test_failure_shows_output_and_fails_the_gate(self):
         original = subprocess.run

@@ -1,5 +1,6 @@
 """Local-only source and release-profile checks. Run only on trusted local changes."""
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 from hashlib import sha256
 import json
 from contextlib import chdir
@@ -188,16 +189,45 @@ LANES = {"sound": lambda: playback(), "apps": ios_apps, "mac": mac_shell, "swift
          **{case: lambda case=case: test_app(case) for case in ("short", "background", "offline")}}
 
 
+def idle_cores(sample=0.2):
+    """Processors that were idle just now."""
+    system = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    system.mach_host_self.restype = ctypes.c_uint32
+
+    def ticks():  # user, system, idle, nice
+        values, size = (ctypes.c_uint32 * 4)(), ctypes.c_uint32(4)
+        if system.host_statistics(system.mach_host_self(), 3, values, ctypes.byref(size)):
+            raise OSError("CPU counters unavailable")
+        return list(values)
+
+    before = ticks()
+    time.sleep(sample)
+    spent = [(after - start) % (1 << 32) for start, after in zip(before, ticks())]
+    return (os.cpu_count() or 1) * spent[2] / max(1, sum(spent))
+
+
 def lanes():
-    """Run each lane in its own process. Print its complete output in one piece."""
+    """Run each lane in its own process. Print its complete output in one piece.
+
+    A lane starts when two processors are idle or no other lane is running. On a
+    busy Mac the lanes so run one at a time and leave room for other work."""
     # Cargo rewrites this library on every call, so build it before anything links it.
     Path("target/apple").mkdir(parents=True, exist_ok=True)
     cargo("build", "--release", "--lib", "--features", "apple")
-    printing, failed = Lock(), Event()
+    printing, failed, door, running = Lock(), Event(), Lock(), []
+
+    def lane(name):
+        with door:
+            while running and not failed.is_set() and idle_cores() < 2:
+                time.sleep(0.5)
+            running.append(name)
+        try:
+            if not failed.is_set():
+                run(name)
+        finally:
+            running.remove(name)
 
     def run(name):
-        if failed.is_set():
-            return
         started = time.monotonic()
         # Output goes through a file. A compiler that outlives a timed-out step
         # cannot hold the gate open.
@@ -216,7 +246,7 @@ def lanes():
     # Xcode builds use several processors. Start at most one for every two.
     workers = 1 if os.environ.get("MPX_CHECK_JOBS") == "1" else max(1, min(len(LANES), (os.cpu_count() or 1) // 2))
     with ThreadPoolExecutor(workers) as pool:
-        for result in [pool.submit(run, name) for name in LANES]:
+        for result in [pool.submit(lane, name) for name in LANES]:
             result.result()
     print("PASS mpx/arm64", flush=True)
 
