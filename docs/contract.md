@@ -230,6 +230,24 @@ loss. On expiry or cancellation, stop. On withdrawal call `Stop::revoke`
 even between visits, interrupt blocked I/O and discard all queued audio.
 A new grant cannot override this cancellation.
 
+After flushing a disconnected visit the host may instead call `recover`
+on a serial background worker. The first attempt is immediate. Subsequent
+delays are 125, 250, 375, 750 and 1,500 ms. Call `Stop::path_changed`
+on a host-observed route change to interrupt a delay. Only transport
+loss allows another attempt. Every attempt must independently authorize a
+fresh channel for the paired identity. Return the channel with the measured
+mean setup time, or zero if unknown. No credentials enter this worker.
+On success the worker returns the format and first pending batch. Confirm
+rendered frames normally. A second automatic recovery without confirmed
+progress ends playback. Never retry after denial or expiry.
+
+The five-second budget spans the entire sequence, including the first read.
+The host must enforce the remaining time in negotiation and all I/O and
+interrupt outstanding work on cancellation. This worker can reject a late
+result but cannot preempt a blocked host callback. Retry limits bound
+request bursts and time without progress. They do not imply measured
+recovery on a mobile path.
+
 Run `cargo test --offline --locked --test resume` for generated samples,
 interrupted exchanges, a thousand replacements and late callbacks.
 Run `cargo test --offline --locked --lib stream::resume` for the grouping

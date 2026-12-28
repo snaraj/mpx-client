@@ -1,12 +1,12 @@
 //! Offline, opt-in PCM WAVE recovery for a serial decoder worker.
 //! The host authenticates each fresh channel and drives output and cancellation.
-//! No transport, automatic retry, persistence or device playback lives here.
+//! No transport, persistence or device playback lives here.
 
 use super::{AudioFormat, Channel, Prepared, RangeReader, Request, Retire, digest};
 use crate::renderer::{Format, Wave};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::num::NonZeroU64;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// At most six 100 ms blocks per read. Only one 192 kHz stereo PCM24 block fits.
@@ -48,26 +48,45 @@ pub enum Error {
     QueueFull,
     /// This grant would end before all scheduled audio could finish.
     InsufficientTime,
+    /// Automatic recovery ended without confirmed progress. Stop playback.
+    Exhausted,
 }
 
 #[derive(Default)]
 struct Gate {
     confirmed: u64,
     revoked: bool,
+    path_changed: bool,
     reader: Option<Retire>,
+}
+
+#[derive(Default)]
+struct Signals {
+    gate: Mutex<Gate>,
+    changed: Condvar,
 }
 
 /// Out-of-band output confirmations and permanent cancellation across visits.
 /// The host must interrupt any blocked exchange and discard queued output.
 #[derive(Clone)]
-pub struct Stop(Arc<Mutex<Gate>>);
+pub struct Stop(Arc<Signals>);
 
 impl Stop {
     pub fn revoke(&self) {
-        let mut gate = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut gate = self.0.gate.lock().unwrap_or_else(|e| e.into_inner());
         gate.revoked = true;
+        self.0.changed.notify_all();
         if let Some(reader) = gate.reader.take() {
             reader.retire();
+        }
+    }
+
+    /// Wake a pending retry on a host-observed route change. No existing
+    /// channel is upgraded and this signal conveys no authority.
+    pub fn path_changed(&self) {
+        if let Ok(mut gate) = self.check() {
+            gate.path_changed = true;
+            self.0.changed.notify_all();
         }
     }
 
@@ -89,7 +108,7 @@ impl Stop {
     }
 
     fn check(&self) -> Result<std::sync::MutexGuard<'_, Gate>, Error> {
-        let gate = self.0.lock().map_err(|_| Error::Revoked)?;
+        let gate = self.0.gate.lock().map_err(|_| Error::Revoked)?;
         if gate.revoked {
             return Err(Error::Revoked);
         }
@@ -188,6 +207,7 @@ pub struct Worker<'a, C> {
     scheduled: u64,
     staged: Vec<u8>,
     layout: Option<(Format, u64)>,
+    last_retry: Option<u64>,
 }
 
 impl<C> Drop for Worker<'_, C> {
@@ -207,6 +227,7 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
             scheduled: 0,
             staged: Vec::new(),
             layout: None,
+            last_retry: None,
         };
         (worker, stop)
     }
@@ -214,6 +235,7 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
     pub fn confirmed(&self) -> u64 {
         self.stop
             .0
+            .gate
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .confirmed
@@ -262,6 +284,73 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
             Error::Disconnected => Ok(()),
             failure => Err(failure),
         }
+    }
+
+    /// The host has already stopped and flushed output after disconnection.
+    /// Negotiate a fresh eligible channel and stage its first batch, retrying
+    /// transport loss only. The adapter must enforce the supplied timeout,
+    /// interrupt blocked I/O on withdrawal and independently authorize each
+    /// attempt. One sequence per confirmed cursor prevents restart loops.
+    pub fn recover(
+        &mut self,
+        mut open: impl FnMut(Duration) -> Result<(C, Duration), Error>,
+    ) -> Result<(Format, Option<Pending>), Error> {
+        let cursor = self.stop.check()?.confirmed;
+        if self.serial == 0 || self.visit.is_some() {
+            return Err(Error::Invalid);
+        }
+        if self.last_retry == Some(cursor) {
+            return Err(self.discard(Error::Exhausted));
+        }
+        self.last_retry = Some(cursor);
+        let until = Instant::now() + Duration::from_secs(5);
+        for delay in [0, 125, 250, 375, 750, 1500] {
+            let budget = until.saturating_duration_since(Instant::now());
+            let gate = self.stop.check()?;
+            let (mut gate, _) = self
+                .stop
+                .0
+                .changed
+                .wait_timeout_while(gate, Duration::from_millis(delay).min(budget), |g| {
+                    !g.revoked && !g.path_changed
+                })
+                .map_err(|_| Error::Revoked)?;
+            if gate.revoked {
+                return Err(Error::Revoked);
+            }
+            gate.path_changed = false;
+            drop(gate);
+            let budget = until.saturating_duration_since(Instant::now());
+            if budget.is_zero() {
+                break;
+            }
+            let attempt = open(budget);
+            drop(self.stop.check()?);
+            if Instant::now() >= until {
+                break;
+            }
+            let (channel, mean_setup) = match attempt {
+                Ok(fresh) => fresh,
+                Err(Error::Disconnected) => continue,
+                Err(reason) => return Err(self.discard(reason)),
+            };
+            let result = self
+                .connect_measured(channel, mean_setup)
+                .and_then(|format| {
+                    if Instant::now() >= until {
+                        return Err(Error::Exhausted);
+                    }
+                    self.stage().map(|batch| (format, batch))
+                });
+            match result {
+                Err(Error::Disconnected) => continue,
+                Err(reason) if self.visit.is_none() => return Err(reason),
+                Err(reason) => return Err(self.discard(reason)),
+                Ok(ready) if Instant::now() < until => return Ok(ready),
+                _ => break,
+            }
+        }
+        Err(self.discard(Error::Exhausted))
     }
 
     /// Probe each new peer independently before seeking to the last confirmed

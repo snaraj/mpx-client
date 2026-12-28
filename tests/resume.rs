@@ -448,3 +448,89 @@ fn setup_latency_budget_is_bounded_and_recomputed_on_every_visit() {
         assert_eq!(worker.stage().unwrap().unwrap().bytes(), expected);
     }
 }
+
+#[test]
+fn bounded_retry_resumes_the_same_selection_after_a_path_signal() {
+    let fixture = Fixture::new(44_100, 16, 88_200);
+    let (mut worker, stop) = Worker::new(fixture.selection());
+    assert_eq!(worker.recover(|_| panic!()).err(), Some(Error::Invalid));
+    worker.connect(fixture.peer(1, Fault::None)).unwrap();
+    assert_eq!(worker.recover(|_| panic!()).err(), Some(Error::Invalid));
+    let batch = worker.stage().unwrap().unwrap();
+    let mut output = vec![0; MAX_BYTES];
+    let ticket = worker.commit(&batch, &mut output[..batch.bytes()]).unwrap();
+    worker.confirm(&ticket, 1_337).unwrap();
+    worker.disconnect().unwrap();
+    let mut attempts = 0;
+    let (_, next) = worker
+        .recover(|budget| {
+            assert!(budget > Duration::ZERO && budget <= Duration::from_secs(5));
+            attempts += 1;
+            match attempts {
+                1 => {
+                    stop.path_changed();
+                    Err(Error::Disconnected)
+                }
+                2 => {
+                    stop.path_changed();
+                    Ok((
+                        fixture.peer(2, Fault::Abort(ErrorKind::TimedOut)),
+                        Duration::ZERO,
+                    ))
+                }
+                3 => Ok((fixture.peer(3, Fault::None), Duration::from_millis(125))),
+                _ => panic!(),
+            }
+        })
+        .unwrap();
+    assert_eq!(attempts, 3);
+    let next = next.unwrap();
+    assert_eq!(next.bytes(), 6 * 17_640);
+    let current = worker.commit(&next, &mut output[..next.bytes()]).unwrap();
+    assert_eq!(current.frames().start, 1_337);
+    let begin = 44 + 1_337 * 4;
+    assert_eq!(
+        &output[..next.bytes()],
+        &fixture.media[begin..begin + next.bytes()]
+    );
+    assert_eq!(worker.confirm(&ticket, 1_338), Err(Error::Invalid));
+    worker.disconnect().unwrap();
+    assert_eq!(worker.recover(|_| panic!()).err(), Some(Error::Exhausted));
+    assert_eq!(worker.stage().err(), Some(Error::Revoked));
+}
+
+#[test]
+fn withdrawal_denial_and_budget_exhaustion_end_automatic_recovery() {
+    let fixture = Fixture::new(44_100, 16, 44_100);
+    for reason in [
+        Error::Expired,
+        Error::Rejected,
+        Error::Revoked,
+        Error::Exhausted,
+    ] {
+        let (mut worker, stop) = Worker::new(fixture.selection());
+        worker.connect(fixture.peer(1, Fault::None)).unwrap();
+        worker.disconnect().unwrap();
+        let mut attempts = 0;
+        let error = worker
+            .recover(|_| {
+                attempts += 1;
+                match reason {
+                    Error::Expired => Err(reason),
+                    Error::Rejected => Ok((fixture.peer(1, Fault::None), Duration::ZERO)),
+                    Error::Revoked => {
+                        stop.revoke();
+                        Ok((fixture.peer(2, Fault::None), Duration::ZERO))
+                    }
+                    _ => {
+                        stop.path_changed();
+                        Err(Error::Disconnected)
+                    }
+                }
+            })
+            .err();
+        assert_eq!(error, Some(reason));
+        assert_eq!(attempts, if reason == Error::Exhausted { 6 } else { 1 });
+        assert_eq!(worker.recover(|_| panic!()).err(), Some(Error::Revoked));
+    }
+}
