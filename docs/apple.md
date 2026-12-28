@@ -261,6 +261,26 @@ In the original order, **Next track** can also fetch more results. While
 MPX checks a change, the controls stay in place and show the last track.
 Use **Stop and browse** on the mini player to end playback in this visit.
 
+### Make a playlist for this visit
+
+Choose **Playlists**, then **New playlist**. Enter a name and choose **Create**
+to open the track picker. To add more later, choose **Add tracks**. Each tap
+on a track adds one copy. The count beside a track
+shows how many times it appears. Use **Undo** to remove the latest addition.
+You can also press and hold a playable track, or use the add button in the
+player, to put it in a new or existing list.
+
+Tap a numbered row to play that occurrence. On hosts that allow track
+changes, the player follows the list in order, skips unavailable entries
+and stops at the end. Sorting the library leaves the list in place.
+Choose **Edit** to rename the list, move or remove a track or delete the
+list. Choose **Done** to save your changes.
+
+Lists stay in memory for this visit. Leaving the library, losing access
+or replacing the catalog clears them. They never sync to the server.
+If a track falls outside the loaded results, return to Tracks to find it
+or load more results when available.
+
 Closing the shelf or losing access retires this foreground session. The
 local library and queue stay separate. The standard launch still opens the
 offline shelf. Neither the observer test adapter nor a server address is
@@ -354,6 +374,14 @@ screen rendering and asynchronous disk writes. Use `--preview` on a Mac to
 produce offscreen SwiftUI views in `target/apple/` using synthetic display
 metadata. Inspect library, queue, details, compact help and accessibility layouts.
 These are macOS views. Typography, keyboard and VoiceOver need device checks.
+
+For a connected playlist check, use a synthetic library and a host that
+can change tracks. Capture the empty view, the picker after adding A, B,
+A, A, the numbered rows and the fourth occurrence in the player. Step
+back through the list. Verify the current marker after minimizing. Move a
+repeat, remove one copy and cancel an edit. Check both discard choices.
+Repeat at large text sizes. Refresh these captures after a change to the
+flow. Keep recordings and test results outside the source tree.
 
 With a paused duplicate selected, search for a title and open Help. Check
 the headings, scroll to **Continue listening**, then dismiss. Verify the

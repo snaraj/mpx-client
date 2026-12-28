@@ -15,6 +15,15 @@ struct ListenerRow: Identifiable, Sendable {
     var album: String { display(item.album) }
     var mime: String { item.mime }
     var playable: Bool { item.playable }
+    // For resolving a visit playlist after a verified page refresh. These
+    // fields never substitute for the current row UUID when selecting music.
+    struct PlaylistKey: Hashable {
+        fileprivate let track, version: String
+        fileprivate let order: UInt64
+    }
+    var playlistKey: PlaylistKey {
+        PlaylistKey(track: item.track, version: item.version, order: item.sequence)
+    }
     var displayOrder: UInt64 { item.sequence }
 
     func matches(_ format: Format) -> Bool {
@@ -49,6 +58,14 @@ struct ListenerPage: Sendable {
     fileprivate let firstEnd: UInt64?
     fileprivate let history: [UInt64]
     fileprivate let revision: Revision?
+
+    struct PlaylistScope: Equatable {
+        fileprivate let visit: UUID
+        fileprivate let revision: Revision
+    }
+    var playlistScope: PlaylistScope? {
+        revision.map { PlaylistScope(visit: visit, revision: $0) }
+    }
 
     fileprivate struct Revision: Equatable, Sendable {
         let catalog: String

@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Make temporary playlists in an approved Apple library. Add a title
+  from a row or the player, change the order and play repeated tracks.
+  Hosts that allow track changes can play through the list.
 - Read the next WAV range while the Apple player has a full audio queue
   to reduce stalls on slower connections.
 - Prevent a crash when pausing the Apple player before the first audio

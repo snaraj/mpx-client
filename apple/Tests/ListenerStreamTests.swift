@@ -188,6 +188,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
             guard release.wait(timeout: .now() + 5) == .success else { throw LocalError.file }
         }
         if holdPage && index == 4 && replies.count == 6 {
+            guard release.wait(timeout: .now() + 5) == .success else { throw LocalError.file }
             let fields = try JSONSerialization.jsonObject(with: request) as! [String: Any]
             precondition(fields["op"] as? String == "search" && fields["after"] == nil)
         }
@@ -902,6 +903,70 @@ enum ListenerStreamTests {
                   "PASS local FLAC preview unavailable, paused duplicate and shelf preserved")
     }
 
+    private static func playlists(_ original: ListenerPage, _ updated: ListenerPage, _ other: ListenerPage?) {
+        var book = VisitPlaylists()
+        book.update(original, connected: true)
+        precondition(book.matches(original))
+        let list = VisitPlaylists.Playlist(name: "  Night train  ")
+        book.save(list)
+        precondition(book.lists.first?.name == "Night train")
+        precondition(!book.accepts("night TRAIN") && !book.accepts("  ") && !book.accepts("a\u{202E}b"))
+        precondition(!book.accepts(String(repeating: "a", count: 193)))
+        let a = GalleryTrack(original.rows[6]), b = GalleryTrack(original.rows[7])
+        let ids = [a, b, a, a].compactMap { book.add($0, to: list.id) }
+        precondition(Set(ids).count == 4)
+        book.playing = ids[2]
+        book.selected = list.id
+        book.update(nil, connected: true)
+        precondition(!book.matches(nil))
+        book.update(updated, connected: true)
+        precondition(book.playing == ids[2] && book.selected == list.id && book.matches(updated))
+        // A refreshed page invalidates every old selection. A different
+        // sort and the repeated recording must leave the playlist intact.
+        let rows = Dictionary(uniqueKeysWithValues: updated.rows.reversed().map { ($0.playlistKey, GalleryTrack($0)) })
+        precondition(rows[a.key]?.id != a.id && rows[a.key]?.id == updated.rows[6].id)
+        var finished = book
+        finished.playing = ids[3]
+        precondition(finished.neighbor(of: ids[3], forward: true, rows: rows) == nil)
+        finished.endHandled = true
+        let fifth = finished.add(b, to: list.id)
+        let next = finished.neighbor(of: ids[3], forward: true, rows: rows)
+        precondition(fifth != nil && next?.id == fifth && finished.playing == ids[3])
+        precondition(!finished.continuing(.ended, hasNext: true))
+        finished.endHandled = false
+        precondition(finished.continuing(.ended, hasNext: true))
+        precondition(!finished.continuing(.paused, hasNext: true))
+        precondition(!finished.continuing(.ended, hasNext: false))
+        for i in ids.indices {
+            let next = book.neighbor(of: ids[i], forward: true, rows: rows)
+            let previous = book.neighbor(of: ids[i], forward: false, rows: rows)
+            precondition(next?.id == (i < 3 ? ids[i + 1] : nil))
+            precondition(previous?.id == (i > 0 ? ids[i - 1] : nil))
+        }
+        precondition(book.neighbor(of: ids[0], forward: true, rows: rows.filter { $0.key != b.key })?.id == ids[2])
+        precondition(book.neighbor(of: ids[1], forward: false, rows: [:]) == nil)
+        var edited = book.lists[0]
+        edited.name = "First light"
+        edited.entries.swapAt(2, 0)
+        book.save(edited)
+        precondition(book.playing == ids[2] && book.neighbor(of: ids[2], forward: false, rows: rows) == nil)
+        edited.entries.removeFirst()
+        book.save(edited)
+        precondition(book.playing == nil && book.lists[0].name == edited.name)
+        if let other {
+            var replaced = book
+            replaced.playing = ids[0]
+            replaced.update(other, connected: true)
+            precondition(replaced.lists.isEmpty && replaced.selected == nil && replaced.playing == nil)
+            precondition(replaced.matches(other) && !replaced.matches(updated))
+        }
+        var removed = book
+        removed.remove(list.id)
+        precondition(removed.lists.isEmpty && removed.selected == nil)
+        book.update(nil, connected: false)
+        precondition(book.lists.isEmpty && book.selected == nil && !book.matches(updated))
+    }
+
     static func run() async throws {
         try await localPreview()
         try await waveStart()
@@ -940,6 +1005,7 @@ enum ListenerStreamTests {
             default: precondition(!paged.active && player.page?.number == 1 && player.label == "Replacement")
             }
         }
+        var otherVisit: ListenerPage?
         for delayed in [true, false] {
             let channel = try StreamScript(19, holdPage: true, revisit: true)
             let sink = StreamOutput()
@@ -948,22 +1014,35 @@ enum ListenerStreamTests {
             let initial = shelf.page!, key = shelf.generation
             let advance = Task { await shelf.load(.next(initial), source: key, displayed: initial.id) }
             try await waitUntil { channel.requestCount == 4 }
+            var admitted = [Int]()
             if delayed {
-                await shelf.chooseVisible(initial.rows[0].id, source: key)
-                await shelf.chooseVisible(initial.rows[6].id, source: key)
-                precondition(sink.starts.isEmpty)
+                await shelf.chooseVisible(initial.rows[0].id, source: key) { admitted.append(0) }
+                await shelf.chooseVisible(initial.rows[6].id, source: key) { admitted.append(1) }
+                precondition(admitted == [0, 1] && sink.starts.isEmpty)
             }
             channel.release.signal()
-            await advance.value
-            if !delayed {
-                precondition(shelf.pages.count == 2)
-                await shelf.chooseVisible(initial.rows[6].id, source: UUID())
-                precondition(channel.requestCount == 4)
-                await shelf.chooseVisible(initial.rows[6].id, source: key)
+            let selection = Task {
+                await advance.value
+                if !delayed {
+                    precondition(shelf.pages.count == 2)
+                    await shelf.chooseVisible(initial.rows[6].id, source: UUID()) { admitted.append(8) }
+                    precondition(channel.requestCount == 4 && admitted.isEmpty)
+                    await shelf.chooseVisible(initial.rows[6].id, source: key) { admitted.append(1) }
+                }
             }
+            try await waitUntil { channel.requestCount == 5 }
+            // A second occurrence and an unrelated tap cannot replace the
+            // occurrence being verified during the earlier-page revisit.
+            await shelf.chooseVisible(initial.rows[6].id, source: key) { admitted.append(2) }
+            await shelf.chooseVisible(initial.rows[0].id, source: key) { admitted.append(3) }
+            precondition(admitted == (delayed ? [0, 1] : [1]) && sink.starts.isEmpty)
+            channel.release.signal()
+            await selection.value
             precondition(sink.starts == [0] && channel.requestCount == 7 && channel.offsets == [0])
             precondition(shelf.pages.count == 2 && shelf.stream?.recording.row.id == shelf.pages[0].rows[6].id)
             precondition(shelf.pages[0].id != initial.id && shelf.pages[1].rows.map(\.displayOrder) == [33])
+            playlists(initial, shelf.pages[0], otherVisit)
+            otherVisit = initial
             // An album can return on a later page. Feed keeps the original
             // sequence while Albums groups all its tracks together.
             let rows = shelf.pages.flatMap(\.rows).map(GalleryTrack.init)
