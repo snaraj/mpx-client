@@ -26,8 +26,13 @@ def output(*cmd):
     return subprocess.check_output(cmd, text=True).strip()
 
 
+# Compilers use every processor. Other gates on this Mac may be running tests that
+# must keep time, so builds only take what those leave.
+GENTLY = ("nice", "-n", "10")
+
+
 def cargo(command, *args):
-    subprocess.run(["cargo", command, "--locked", "--offline", *args], check=True)
+    subprocess.run([*(() if command == "test" else GENTLY), "cargo", command, "--locked", "--offline", *args], check=True)
 
 
 def source():
@@ -109,8 +114,8 @@ def test_app(case):
     target, sdk, entry = {"short": ("simulator", "iphonesimulator", "Trial"),
                           "background": ("device", "iphoneos", "BackgroundTrial"),
                           "offline": ("device", "iphoneos", "OfflineTrial")}[case]
-    result = subprocess.run(["apple/stage-test", case, target], capture_output=True,
-                            text=True, timeout=300)
+    result = subprocess.run([*GENTLY, "apple/stage-test", case, target], capture_output=True,
+                            text=True, timeout=600)
     if result.returncode:
         for line in result.stderr.splitlines():
             if "error:" in line:
@@ -148,15 +153,15 @@ def profiles():
 
 
 def mac_shell():
-    subprocess.run(["apple/build", "mac"], check=True)
+    subprocess.run([*GENTLY, "apple/build", "mac"], check=True)
     require(output("lipo", "-archs", "target/apple/MPX") == "arm64", "native Mac shell")
     print("Native shell", Path("target/apple/MPX").stat().st_size, "bytes")
 
 
 def ios_apps():
     for target, sdk in [("simulator", "iphonesimulator"), ("device", "iphoneos")]:
-        result = subprocess.run(["apple/build", target], text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=300)
+        result = subprocess.run([*GENTLY, "apple/build", target], text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=600)
         if result.returncode:
             for line in result.stdout.splitlines():
                 if "error:" in line:
@@ -209,7 +214,7 @@ def idle_cores(sample=0.2):
 def lanes():
     """Run each lane in its own process. Print its complete output in one piece.
 
-    A lane starts when two processors are idle or no other lane is running. On a
+    A lane starts when three processors are idle or no other lane is running. On a
     busy Mac the lanes so run one at a time and leave room for other work."""
     # Cargo rewrites this library on every call, so build it before anything links it.
     Path("target/apple").mkdir(parents=True, exist_ok=True)
@@ -218,7 +223,7 @@ def lanes():
 
     def lane(name):
         with door:
-            while running and not failed.is_set() and idle_cores() < 2:
+            while running and not failed.is_set() and idle_cores() < 3:
                 time.sleep(0.5)
             running.append(name)
         try:
@@ -375,7 +380,7 @@ def playback():
                     "CoreFoundation", "-framework", "Security", "-o", "target/apple/bridge"], check=True)
     subprocess.run(["target/apple/bridge"], check=True)
     # The compiler gets the time of an app build. The limit on the test only covers the test.
-    subprocess.run(["apple/build", "test", "--build"], check=True, timeout=300)
+    subprocess.run([*GENTLY, "apple/build", "test", "--build"], check=True, timeout=600)
     subprocess.run(["target/apple/native-test", "--output"], check=True, timeout=180)
     print("PASS mpx/playback", flush=True)
 
