@@ -52,8 +52,14 @@ struct GalleryTrack: Identifiable {
     let order: UInt64
     let title, artist, album, mime: String
     let playable: Bool
+    let key: ListenerRow.PlaylistKey
+    func matches(_ text: String) -> Bool {
+        text.isEmpty || title.localizedCaseInsensitiveContains(text) ||
+            artist.localizedCaseInsensitiveContains(text) || album.localizedCaseInsensitiveContains(text)
+    }
     let sleeve: UInt32
     init(_ row: ListenerRow) {
+        key = row.playlistKey
         id = row.id
         order = row.displayOrder
         title = row.title
@@ -176,8 +182,291 @@ private struct Sleeve: View {
     }
 }
 
+// Lists live only on this shelf. An occurrence is distinct even when the same
+// recording appears twice. Neither a playlist nor a display row grants playback.
+struct VisitPlaylists {
+    struct Entry: Identifiable {
+        let id = UUID()
+        let key: ListenerRow.PlaylistKey
+    }
+    struct Playlist: Identifiable {
+        let id = UUID()
+        var name: String
+        var entries = [Entry]()
+    }
+    typealias Position = (name: String, index: Int, count: Int)
+    var position: Position? {
+        guard let playing else { return nil }
+        for list in lists {
+            if let i = list.entries.firstIndex(where: { $0.id == playing }) {
+                return (list.name, i + 1, list.entries.count)
+            }
+        }
+        return nil
+    }
+
+    private(set) var lists = [Playlist]()
+    private var scope: ListenerPage.PlaylistScope?
+    var selected: UUID?
+    var playing: UUID?
+
+    mutating func update(_ page: ListenerPage?, connected: Bool) {
+        guard connected else { self = Self(); return }
+        // A pending or empty search has no revision. Never resolve entries
+        // until a current page positively identifies the same catalog again.
+        guard let next = page?.playlistScope else { return }
+        if next != scope { self = Self(); scope = next }
+    }
+
+    func matches(_ page: ListenerPage?) -> Bool {
+        scope != nil && scope == page?.playlistScope
+    }
+
+    func accepts(_ text: String, editing: UUID? = nil) -> Bool {
+        problem(text, editing: editing) == nil
+    }
+
+    func problem(_ text: String, editing: UUID?) -> String? {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return "Enter a playlist name." }
+        if name.utf8.count > 192 { return "Use a shorter playlist name." }
+        if name.unicodeScalars.contains(where: { $0.properties.isBidiControl || $0.properties.generalCategory == .control }) {
+            return "Remove line breaks or hidden control characters."
+        }
+        if lists.contains(where: { $0.id != editing && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+            return "You already have a playlist with this name."
+        }
+        return nil
+    }
+
+    mutating func save(_ list: Playlist) {
+        guard scope != nil, accepts(list.name, editing: list.id) else { return }
+        var copy = list
+        copy.name = list.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let i = lists.firstIndex(where: { $0.id == list.id }) {
+            let old = lists[i]
+            if let playing, old.entries.contains(where: { $0.id == playing }),
+               !copy.entries.contains(where: { $0.id == playing }) { self.playing = nil }
+            lists[i] = copy
+        } else {
+            lists.insert(copy, at: 0)
+        }
+    }
+
+    mutating func remove(_ id: UUID) {
+        guard let index = lists.firstIndex(where: { $0.id == id }) else { return }
+        if lists.remove(at: index).entries.contains(where: { $0.id == playing }) { playing = nil }
+        if selected == id { selected = nil }
+    }
+
+    @discardableResult mutating func add(_ row: GalleryTrack, to id: UUID) -> UUID? {
+        guard row.playable, let i = lists.firstIndex(where: { $0.id == id }) else { return nil }
+        let entry = Entry(key: row.key)
+        var list = lists.remove(at: i)
+        list.entries.append(entry)
+        lists.insert(list, at: 0)
+        return entry.id
+    }
+
+    // Use occurrence ID for position, then resolve against the current page.
+    // The player's own select/refresh path remains the sole playback authority.
+    func neighbor(of entry: UUID, forward: Bool, rows: [ListenerRow.PlaylistKey: GalleryTrack]) -> Entry? {
+        for list in lists {
+            guard var i = list.entries.firstIndex(where: { $0.id == entry }) else { continue }
+            while true {
+                i += forward ? 1 : -1
+                guard list.entries.indices.contains(i) else { return nil }
+                let item = list.entries[i]
+                if rows[item.key]?.playable == true { return item }
+            }
+        }
+        return nil
+    }
+}
+
+private struct PlaylistCover: View {
+    let sleeves: [UInt32]
+    var body: some View {
+        Group {
+            if sleeves.isEmpty {
+                ZStack {
+                    Rectangle().fill(ivory.opacity(0.075))
+                    Image(systemName: "music.note.list").font(.title2).foregroundStyle(mist)
+                }
+            } else if sleeves.count == 1 {
+                Sleeve(seed: sleeves[0])
+            } else {
+                VStack(spacing: 1) {
+                    ForEach(0..<2) { y in
+                        HStack(spacing: 1) {
+                            ForEach(0..<2) { x in
+                                Sleeve(seed: sleeves[(y * 2 + x + (sleeves.count == 2 ? y : 0)) % sleeves.count])
+                            }
+                        }
+                    }
+                }
+            }
+        }.aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 9))
+            .accessibilityHidden(true)
+    }
+}
+
+private struct PlaylistSheet: Identifiable {
+    enum Action {
+        case create(GalleryTrack?), edit(UUID), addTo(UUID), chooseList(GalleryTrack)
+    }
+    let id = UUID()
+    let source: UUID
+    let action: Action
+}
+
+private struct PlaylistEditor: View {
+    typealias Playlist = VisitPlaylists.Playlist
+    @Binding var book: VisitPlaylists
+    let rows: [ListenerRow.PlaylistKey: GalleryTrack]
+    let existing: Bool
+    @ViewState var draft: Playlist
+    let submit: (Playlist) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var confirming = false
+    @ViewState private var discarding = false
+    private var dirty: Bool {
+        guard let list = book.lists.first(where: { $0.id == draft.id }) else { return !draft.name.isEmpty }
+        return draft.name != list.name || !draft.entries.elementsEqual(list.entries) { $0.id == $1.id }
+    }
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Playlist name", text: $draft.name)
+                    .focused($typing).accessibilityIdentifier("listener.listName")
+                    .onSubmit {
+                        if valid { submit(draft) }
+                        else { typing = true }
+                    }
+                if !draft.name.isEmpty, let message = book.problem(draft.name, editing: draft.id) {
+                    Text(message).font(.callout).foregroundStyle(Color.accentColor)
+                        .accessibilityIdentifier("listener.nameProblem")
+                }
+            } footer: {
+                Text("Playlists last until you leave this library.")
+            }
+            if existing {
+                Section("Play order") {
+                    ForEach(Array(draft.entries.enumerated()), id: \.element.id) { index, entry in
+                        HStack {
+                            VStack(spacing: 3) {
+                                Text(String(index + 1)).font(.footnote.monospacedDigit())
+                                if book.playing == entry.id {
+                                    Image(systemName: "waveform").font(.caption)
+                                        .accessibilityLabel("Now playing")
+                                }
+                            }.frame(minWidth: 22).foregroundStyle(book.playing == entry.id ? Color.accentColor : mist)
+                            if let row = rows[entry.key] {
+                                VStack(alignment: .leading) {
+                                    Text(verbatim: row.title)
+                                    Text(verbatim: [row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(mist)
+                                }
+                            } else { Text("Outside loaded results").foregroundStyle(mist) }
+                            Spacer()
+                            Menu {
+                                Button("Move up") { move(entry, by: -1) }.disabled(entry.id == draft.entries.first?.id)
+                                Button("Move down") { move(entry, by: 1) }.disabled(entry.id == draft.entries.last?.id)
+                                Button("Remove", role: .destructive) { draft.entries.removeAll { $0.id == entry.id } }
+                            } label: {
+                                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                            }.accessibilityLabel("Options for track \(index + 1)")
+                                .accessibilityIdentifier("listener.entryOptions." + String(index + 1))
+                        }
+                    }.onMove { draft.entries.move(fromOffsets: $0, toOffset: $1) }
+                        .onDelete { draft.entries.remove(atOffsets: $0) }
+                }
+                Button("Delete playlist", role: .destructive) { confirming = true }
+                    .confirmationDialog("Delete this playlist?", isPresented: $confirming) {
+                        Button("Delete playlist", role: .destructive) { book.remove(draft.id); dismiss() }
+                    }
+            }
+        }.navigationTitle(existing ? "Edit playlist" : "New playlist")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if dirty { discarding = true } else { dismiss() }
+                    }.accessibilityIdentifier("listener.cancelEdit")
+                        .alert("Discard changes?", isPresented: $discarding) {
+                            Button("Discard changes", role: .destructive) { dismiss() }
+                            Button("Keep editing", role: .cancel) {}
+                        }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(existing ? "Done" : "Create") { submit(draft) }.disabled(!valid)
+                        .accessibilityIdentifier("listener.saveList")
+                }
+            }.onAppear { typing = !existing }
+            .interactiveDismissDisabled(dirty)
+    }
+
+    private var valid: Bool { book.accepts(draft.name, editing: draft.id) }
+    private func move(_ entry: VisitPlaylists.Entry, by offset: Int) {
+        guard let i = draft.entries.firstIndex(where: { $0.id == entry.id }),
+              draft.entries.indices.contains(i + offset) else { return }
+        draft.entries.swapAt(i, i + offset)
+    }
+}
+
+private struct PlaylistPicker: View {
+    let tracks: [GalleryTrack]
+    let selected: VisitPlaylists.Playlist?
+    let add: (GalleryTrack) -> Void
+    let more: (() -> Void)?
+    @ViewState private var search = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let rows = tracks.filter { $0.playable && $0.matches(search) }
+        let counts = Dictionary(grouping: selected?.entries ?? [], by: \.key).mapValues(\.count)
+        List {
+            if rows.isEmpty {
+                Text("No matches in loaded music. Try a library search in Tracks.").foregroundStyle(mist)
+            }
+            ForEach(rows) { row in
+                let n = counts[row.key, default: 0]
+                Button { add(row) } label: {
+                    HStack(spacing: 12) {
+                        Sleeve(seed: row.sleeve).frame(width: 48, height: 48)
+                            .clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: row.title).font(.body.weight(.medium))
+                            Text(verbatim: [row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.subheadline).foregroundStyle(mist)
+                        }.multilineTextAlignment(.leading)
+                        Spacer()
+                        VStack(spacing: 2) {
+                            Image(systemName: "plus").font(.subheadline).foregroundStyle(mist).accessibilityHidden(true)
+                            if n > 0 {
+                                Text("×\(n)").font(.caption).foregroundStyle(Color.accentColor)
+                                    .accessibilityLabel("Added \(n) times")
+                            }
+                        }
+                    }.padding(.vertical, 5).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityHint("Add this track to the playlist.")
+                    .accessibilityIdentifier("listener.add." + String(row.order))
+            }
+            if let more { Button("Load more tracks", action: more).frame(minHeight: 44) }
+        }.contentMargins(.bottom, 60, for: .scrollContent)
+            .searchable(text: $search, prompt: "Search loaded music")
+            .navigationTitle("Add tracks")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.accessibilityIdentifier("listener.doneAdding")
+                }
+            }
+    }
+}
+
 enum GalleryLayout: String, CaseIterable, Identifiable {
-    case feed = "Feed", albums = "Albums", artists = "Artists", tracks = "Tracks", matrix = "Matrix"
+    case feed = "Feed", albums = "Albums", artists = "Artists", tracks = "Tracks", playlists = "Playlists", matrix = "Matrix"
     var id: Self { self }
 }
 
@@ -205,6 +494,10 @@ struct ListenerShelf: View {
     @ViewState private var playableOnly = false
     @ViewState private var selectedGroup: GalleryGroup.Key?
     @ViewState private var expanded = false
+    @ViewState private var book = VisitPlaylists()
+    @ViewState private var sheet: PlaylistSheet?
+    @ViewState private var added: (list: UUID, entry: UUID, name: String)?
+    @ViewState private var listRows = [ListenerRow.PlaylistKey: GalleryTrack]()
     @ViewState private var tracks = [GalleryTrack]()
     @ViewState private var albums = [GalleryGroup]()
     @ViewState private var artists = [GalleryGroup]()
@@ -215,7 +508,15 @@ struct ListenerShelf: View {
     @AppStorage("MPX.gallery.compact") private var compactArt = false
     // Keep only the outgoing display details during a switch. Never retain
     // the stream, recording or authority in view state.
-    @ViewState private var outgoing: (source: UUID, track: GalleryTrack, format: Format, elapsed: Double)?
+    private struct Outgoing {
+        let source: UUID
+        let track: GalleryTrack
+        let format: Format
+        let elapsed: Double
+        let position: VisitPlaylists.Position?
+        let next: UUID?
+    }
+    @ViewState private var outgoing: Outgoing?
     private var replacing: Bool { outgoing?.source == source && player.connected }
     @ViewState private var localSearch = false
     @ViewState private var scrollAnchor: UInt64?
@@ -237,17 +538,20 @@ struct ListenerShelf: View {
                 library.opacity(expanded ? 0 : 1)
                     .accessibilityHidden(expanded).allowsHitTesting(!expanded)
                 if expanded {
-                    if let stream = player.stream {
-                        GalleryPlayback(player: player, row: GalleryTrack(stream.recording.row),
-                                        format: stream.format, tint: tint, steps: steps(for: stream))
-                            .id(stream.recording.row.id)
-                    } else if replacing, let outgoing {
+                    if replacing, let outgoing {
                         GalleryPlayback(player: player, row: outgoing.track, format: outgoing.format,
-                                        tint: tint, steps: GallerySteps(), lastPosition: outgoing.elapsed)
+                                        tint: tint, steps: GallerySteps(),
+                                        listPosition: availableLists ? outgoing.position : nil, lastPosition: outgoing.elapsed)
+                    } else if let stream = player.stream {
+                        GalleryPlayback(player: player, row: GalleryTrack(stream.recording.row),
+                                        format: stream.format, tint: tint, steps: steps(for: stream),
+                                        listPosition: availableLists ? book.position : nil)
+                            .id(stream.recording.row.id)
                     }
                 }
             }
             if !expanded {
+                if sheet == nil { addition }
                 if let stream = player.stream { mini(stream) }
                 else if replacing, let outgoing {
                     HStack {
@@ -261,12 +565,14 @@ struct ListenerShelf: View {
         }.frame(maxWidth: 780, maxHeight: .infinity)
             .frame(maxWidth: .infinity).foregroundStyle(ivory).tint(tint)
             .background(midnight.ignoresSafeArea()).preferredColorScheme(.dark)
+            .sheet(item: $sheet) { playlistSheet($0).dynamicTypeSize(type) }
             .sheet(isPresented: $showingOptions, onDismiss: {
                 if pendingForget { pendingForget = false; forget?() }
             }) { options }
             .onChange(of: player.pages.map(\.id), initial: true) { rebuild(append: true) }
             .onChange(of: layout) {
                 selectedGroup = nil
+                book.selected = nil
                 rebuild()
                 unfilteredAnchor = nil
                 scrollAnchor = nil
@@ -274,6 +580,10 @@ struct ListenerShelf: View {
                 listKey = UUID()
             }
             .onChange(of: source) {
+                book = VisitPlaylists()
+                sheet = nil
+                added = nil
+                listRows.removeAll()
                 draft = ""
                 searching = false
                 selectedGroup = nil
@@ -294,6 +604,7 @@ struct ListenerShelf: View {
                     searching = false
                     draft = query
                 }
+                if player.stream == nil && !replacing { book.playing = nil }
                 if player.stream == nil && !replacing && localSearch {
                     localSearch = false
                     draft = query
@@ -301,9 +612,15 @@ struct ListenerShelf: View {
                 }
                 if !replacing { expanded = player.stream != nil }
                 if player.stream != nil {
+                    if replacing { book.playing = outgoing?.next }
                     outgoing = nil
                     focused = false
                 }
+            }
+            .onChange(of: player.phase) {
+                guard player.phase == .ended, scene == .active, availableLists, book.playing != nil,
+                      !replacing, let stream = player.stream else { return }
+                steps(for: stream)?.next?()
             }
             .onChange(of: playableOnly) { rebuild() }
             .onChange(of: sorted) { rebuild() }
@@ -319,6 +636,11 @@ struct ListenerShelf: View {
 
     private func rebuild(append: Bool = false) {
         let pages = player.pages
+        if !book.matches(pages.last) {
+            added = nil
+            sheet = nil
+        }
+        book.update(pages.last, connected: player.connected)
         let canAppend = append && !sorted && source == displayedSource &&
             pages.count == renderedPages.count + 1 && pages.dropLast().map(\.id) == renderedPages
         var visible = canAppend ? tracks : []
@@ -327,6 +649,9 @@ struct ListenerShelf: View {
         }
         renderedPages = pages.map(\.id)
         displayedSource = source
+        if !book.lists.isEmpty || sheet != nil {
+            listRows = Dictionary(visible.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        } else { listRows.removeAll() }
         if playableOnly { visible.removeAll { !$0.playable } }
         if sorted { visible.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending } }
         tracks = visible
@@ -374,10 +699,17 @@ struct ListenerShelf: View {
                 } label: { symbol("xmark") }.accessibilityLabel("Clear search")
                     .disabled(!localSearch && player.phase != .results)
             } else {
+                let confirming = expanded && sheet == nil && additionIndex != nil
                 Text(expanded ? "Now playing" : "Library").font(.title2.weight(.bold))
                     .accessibilityAddTraits(.isHeader).lineLimit(2)
-                Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .opacity(confirming ? 0 : 1).accessibilityHidden(confirming)
+                    .overlay(alignment: .leading) { if confirming { addition } }
                 if expanded {
+                    if availableLists, let playing, !replacing {
+                        Button { addAction(playing) } label: { symbol("text.badge.plus") }
+                            .accessibilityLabel("Add to playlist").accessibilityIdentifier("listener.addPlaying")
+                    }
                     Button { expanded = false } label: { symbol("chevron.down") }
                         .accessibilityLabel("Minimize player").accessibilityIdentifier("listener.minimize")
                 } else {
@@ -459,8 +791,18 @@ struct ListenerShelf: View {
 
     private var library: some View {
         VStack(spacing: 0) {
-            tabs
-            if playableOnly || sorted {
+            if layout == .playlists, !searching, availableLists,
+               let list = book.lists.first(where: { $0.id == book.selected }) {
+                HStack {
+                    Button { book.selected = nil } label: {
+                        Label("Playlists", systemImage: "chevron.left").frame(minHeight: 44).contentShape(Rectangle())
+                    }.accessibilityIdentifier("listener.listsBack")
+                    Spacer()
+                    Button { present(.edit(list.id)) } label: { Text("Edit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+                        .accessibilityIdentifier("listener.editList")
+                }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 20)
+            } else { tabs }
+            if (playableOnly || sorted) && (layout != .playlists || searching) {
                 Button {
                     sorted = false
                     playableOnly = false
@@ -480,11 +822,7 @@ struct ListenerShelf: View {
 
     private var loadedMatches: [GalleryTrack] {
         guard ListenerCatalog.accepts(draft) else { return [] }
-        return draft.isEmpty ? tracks : tracks.filter {
-            $0.title.localizedCaseInsensitiveContains(draft) ||
-                $0.artist.localizedCaseInsensitiveContains(draft) ||
-                $0.album.localizedCaseInsensitiveContains(draft)
-        }
+        return draft.isEmpty ? tracks : tracks.filter { $0.matches(draft) }
     }
 
     private var loadedResults: some View {
@@ -531,7 +869,7 @@ struct ListenerShelf: View {
                             .foregroundStyle(mist).padding(.vertical, 24)
                     }
                     content.disabled(queryChanged || player.phase == .preparing || replacing)
-                    if let tail = player.pages.last, tail.hasNext, player.stream == nil, !replacing, !queryChanged, restore == nil {
+                    if layout != .playlists || searching, let tail = player.pages.last, tail.hasNext, player.stream == nil, !replacing, !queryChanged, restore == nil {
                         if tail.number < 66 {
                             Color.clear.frame(height: 20).id(tail.id)
                                 .onAppear { advance(tail) }
@@ -562,6 +900,217 @@ struct ListenerShelf: View {
         Task { await player.load(.next(tail), source: key, displayed: tail.id) }
     }
 
+    private var availableLists: Bool {
+        player.connected && source == displayedSource && book.matches(player.pages.last)
+    }
+
+    private func present(_ action: PlaylistSheet.Action) {
+        guard availableLists, !replacing else { return }
+        focused = false
+        added = nil
+        if listRows.isEmpty {
+            listRows = Dictionary(tracks.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        sheet = PlaylistSheet(source: source, action: action)
+    }
+
+    private func cover(_ list: VisitPlaylists.Playlist) -> some View {
+        var seeds = [UInt32]()
+        for entry in list.entries {
+            if let seed = listRows[entry.key]?.sleeve, !seeds.contains(seed) { seeds.append(seed) }
+            if seeds.count == 4 { break }
+        }
+        return PlaylistCover(sleeves: seeds)
+    }
+
+    private func summary(_ list: VisitPlaylists.Playlist, adding: Bool = false) -> some View {
+        HStack(spacing: 15) {
+            cover(list).frame(width: 68, height: 68)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: list.name).font(.system(.title3, design: .serif, weight: .semibold)).foregroundStyle(ivory)
+                Text(count(list)).font(.subheadline).foregroundStyle(mist)
+            }.multilineTextAlignment(.leading)
+            Spacer()
+            Image(systemName: adding ? "plus" : "chevron.right").font(.footnote).foregroundStyle(mist)
+        }.padding(.vertical, 10).contentShape(Rectangle())
+    }
+
+    private func count(_ list: VisitPlaylists.Playlist) -> String {
+        list.entries.count == 1 ? "1 track" : "\(list.entries.count) tracks"
+    }
+
+    private var playlistSamples: [UInt32] {
+        var samples = [UInt32]()
+        for track in tracks {
+            if !samples.contains(track.sleeve) { samples.append(track.sleeve) }
+            if samples.count == 3 { break }
+        }
+        return samples
+    }
+
+    private var loadMore: (() -> Void)? {
+        guard let tail = player.pages.last, tail.hasNext, tail.number < 66, player.stream == nil,
+              player.phase == .results, !queryChanged, !replacing else { return nil }
+        return { advance(tail) }
+    }
+
+    @ViewBuilder private var playlistContent: some View {
+        if let list = book.lists.first(where: { $0.id == book.selected }) {
+            HStack(spacing: 16) {
+                if !type.isAccessibilitySize { cover(list).frame(width: 90, height: 90) }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: list.name).font(.system(.title, design: .serif, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text(count(list)).font(.subheadline).foregroundStyle(mist)
+                }
+                Spacer(minLength: 0)
+            }.padding(.vertical, 10)
+            Button { present(.addTo(list.id)) } label: {
+                Label("Add tracks", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.addTracks")
+            if list.entries.contains(where: { listRows[$0.key] == nil }) {
+                Text("Some tracks are outside the loaded results. Search in Tracks to find them.")
+                    .font(.callout).foregroundStyle(mist)
+                if let loadMore { Button("Load more tracks", action: loadMore).frame(minHeight: 44) }
+            }
+            ForEach(Array(list.entries.enumerated()), id: \.element.id) { index, entry in
+                if let track = listRows[entry.key] {
+                    recording(track, detail: true, entry: entry, number: index + 1)
+                } else {
+                    Text("\(index + 1)  Outside loaded results").font(.subheadline)
+                        .foregroundStyle(mist).frame(minHeight: 56)
+                }
+            }
+        } else {
+            if book.lists.isEmpty {
+                if !type.isAccessibilitySize {
+                    HStack(spacing: -15) {
+                        ForEach(Array(playlistSamples.enumerated()), id: \.offset) { i, seed in
+                            Sleeve(seed: seed).clipShape(RoundedRectangle(cornerRadius: 8))
+                                .shadow(color: .black.opacity(0.36), radius: 6, y: 3)
+                                .rotationEffect(.degrees(Double(i - 1) * 7))
+                        }
+                    }.frame(maxWidth: 390).padding(.horizontal, 16)
+                        .padding(.vertical, 24).accessibilityHidden(true)
+                }
+                Text("Your playlists").font(.system(.title, design: .serif, weight: .semibold))
+                    .padding(.top, 20).accessibilityAddTraits(.isHeader)
+            }
+            Text("Playlists last until you leave this library.").font(.callout).foregroundStyle(mist)
+                .padding(.vertical, 8)
+            Button { present(.create(nil)) } label: {
+                Label("New playlist", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.newList")
+            ForEach(book.lists) { list in
+                Button { book.selected = list.id } label: { summary(list) }
+                    .buttonStyle(TrackStyle()).accessibilityIdentifier("listener.list")
+            }
+        }
+    }
+
+    private func add(_ row: GalleryTrack, to target: UUID) {
+        guard availableLists, !replacing, let current = listRows[row.key], current.id == row.id,
+              let id = book.add(current, to: target) else { return }
+        guard let list = book.lists.first else { return }
+        let message = "Added “\(row.title)” to \(list.name) at position \(list.entries.count)"
+        added = (target, id, message)
+        AccessibilityNotification.Announcement(message).post()
+    }
+
+    private func addAction(_ row: GalleryTrack) {
+        present(book.lists.isEmpty ? .create(row) : .chooseList(row))
+    }
+
+    @ViewBuilder private func playlistSheet(_ item: PlaylistSheet) -> some View {
+        if availableLists, item.source == source {
+            NavigationStack {
+                switch item.action {
+                case .edit(let id):
+                    if let list = book.lists.first(where: { $0.id == id }) {
+                        PlaylistEditor(book: $book, rows: listRows, existing: true, draft: list) { updated in
+                            guard availableLists, source == item.source else { return }
+                            book.save(updated)
+                            sheet = nil
+                        }
+                    }
+                case .create(let track):
+                    PlaylistEditor(book: $book, rows: listRows, existing: false, draft: .init(name: "")) { list in
+                        guard availableLists, source == item.source else { return }
+                        book.save(list)
+                        if let track {
+                            add(track, to: list.id)
+                            sheet = nil
+                        } else {
+                            book.selected = list.id
+                            present(.addTo(list.id))
+                        }
+                    }
+                case .chooseList(let track):
+                    List {
+                        Text(verbatim: track.title).font(.headline)
+                        ForEach(book.lists) { list in
+                            Button {
+                                add(track, to: list.id)
+                                sheet = nil
+                            } label: { summary(list, adding: true) }.accessibilityIdentifier("listener.targetList")
+                        }
+                        Button { present(.create(track)) } label: { Label("New playlist", systemImage: "plus") }
+                    }.navigationTitle("Add to playlist").toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { sheet = nil } }
+                    }
+                case .addTo(let id):
+                    PlaylistPicker(tracks: tracks, selected: book.lists.first { $0.id == id },
+                                   add: { add($0, to: id) }, more: loadMore)
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            if added?.list == id { addition }
+                        }
+                }
+            }.preferredColorScheme(.dark).tint(tint)
+            #if os(macOS)
+            .frame(minWidth: 380, minHeight: 460)
+            #endif
+        }
+    }
+
+    private var additionIndex: Int? {
+        guard let added, availableLists,
+              let list = book.lists.first(where: { $0.id == added.list }) else { return nil }
+        return list.entries.firstIndex(where: { $0.id == added.entry })
+    }
+
+    @ViewBuilder private var addition: some View {
+        if let added, let index = additionIndex {
+            let inline = expanded && sheet == nil
+            HStack(spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    if !inline { Text(verbatim: added.name).lineLimit(1).fixedSize() }
+                    Text("Added at \(index + 1)").lineLimit(1).fixedSize()
+                    Image(systemName: "checkmark")
+                }.accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: added.name))
+                if !inline { Spacer(minLength: 0) }
+                Button {
+                    if var list = book.lists.first(where: { $0.id == added.list }) {
+                        list.entries.removeAll { $0.id == added.entry }
+                        book.save(list)
+                    }
+                    self.added = nil
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Text("Undo").lineLimit(1).fixedSize()
+                        Image(systemName: "arrow.uturn.backward")
+                    }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.foregroundStyle(tint).layoutPriority(1).accessibilityLabel("Undo")
+                    .accessibilityIdentifier("listener.undoAdd")
+            }.font(.subheadline.weight(.semibold)).padding(.horizontal, inline ? 0 : 18)
+                .background(midnight).overlay(alignment: .top) { if !inline { Divider() } }
+                .task(id: added.entry) {
+                    guard sheet == nil else { return }
+                    do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                    if self.added?.entry == added.entry { self.added = nil }
+                }
+        }
+    }
+
     @ViewBuilder private var content: some View {
         if let selectedGroup, let group = (layout == .artists ? artists : albums).first(where: { $0.key == selectedGroup }) {
             Button { self.selectedGroup = nil } label: {
@@ -572,6 +1121,10 @@ struct ListenerShelf: View {
             switch layout {
             case .feed:
                 ForEach(albums) { group in release(group, artist: false) }
+            case .playlists:
+                if searching {
+                    ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
+                } else if availableLists { playlistContent }
             case .tracks:
                 ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
             case .artists:
@@ -635,6 +1188,24 @@ struct ListenerShelf: View {
 
     private func steps(for stream: ListenerStream) -> GallerySteps? {
         guard switchTrack != nil, displayedSource == source else { return nil }
+        if let entry = book.playing {
+            var actions = GallerySteps()
+            guard availableLists else { return actions }
+            let key = source
+            let current = stream.recording.row.id
+            func step(_ forward: Bool) -> (() -> Void)? {
+                guard let next = book.neighbor(of: entry, forward: forward, rows: listRows),
+                      let row = listRows[next.key] else { return nil }
+                return {
+                    guard source == key, playing?.id == current, book.playing == entry,
+                          book.neighbor(of: entry, forward: forward, rows: listRows)?.id == next.id else { return }
+                    replace(with: row.id, source: key, current: current, entry: next.id)
+                }
+            }
+            actions.previous = step(false)
+            actions.next = step(true)
+            return actions
+        }
         let sequence: [GalleryTrack]
         if localSearch { sequence = loadedMatches }
         else if let selectedGroup {
@@ -656,10 +1227,19 @@ struct ListenerShelf: View {
         return actions
     }
 
-    private func replace(with target: UUID?, source key: UUID, current id: UUID) {
+    private func replace(with target: UUID?, source key: UUID, current id: UUID, entry: UUID? = nil) {
         guard !replacing, source == key, let playing, playing.id == id,
               let format = player.stream?.format else { return }
-        outgoing = (key, playing, format, player.position)
+        if target == id {
+            book.playing = entry
+            player.seek(0, selection: id)
+            if player.phase == .paused { player.play() }
+            return
+        }
+        // Publish the next occurrence only with its verified stream. Keep the
+        // outgoing title, position and time together through the whole change.
+        outgoing = Outgoing(source: key, track: playing, format: format, elapsed: player.position,
+                            position: book.position, next: entry)
         Task {
             guard source == key else { return }
             if let target { await switchTrack?(target, key, id) }
@@ -668,6 +1248,7 @@ struct ListenerShelf: View {
             // A refused switch or an exhausted search has no new stream event.
             guard source == key else { return }
             if player.stream == nil || player.stream?.recording.row.id == id {
+                if player.stream == nil { book.playing = nil }
                 outgoing = nil
                 if player.stream == nil {
                     expanded = false
@@ -679,19 +1260,41 @@ struct ListenerShelf: View {
         }
     }
 
-    private func recording(_ row: GalleryTrack, detail: Bool) -> some View {
-        let current = playing?.id == row.id
+    private func recording(_ row: GalleryTrack, detail: Bool,
+                           entry: VisitPlaylists.Entry? = nil, number: Int? = nil) -> some View {
+        let current = playing?.id == row.id && (entry == nil || entry?.id == book.playing)
         let key = source
         return Button {
+            guard source == key, !replacing else { return }
+            if let entry {
+                guard availableLists, listRows[entry.key]?.id == row.id,
+                      book.lists.contains(where: { $0.entries.contains { $0.id == entry.id } }) else { return }
+            }
             if current { expanded = true; return }
             if let previous = player.stream?.recording.row.id {
-                replace(with: row.id, source: key, current: previous)
-            } else if !replacing {
-                Task { await player.chooseVisible(row.id, source: key) }
+                replace(with: row.id, source: key, current: previous, entry: entry?.id)
+            } else {
+                Task {
+                    guard key == source, player.stream == nil, !replacing,
+                          player.phase == .results || player.phase == .browsing else { return }
+                    book.playing = entry?.id
+                    await player.chooseVisible(row.id, source: key)
+                }
             }
         } label: {
             HStack(spacing: 12) {
-                if detail { art(row).frame(width: 46).accessibilityHidden(true) }
+                if let number {
+                    Text(String(number)).font(.footnote.monospacedDigit()).foregroundStyle(current ? tint : mist)
+                        .frame(minWidth: 17)
+                }
+                if detail {
+                    art(row).frame(width: 46).overlay {
+                        if current && number != nil && type.isAccessibilitySize {
+                            Image(systemName: "waveform").font(.system(size: 18)).padding(6)
+                                .foregroundStyle(ivory).background(midnight.opacity(0.85), in: Circle())
+                        }
+                    }.accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: row.title).font(.body.weight(.medium)).foregroundStyle(current ? tint : ivory)
                     if detail {
@@ -701,14 +1304,24 @@ struct ListenerShelf: View {
                     if !row.playable { Text("Unsupported format · \(row.mime)").font(.caption).foregroundStyle(mist) }
                 }.multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
-                if current { Image(systemName: "waveform").foregroundStyle(tint) }
+                if current && (number == nil || !type.isAccessibilitySize) {
+                    Image(systemName: "waveform").foregroundStyle(tint)
+                }
             }.padding(.vertical, 10).frame(minHeight: 49).contentShape(Rectangle())
                 .overlay(alignment: .bottom) { Rectangle().fill(mist.opacity(0.22)).frame(height: 0.5) }
         }.buttonStyle(TrackStyle())
             .disabled(!row.playable || (player.stream != nil && !current && switchTrack == nil))
-            .accessibilityLabel(Text(verbatim: (current ? "Now playing " : row.playable ? "Play " : "Unavailable ") +
+            .contextMenu {
+                if row.playable && availableLists { Button("Add to playlist") { addAction(row) } }
+            }
+            .accessibilityActions {
+                if row.playable && availableLists { Button("Add to playlist") { addAction(row) } }
+            }
+            .accessibilityLabel(Text(verbatim: (number.map { "Track \($0), " } ?? "") +
+                (current ? "Now playing " : row.playable ? "Play " : "Unavailable ") +
                 [row.title, row.artist, row.album].filter { !$0.isEmpty }.joined(separator: ", ")))
-            .accessibilityIdentifier((layout == .tracks ? "listener.track." : "listener.play.") + String(row.order))
+            .accessibilityIdentifier(number.map { "listener.entry." + String($0) } ??
+                ((layout == .tracks ? "listener.track." : "listener.play.") + String(row.order)))
     }
 
     // Keep unsupported-format explanations legible when the action is disabled.
@@ -743,7 +1356,7 @@ struct ListenerShelf: View {
                 symbol(player.active ? "pause.fill" : "play.fill")
             }.accessibilityLabel(player.active ? "Pause" : "Play")
             if let returnToResults {
-                Button { Task { await returnToResults() } } label: { symbol("xmark") }
+                Button { book.playing = nil; Task { await returnToResults() } } label: { symbol("xmark") }
                     .accessibilityLabel("Stop and browse").disabled(player.phase == .preparing)
             }
         }.buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 8)
@@ -827,11 +1440,15 @@ private struct GalleryPlayback: View {
     let format: Format
     let tint: Color
     let steps: GallerySteps?
+    var listPosition: VisitPlaylists.Position?
     var lastPosition: Double?
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var input = SeekInput()
-    private var current: Bool { player.stream?.recording.row.id == row.id }
+    @ViewState private var waiting = false
+    private var current: Bool { lastPosition == nil && player.stream?.recording.row.id == row.id }
+    private var continuing: Bool { listPosition != nil && player.phase == .ended && steps?.next != nil }
+    private var holding: Bool { continuing || (!current && !waiting && listPosition != nil) }
     private var elapsed: Double { lastPosition ?? input.preview ?? player.position }
 
     var body: some View {
@@ -841,6 +1458,13 @@ private struct GalleryPlayback: View {
                 let width = min(440, max(96, box.size.height - reserve))
                 ScrollView {
                     GalleryTitle(track: row, artWidth: width)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let listPosition, !type.isAccessibilitySize {
+                        Text(verbatim: "\(listPosition.name) · \(listPosition.index) of \(listPosition.count)")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .lineLimit(2).font(.subheadline.weight(.medium)).foregroundStyle(tint)
+                            .accessibilityIdentifier("listener.playOrder")
+                    }
                 }
             }
             VStack(alignment: .leading, spacing: 14) {
@@ -860,8 +1484,15 @@ private struct GalleryPlayback: View {
                     HStack {
                         Text(clock(elapsed))
                         Spacer()
-                        if current {
-                            Text(player.phase.rawValue).accessibilityIdentifier("listener.status")
+                        if current || holding {
+                            let status = holding ? "Playing" : player.phase.rawValue
+                            if let listPosition, type.isAccessibilitySize {
+                                Text("\(listPosition.index) of \(listPosition.count)").foregroundStyle(tint)
+                                    .accessibilityLabel(Text(verbatim: "\(status), \(listPosition.name), \(listPosition.index) of \(listPosition.count)"))
+                                    .accessibilityIdentifier("listener.playOrder")
+                            } else {
+                                Text(status).accessibilityIdentifier("listener.status")
+                            }
                         } else if !type.isAccessibilitySize {
                             ChangingTrack().accessibilityHidden(true)
                         }
@@ -881,8 +1512,8 @@ private struct GalleryPlayback: View {
                     } label: {
                         ZStack {
                             Circle().fill(tint)
-                            if current {
-                                Image(systemName: player.active ? "pause.fill" : "play.fill")
+                            if current || !waiting {
+                                Image(systemName: player.active || holding ? "pause.fill" : "play.fill")
                             } else if reduced {
                                 Image(systemName: "hourglass")
                             } else {
@@ -902,7 +1533,7 @@ private struct GalleryPlayback: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         let rate = (Double(format.rate) / 1000).formatted(.number.precision(.fractionLength(0...3)))
-                        Text("\(format.bits)-bit PCM · \(rate) kHz · \(format.channels == 1 ? "Mono" : "Stereo")")
+                        Text("\(format.bits)-bit PCM · \(rate)\u{00A0}kHz · \(format.channels == 1 ? "Mono" : "Stereo")")
                         // Reserve the output line while the old route is being retired.
                         Text(verbatim: player.route ?? " ").lineLimit(1)
                             .accessibilityHidden(player.route == nil)
@@ -911,7 +1542,13 @@ private struct GalleryPlayback: View {
                     GalleryRoutePicker().frame(width: 48, height: 48)
                         .accessibilityLabel("AirPlay").accessibilityIdentifier("listener.airplay")
                 }
-            }.disabled(!current).allowsHitTesting(current)
+            }.disabled(!current || continuing).allowsHitTesting(current && !continuing)
+                .task(id: current) {
+                    waiting = false
+                    guard !current else { return }
+                    do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+                    waiting = true
+                }
         }.frame(maxWidth: 440).padding(.horizontal, 28).padding(.bottom, 12).frame(maxWidth: .infinity)
     }
 
