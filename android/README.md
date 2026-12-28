@@ -19,6 +19,21 @@ playback updates schedule asynchronous saves. A failed save leaves the
 last successfully written state as the recovery point. The interface
 does not save the current tab or filter.
 
+## Playback diagnostics
+
+Open **Settings → Developer mode → Turn on**. Press Play once, then
+return to **Settings** to review the latest attempt. **Copy** puts
+the displayed JSON Lines on your clipboard. Clipboard contents may
+sync. Share them only if you choose. **Clear** discards the report.
+**Turn off** clears the report and stops capture.
+
+The foreground player keeps one attempt of up to 12 fixed events for
+five minutes. Starting another replaces the snapshot. Leaving the app
+disables capture. The player records file access, preparation, focus
+rejection, start, pause, failure and completion when observed. Media
+and device names, paths and error messages stay out of the report.
+Playback completion alone cannot confirm audible sound.
+
 ## Offline build
 
 Use a local JDK 21, Android SDK Platform 35 and Build Tools 35.0.0. Set

@@ -116,7 +116,8 @@ struct DiagnosticsView: View {
                 ForEach(options, id: \.self) { Text("Attempt \($0)").tag($0) }
             }.pickerStyle(.menu)
             if let last = rows.last {
-                Text(last.label).font(.headline).accessibilityAddTraits(.isHeader)
+                let fault = rows.first { $0.op == last.op && $0.result.failed }
+                Text((fault ?? last).explanation).font(.headline).accessibilityAddTraits(.isHeader)
                 Text("Preview includes all events for the selected attempt or window. Filters only change the list.")
                     .font(.callout)
                 Button("Preview report") {

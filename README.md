@@ -91,7 +91,8 @@ and switch on **Developer mode**. Reproduce the problem, then return to
 **Diagnostics** to inspect or share one attempt. On Mac and Windows,
 the [command-line player](docs/renderer.md#one-playback-report) can
 produce a report for one local WAV. These features are off by default.
-The browser and Android players do not collect these reports.
+In the [browser player](browser/README.md#diagnostics), open **Help → Settings**.
+On [Android](android/README.md#playback-diagnostics), choose **Settings → Developer mode**.
 
 ## Reporting problems
 

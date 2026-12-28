@@ -145,7 +145,8 @@ final class ListenerPlayer {
               rows.contains(where: { $0.id == row.id }) else { return }
         let key = generation
         attempt = PlaybackJournal.shared.begin()
-        attempt?.record(.prepare, .pending)
+        var stage = PlaybackStage.prepare
+        attempt?.record(stage, .pending)
         phase = .preparing
         page = nil
         self.catalog = nil
@@ -158,7 +159,8 @@ final class ListenerPlayer {
                 guard generation == key, recording.active else { throw LocalError.file }
                 try Task.checkCancellation()
                 attempt?.record(.prepare)
-                attempt?.record(.probe, .pending)
+                stage = .probe
+                attempt?.record(stage, .pending)
                 let measure = attempt == nil ? nil : source as? ListenerTransport
                 measure?.measureFirstRange()
                 defer {
@@ -174,7 +176,10 @@ final class ListenerPlayer {
             self.stream = stream
             play()
         } catch {
-            if generation == key { stop(.failed) }
+            if generation == key {
+                attempt?.record(stage, error is CancellationError ? .cancelled : .failed)
+                stop(.failed)
+            }
         }
     }
 

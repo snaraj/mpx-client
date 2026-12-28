@@ -12,7 +12,6 @@ enum PlaybackStage: String, Sendable {
     case drain = "output.drain", low = "queue.low", empty = "queue.empty"
     case engine = "output.engine", alreadyPlaying = "play.in_progress"
 
-    var group: String { String(rawValue.prefix { $0 != "." }) }
 }
 
 enum PlaybackResult: String, Sendable {
@@ -43,6 +42,33 @@ struct PlaybackRecord: Identifiable, Sendable {
         if let queued { text += " · \(queued) queued" }
         if let duration { text += " · \(duration) ms wait" }
         return text
+    }
+
+    var explanation: String {
+        if result.failed {
+            switch stage {
+            case .catalog: return "The library request failed."
+            case .prepare: return "The selected recording could not be prepared."
+            case .probe: return "The player could not read or validate the stream format."
+            case .session: return "The listening session became unavailable."
+            case .open: return "The player could not open the input."
+            case .read, .refill: return "Reading or decoding the next block failed."
+            case .admission: return "The stream could not authorize the queued blocks."
+            case .ready: return "The audio output could not be opened."
+            case .start: return "The audio engine could not start."
+            case .engine: return "The audio engine stopped unexpectedly."
+            case .empty: return "The output queue ran out of blocks before the end."
+            default: return "Playback failed."
+            }
+        }
+        switch stage {
+        case .start: return "Output started. Sound at the speakers is unconfirmed."
+        case .progress: return "The player reported its first completed block."
+        case .drain where result == .ok, .end where result == .ok: return "Playback finished."
+        case .pause: return "Playback paused."
+        case .interrupted: return "Playback was interrupted."
+        default: return label
+        }
     }
 
     func elapsed(from start: ContinuousClock.Instant) -> Int {

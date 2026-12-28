@@ -102,6 +102,61 @@ async function readBatch(selection, tracks) {
     return {accepted, skipped: files.length - accepted.length};
 }
 
+// A five-minute, tab-only capture. The deck can publish only a code from
+// this list. A late callback must still own the original operation.
+class LocalEvidence {
+    static #events = {
+        request: ["play.requested", "pending"], open: ["input.open", "ok"],
+        opened: ["output.start", "ok"], pause: ["play.paused", "cancelled"],
+        refused: ["output.start", "rejected"], unavailable: ["input.open", "failed"],
+        error: ["media.error", "failed"], ended: ["play.end", "ok"],
+        seek: ["play.seek", "ok"], cancel: ["play.end", "cancelled"]
+    };
+    #started;
+    #rows = [];
+    #lost = 0;
+    #current = null;
+    #number = 0;
+    #now;
+    constructor(now = () => performance.now()) {
+        this.#now = now;
+        this.#started = now();
+    }
+    get expired() { return this.#now() - this.#started >= 300000; }
+    clear() {
+        this.#current = null;
+        this.#rows = [];
+        this.#lost = this.#number = 0;
+    }
+    begin() {
+        if (this.expired) return null;
+        this.#current = {};
+        this.#number++;
+        this.add(this.#current, "request");
+        return this.#current;
+    }
+    add(handle, code) {
+        if (!handle || handle !== this.#current || this.expired ||
+            !Object.hasOwn(LocalEvidence.#events, code)) return;
+        const [event, result] = LocalEvidence.#events[code];
+        if (this.#rows.length === 128) { this.#rows.shift(); this.#lost++; }
+        this.#rows.push({ms: Math.floor(this.#now() - this.#started), op: this.#number, event, result});
+    }
+    report(all = false) {
+        if (this.expired) this.clear();
+        const rows = this.#rows.filter(row => all || row.op === this.#number);
+        if (!rows.length) return "";
+        const first = rows[0];
+        const body = rows.map(({ms, op, event, result}) =>
+            ({ms: ms - first.ms, op: op - first.op + 1, event, result}));
+        const lost = this.#lost;
+        return [{ms: 0, op: 0, event: "capture.begin"}, ...body,
+            {ms: body.at(-1).ms, op: 0, event: "capture.end", lost, overwritten: lost,
+                writer_dropped: 0, contended: 0, suppressed: 0, complete: !lost}]
+            .map((row, seq) => JSON.stringify({v: 1, src: "client", seq, ...row})).join("\n") + "\n";
+    }
+}
+
 // References distinguish repeated entries, even when both use the same File.
 // A different media element per selection isolates late browser events.
 class LocalDeck {
@@ -110,6 +165,8 @@ class LocalDeck {
     phase = "idle";
     media = null;
     #intent = null;
+    evidence = null;
+    #attempt = null;
 
     constructor(open, update) {
         this.open = open;
@@ -138,6 +195,8 @@ class LocalDeck {
     }
 
     #retire() {
+        this.evidence?.add(this.#attempt, "cancel");
+        this.#attempt = null;
         this.#intent = null;
         const previous = this.media;
         this.media = null;
@@ -151,7 +210,9 @@ class LocalDeck {
         this.update();
     }
 
-    #failed() {
+    #failed(stage = "error") {
+        this.evidence?.add(this.#attempt, stage);
+        this.#attempt = null;
         this.#retire();
         this.phase = "failed";
         this.update();
@@ -161,17 +222,23 @@ class LocalDeck {
         if (!this.entries.includes(entry)) return;
         this.#retire();
         this.current = entry;
+        this.#attempt = start ? this.evidence?.begin() : null;
         this.phase = "paused";
         try {
             this.media = this.open(entry.track.file);
+            this.evidence?.add(this.#attempt, "open");
         } catch {
-            this.#failed();
+            this.#failed("unavailable");
             return;
         }
         const media = this.media;
         const audio = media.audio;
         audio.onended = () => {
-            if (this.media === media && audio.ended && this.active) this.next();
+            if (this.media === media && audio.ended && this.active) {
+                this.evidence?.add(this.#attempt, "ended");
+                this.#attempt = null;
+                this.next();
+            }
         };
         audio.onerror = () => {
             if (this.media === media) this.#failed();
@@ -180,6 +247,8 @@ class LocalDeck {
             if (this.media !== media || audio.ended || !audio.paused || !this.active) return;
             this.#intent = null;
             this.phase = "paused";
+            this.evidence?.add(this.#attempt, "pause");
+            this.#attempt = null;
             this.update();
         };
         if (start) this.toggle();
@@ -202,19 +271,24 @@ class LocalDeck {
         if (this.active) {
             this.#intent = null;
             this.phase = "paused";
+            this.evidence?.add(this.#attempt, "pause");
+            this.#attempt = null;
             audio.pause();
             this.update();
             return;
         }
+        this.#attempt ??= this.evidence?.begin();
         const intent = this.#intent = {};
         this.phase = "starting";
         this.update();
         audio.play().then(() => {
             if (this.#intent !== intent) return;
             this.phase = audio.paused ? "paused" : "playing";
+            this.evidence?.add(this.#attempt, audio.paused ? "pause" : "opened");
+            if (audio.paused) this.#attempt = null;
             this.update();
         }).catch(() => {
-            if (this.#intent === intent) this.#failed();
+            if (this.#intent === intent) this.#failed("refused");
         });
     }
 
@@ -222,9 +296,10 @@ class LocalDeck {
         if (!this.media || entry !== this.current || !Number.isFinite(seconds)) return;
         const audio = this.media.audio;
         if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+        this.evidence?.add(this.#attempt, "seek");
         audio.currentTime = Math.max(0, Math.min(audio.duration, seconds));
     }
 }
 
 // Load as a classic script for local files. Node uses the same logic in tests.
-if (typeof module !== "undefined") module.exports = {LocalDeck, matches, recording, readBatch, sameShelf, libraryIndex};
+if (typeof module !== "undefined") module.exports = {LocalEvidence, LocalDeck, matches, recording, readBatch, sameShelf, libraryIndex};

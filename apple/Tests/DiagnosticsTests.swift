@@ -29,6 +29,8 @@ enum DiagnosticsTests {
         let records = report.records
         precondition(records.count <= 512 && report.lost + records.count == 20_003 && report.suppressed == 1)
         precondition(records.prefix(2).map(\.stage) == [.play, .empty] && report.critical > 0)
+        precondition(records[1].explanation.contains("queue ran out"))
+        precondition(records.last?.explanation.contains("authorize") == true)
         let export = report.jsonLines()
         precondition(export.utf8.count <= 256 * 1024 && export.contains("\"complete\":false"))
         let lines = export.split(separator: "\n")
