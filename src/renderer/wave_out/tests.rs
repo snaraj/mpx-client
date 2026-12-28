@@ -118,7 +118,10 @@ fn partial_and_reused_blocks_preserve_audio_until_drain() {
     for count in [1, FRAMES, FRAMES * 7 + 3] {
         DEVICE.replace(Device::default());
         let bytes: Vec<_> = (0..count * 6).map(|i| i as u8).collect();
-        assert_eq!(output(track(bytes.clone()), || true).unwrap(), count as u64);
+        assert_eq!(
+            output(track(bytes.clone()), || true, None).unwrap(),
+            count as u64
+        );
         DEVICE.with_borrow(|d| {
             assert_eq!(d.bytes, bytes);
             assert_eq!(
@@ -141,10 +144,21 @@ fn stop_while_waiting_and_output_errors_never_report_drain() {
         if mode == "read" {
             wave.frames += 1;
         }
-        let err = output(wave, || {
-            mode != "stop" || DEVICE.with_borrow(|d| d.attempts == 0)
-        })
+        let mut trace = Trace::new();
+        let err = output(
+            wave,
+            || mode != "stop" || DEVICE.with_borrow(|d| d.attempts == 0),
+            Some(&mut trace),
+        )
         .unwrap_err();
+        let expected = match mode {
+            "write" => "output.write",
+            "close" => "output.close",
+            "read" => "input.read",
+            _ => "cancelled",
+        };
+        let text = trace.finish(&Err(err.kind().into()));
+        assert!(text.contains(expected) && !text.contains("output.drain"));
         if mode == "stop" {
             assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         }

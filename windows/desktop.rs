@@ -1,6 +1,6 @@
 //! One explicit Explorer drop or a single file chosen in the system dialog.
 //! The audio producer never dispatches UI messages or touches a window handle.
-use mpx_client::renderer::play_while;
+use mpx_client::renderer::{diagnose_while, play_while};
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -277,18 +277,29 @@ impl Drop for Player {
 
 pub fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let file = match (args.next(), args.next()) {
-        (None, None) => match choose()? {
+    let (file, report) = match (args.next(), args.next(), args.next()) {
+        (None, None, None) => match choose()? {
             None => return Ok(()),
-            Some(file) => file,
+            Some(file) => (file, false),
         },
-        (Some(file), None) if !file.is_empty() => PathBuf::from(file),
+        (Some(file), None, None) if !file.is_empty() => (PathBuf::from(file), false),
+        (Some(flag), Some(file), None) if flag == "--diagnostics" && !file.is_empty() => {
+            (PathBuf::from(file), true)
+        }
         _ => return Err("Drop one local WAV at a time."),
     };
     let player = Player::show(&file)?;
     let active = AtomicBool::new(true);
-    let result = thread::scope(|scope| {
-        let audio = scope.spawn(|| play_while(&file, || active.load(Ordering::Relaxed)));
+    let (result, evidence) = thread::scope(|scope| {
+        let audio = scope.spawn(|| {
+            let running = || active.load(Ordering::Relaxed);
+            if report {
+                let (outcome, text) = diagnose_while(&file, running);
+                (outcome, Some(text))
+            } else {
+                (play_while(&file, running), None)
+            }
+        });
         while !audio.is_finished() {
             if !player.active() {
                 active.store(false, Ordering::Relaxed);
@@ -300,6 +311,19 @@ pub fn run() -> Result<()> {
             .join()
             .map_err(|_| "The audio service stopped unexpectedly.")
     })?;
+    drop(player);
+    if let Some(text) = evidence {
+        // SAFETY: only the bounded report and a fixed title are borrowed
+        // throughout a synchronous call on the UI thread, after playback.
+        unsafe {
+            MessageBoxW(
+                null_mut(),
+                wide(&text).as_ptr(),
+                wide("MPX diagnostics").as_ptr(),
+                0x40,
+            );
+        }
+    }
     match result {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(()),

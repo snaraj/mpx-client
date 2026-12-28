@@ -119,7 +119,8 @@ struct Brand: View {
 }
 
 struct AppSettings: View {
-    let icons: IconSystem
+    let icons: IconSystem?
+    var playing = false
     @ViewState private var changing = false
     @ViewState private var failed = false
     @Environment(\.dismiss) private var dismiss
@@ -130,18 +131,29 @@ struct AppSettings: View {
             SheetTitle(title: "Settings") { dismiss() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("App icon").font(.headline).foregroundStyle(citrus).accessibilityAddTraits(.isHeader)
-                    let columns = dynamicType.isAccessibilitySize ? 1 : 3
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 18) {
-                        ForEach(AppIcon.allCases) { icon in choice(icon) }
+                    DiagnosticsSettings(playing: playing)
+                    if let icons {
+                        Divider()
+                        iconChoices(icons)
                     }
-                    Text(failed ? "The icon did not change. Try again." : Self.place)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("icon.message")
                 }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
             }
         }.foregroundStyle(paper).background(ink).preferredColorScheme(.dark)
             .accessibilityAction(.escape) { dismiss() }
+        #if os(macOS)
+            .frame(minWidth: 350, minHeight: 420)
+        #endif
+    }
+
+    @ViewBuilder private func iconChoices(_ icons: IconSystem) -> some View {
+        Text("App icon").font(.headline).foregroundStyle(citrus).accessibilityAddTraits(.isHeader)
+        let columns = dynamicType.isAccessibilitySize ? 1 : 3
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 18) {
+            ForEach(AppIcon.allCases) { icon in choice(icon, icons) }
+        }
+        Text(failed ? "The icon did not change. Try again." : Self.place)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("icon.message")
     }
 
     #if os(iOS)
@@ -151,7 +163,7 @@ struct AppSettings: View {
     private static let place = "The Dock shows your choice while MPX is open."
     #endif
 
-    private func choice(_ icon: AppIcon) -> some View {
+    private func choice(_ icon: AppIcon, _ icons: IconSystem) -> some View {
         let chosen = icon == icons.used
         return Button { Task { await choose(icon) } } label: {
             VStack(spacing: 6) {
@@ -172,7 +184,7 @@ struct AppSettings: View {
     }
 
     private func choose(_ icon: AppIcon) async {
-        guard !changing, icon != icons.used else { return }
+        guard let icons, !changing, icon != icons.used else { return }
         changing = true
         failed = await !icons.choose(icon)
         changing = false

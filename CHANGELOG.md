@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased · 0.1.0-alpha.1
+## Unreleased · 0.1.0-alpha.2
+
+- Inspect playback events on Mac and iPhone in **Settings → Developer
+  mode**. Preview and copy one attempt or save a JSON Lines report.
+  Events stay in memory until cleared or expired. Capture starts off.
+- Diagnose one explicit WAV selection in the Mac and Windows command-line
+  players or the Windows desktop player. Separate file, validation,
+  buffer and drain failures without including paths or audio.
+
+## Earlier development · 0.1.0-alpha.1
 
 - Add a Windows development player for one local PCM WAV. Open it to
   choose a recording or drop the file onto the executable. The Windows

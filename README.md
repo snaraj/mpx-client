@@ -4,6 +4,8 @@
 
 # MPX Client
 
+[![Client 0.1.0-alpha.2](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
+
 Play local WAV files without an account or server.
 
 **[Browser](#play-a-local-file)** · [Mac and iPhone](docs/apple.md) · [Android](android/README.md) · [CLI](#play-from-a-terminal) · [Development status](CHANGELOG.md)
@@ -81,6 +83,15 @@ a permanent copy or edit the server queue.
 These are offline fixtures. [Device acceptance](https://github.com/snaraj/mpx-client/issues/1)
 is separate. Server code remains with its owner. The projects share
 versioned fixtures without a general source reuse grant.
+
+## When Play is silent
+
+In the [Apple app](docs/apple.md#playback-diagnostics), open **Settings**
+and switch on **Developer mode**. Reproduce the problem, then return to
+**Diagnostics** to inspect or share one attempt. On Mac and Windows,
+the [command-line player](docs/renderer.md#one-playback-report) can
+produce a report for one local WAV. These features are off by default.
+The browser and Android players do not collect these reports.
 
 ## Reporting problems
 

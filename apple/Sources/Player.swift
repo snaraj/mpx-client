@@ -65,6 +65,7 @@ final class Player {
     private let output: any PlaybackOutput
     private enum OutputRequest: Equatable { case idle, active(UUID), stopping }
     private var request = OutputRequest.idle
+    @ObservationIgnored private var attempt: PlaybackAttempt?
     private var lastDisruption: ContinuousClock.Instant?
     private var pauseReason: String?
     var status: String { pauseReason ?? phase.rawValue }
@@ -375,6 +376,8 @@ final class Player {
         guard active else { return true }
         sample()
         guard active else { return false }
+        attempt?.record(.end, .cancelled)
+        attempt = nil
         request = .stopping
         output.stop(discardGraph: false)
         guard request == .stopping else { return false }
@@ -417,12 +420,14 @@ final class Player {
     func toggle() {
         guard !editingBlocked else { return }
         if active { pause() }
-        else if current != nil { start() }
+        else if current != nil { start(phase == .paused ? .resume : .play) }
         else if let first = entries.first { select(first.id) }
     }
 
-    private func start() {
+    private func start(_ action: PlaybackStage = .play) {
         guard let track = current?.track else { return }
+        attempt = PlaybackJournal.shared.begin(action)
+        (output as? Output)?.attempt = attempt
         let token = UUID()
         request = .active(token)
         pauseReason = nil
@@ -434,12 +439,17 @@ final class Player {
             guard let self, self.request == .active(token) else { return }
             switch event {
             case .started(let route):
+                if !(self.output is Output) { self.attempt?.record(.start) }
                 self.phase = .playing
                 self.route = route
                 self.publish()
             case .ended:
+                self.attempt?.record(.end)
+                self.attempt = nil
                 self.next()
             case .failed:
+                self.attempt?.record(.end, .failed)
+                self.attempt = nil
                 self.request = .idle
                 self.phase = .unavailable
                 self.route = nil
@@ -501,6 +511,8 @@ final class Player {
 
     private func suspend(_ reason: String?, discardGraph: Bool = false) {
         guard active else { return }
+        attempt?.record(reason == nil ? .pause : .interrupted, .cancelled)
+        attempt = nil
         let retiring = request == .stopping
         request = .idle
         if !retiring && !discardGraph { sample() }
@@ -524,7 +536,7 @@ final class Player {
         if active && target == track.format.seconds { next(); return }
         guard retireForTransition() else { return }
         position = target
-        if active { start() } else { checkpoint() }
+        if active { start(.seek) } else { checkpoint() }
     }
 
     func sample() {

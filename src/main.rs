@@ -12,7 +12,7 @@ fn discover() {
         r#"{{"schema":1,"version":"{}","commands":[{{"argv":["discover"],"effect":"read"}},{{"argv":["snapshot","--fixture"],"effect":"read"}}{}],"network":false}}"#,
         env!("CARGO_PKG_VERSION"),
         if play {
-            r#",{"argv":["play","--local","<path>"],"effect":"output","formats":["pcm-wave-16","pcm-wave-24"]}"#
+            r#",{"argv":["play","--local","<path>"],"effect":"output","optional":["--diagnostics"],"formats":["pcm-wave-16","pcm-wave-24"]}"#
         } else {
             ""
         }
@@ -45,6 +45,28 @@ fn main() -> ExitCode {
         (None, None, None, None) => discover(),
         (Some(op), None, None, None) if op == "discover" || op == "--help" => discover(),
         (Some(op), Some(mode), None, None) if op == "snapshot" && mode == "--fixture" => snapshot(),
+        #[cfg(all(any(target_os = "macos", windows), feature = "renderer"))]
+        (Some(op), Some(mode), Some(path), Some(flag))
+            if op == "play"
+                && mode == "--local"
+                && !path.is_empty()
+                && flag == "--diagnostics"
+                && args.next().is_none() =>
+        {
+            use std::io::Write;
+            let (result, report) = mpx_client::renderer::diagnose(std::path::Path::new(&path));
+            // Only the explicit diagnostic mode changes the output format.
+            if std::io::stdout()
+                .lock()
+                .write_all(report.as_bytes())
+                .is_err()
+            {
+                return fail(5, "report_unavailable");
+            }
+            if result.is_err() {
+                return ExitCode::from(4);
+            }
+        }
         (Some(op), Some(mode), Some(path), None)
             if op == "play" && mode == "--local" && !path.is_empty() =>
         {

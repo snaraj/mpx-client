@@ -145,6 +145,9 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
     private var rate: UInt32 = 1
     private var frames: UInt64 = 0
     private var event: ((Event) -> Void)?
+    var attempt: PlaybackAttempt?
+    private var observedProgress = false
+    private var observedLow = false
 
     var position: Double? {
         guard let node, let sample = Self.renderedSample(node.lastRenderTime,
@@ -163,6 +166,7 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
 
     func stop(discardGraph: Bool = false) {
         id = UUID()
+        attempt = nil
         event = nil
         // Detach before calling into the system. A reentrant notification
         // must never stop or query the same node twice.
@@ -201,6 +205,7 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
     }
 
     func play(preview: LocalFLAC, seconds: Double, notify: @escaping (Event) -> Void) {
+        attempt = PlaybackJournal.shared.begin()
         self.preview = preview
         previewAttempt = preview.attempt
         begin(format: preview.format, seconds: seconds, notify: notify) { first in
@@ -215,15 +220,21 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
         let token = UUID()
         id = token
         event = notify
+        observedProgress = false
+        observedLow = false
+        attempt?.record(.open, .pending)
         rate = format.rate
         frames = format.frames
         let first = format.startFrame(at: seconds)
         start = first
         sent = start
         Task { [self] in
+            var stage = PlaybackStage.open
             do {
                 let stream = try await open(first)
                 guard id == token else { return }
+                attempt?.record(.open)
+                stage = .ready
                 #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playback)
@@ -249,9 +260,13 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
                 self.node = node
                 self.engine = engine
                 reader = stream
+                attempt?.record(.ready)
                 fill(token)
             } catch {
-                if id == token { finish(.failed) }
+                if id == token {
+                    attempt?.record(stage, .failed)
+                    finish(.failed)
+                }
             }
         }
     }
@@ -264,10 +279,15 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
         guard token == id, !filling, let reader, let engine, let node else { return }
         filling = true
         Task { [self] in
+            var stage = PlaybackStage.read
             do {
                 while token == id && queued < 4 && sent < frames {
+                    stage = .read
+                    if sent == start { attempt?.record(.read, .pending) }
                     let buffer = try await reader.next()
                     guard token == id else { return }
+                    if sent == start { attempt?.record(.first) }
+                    stage = .admission
                     guard admits(queued + 1) else { throw LocalError.file }
                     sent += UInt64(buffer.frameLength)
                     queued += 1
@@ -276,17 +296,22 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
                     }
                 }
                 guard token == id else { return }
+                stage = .admission
                 guard admits(queued) else { throw LocalError.file }
                 filling = false
+                stage = .engine
                 if started {
                     // An interrupted engine must not be restarted by a late refill.
                     guard engine.isRunning else { throw LocalError.output }
                 } else {
+                    stage = .start
                     try engine.start()
                     guard token == id else { return }
+                    stage = .admission
                     guard admits(queued) else { throw LocalError.file }
                     started = true
                     node.play()
+                    if token == id { attempt?.record(.start, queued: queued) }
                     let out = engine.outputNode.outputFormat(forBus: 0)
                     event?(.started("Float32 mix → \(Int(out.sampleRate)) Hz · \(out.channelCount) ch"))
                 }
@@ -294,26 +319,53 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
                 // Completions can run during the read, including starvation.
                 if token == id, queued == 4, sent < frames, recording?.row.mime == "audio/wav" {
                     filling = true
+                    stage = .refill
                     try await reader.readAhead()
                     guard token == id else { return }
                     filling = false
                     if queued < 4 { fill(token) }
                 }
             } catch {
-                if id == token { finish(.failed) }
+                if id == token {
+                    attempt?.record(stage, error is CancellationError ? .cancelled : .failed, queued: queued)
+                    finish(.failed)
+                }
             }
         }
     }
 
     private func completed(_ token: UUID) {
         guard id == token else { return }
-        guard engine?.isRunning == true else { finish(.failed); return }
+        guard engine?.isRunning == true else {
+            attempt?.record(.engine, .failed)
+            finish(.failed)
+            return
+        }
         queued -= 1
+        if let attempt {
+            if !observedProgress {
+                observedProgress = true
+                attempt.record(.progress, queued: queued)
+            }
+            if sent < frames && queued == 1 && !observedLow {
+                observedLow = true
+                attempt.record(.low, queued: 1)
+            }
+            if queued == 0 && sent < frames {
+                attempt.record(.empty, .failed, queued: 0)
+                if filling { attempt.record(.refill, .pending) }
+            }
+        }
         if let preview, preview.attempt != previewAttempt || (queued == 0 && sent < frames) {
+            if preview.attempt != previewAttempt { attempt?.record(.session, .unavailable) }
             finish(.failed)
         } else if let recording, !recording.active || (queued == 0 && sent < frames) {
+            if !recording.active { attempt?.record(.session, .unavailable) }
             finish(.failed)
-        } else if queued == 0 && sent == frames { finish(.ended) }
+        } else if queued == 0 && sent == frames {
+            attempt?.record(.drain, queued: 0)
+            finish(.ended)
+        }
         else { fill(token) }
     }
 
