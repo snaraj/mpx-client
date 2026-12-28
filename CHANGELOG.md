@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Request the first four playback buffers together for common streamed
+  WAV formats on Apple devices. The audio queue and grant checks stay
+  the same.
 - Browse approved Apple results in a continuous feed or by album, artist,
   title or compact grid. Tap a track to play. The wizard opens library
   options and connection controls. MPX draws the record sleeves locally.
