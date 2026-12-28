@@ -188,12 +188,13 @@ fn malformed_container_and_format_fail_closed() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 #[ignore = "explicitly sends quiet synthetic noise to the default audio output"]
 fn host_drain() {
     use mpx_client::renderer::play;
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     let path = std::env::temp_dir().join(format!("mpx-drain-{}.wav", std::process::id()));
     for frames in [2048, 22050] {
@@ -205,16 +206,30 @@ fn host_drain() {
                 ((state >> 26) as i16 - 32).to_le_bytes()
             })
             .collect();
-        let mut file = std::fs::File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
+        let mut options = std::fs::File::options();
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.write(true).create_new(true).open(&path).unwrap();
         file.write_all(&pcm(CD, &data)).unwrap();
         drop(file);
         let result = play(&path);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(result.unwrap(), frames);
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn unicode_local_input_is_read_without_copying_or_autoplay() {
+    use mpx_client::renderer::play_while;
+    use std::io::Write;
+    let path = std::env::temp_dir().join(format!("mpx-選曲-{}.wav", std::process::id()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    file.write_all(b"invalid").unwrap();
+    drop(file);
+    let result = play_while(&path, || false);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(bytes, b"invalid");
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::UnexpectedEof);
 }

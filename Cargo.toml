@@ -1,5 +1,6 @@
 [package]
 name = "mpx-client"
+default-run = "mpx"
 version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.90"
@@ -12,10 +13,16 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mpx_local_flac)"] }
 default = ["renderer"]
 renderer = []
 apple = ["renderer"]
+windows-player = ["renderer"]
 
 [[bin]]
 name = "mpx"
 path = "src/main.rs"
+
+[[bin]]
+name = "mpx-player"
+path = "windows/main.rs"
+required-features = ["windows-player"]
 
 [profile.release]
 lto = true
