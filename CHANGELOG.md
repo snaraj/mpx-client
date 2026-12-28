@@ -5,6 +5,9 @@
 - Add an offline Rust worker for separately approved cover previews.
   It limits memory and discards late replies. The player and listening
   permissions remain unchanged.
+- Add a Windows development player for one local PCM WAV. Open it to
+  choose a recording or drop the file onto the executable. The Windows
+  CLI also gains local output. Device verification remains open.
 - Reconnect to a supported Apple library with one wide Connect button.
   Albums and Matrix keep their grid spacing while the library opens.
 - Browse A–Z results more smoothly on Apple devices. As you scroll,

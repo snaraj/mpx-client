@@ -63,6 +63,10 @@ output adapter and 4 for a file, format or playback failure.
 - **Android** — [Save WAV](android/README.md) imports one local PCM16
   file at a time. Playback is foreground only. Keep the originals.
   The development build has no library deletion control.
+- **Windows** — the [development player](docs/renderer.md#windows-player)
+  opens one local PCM WAV. Double-click `mpx-player.exe` to pick a file or
+  drop a WAV onto the executable. Physical playback and distribution
+  qualification remain open.
 - **Other Rust hosts** — use the headless profile. System output is
   unqualified. iPad support remains planned.
 

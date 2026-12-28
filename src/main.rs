@@ -7,7 +7,7 @@ fn fail(code: u8, reason: &str) -> ExitCode {
 }
 
 fn discover() {
-    let play = cfg!(all(target_os = "macos", feature = "renderer"));
+    let play = cfg!(all(any(target_os = "macos", windows), feature = "renderer"));
     println!(
         r#"{{"schema":1,"version":"{}","commands":[{{"argv":["discover"],"effect":"read"}},{{"argv":["snapshot","--fixture"],"effect":"read"}}{}],"network":false}}"#,
         env!("CARGO_PKG_VERSION"),
@@ -48,7 +48,7 @@ fn main() -> ExitCode {
         (Some(op), Some(mode), Some(path), None)
             if op == "play" && mode == "--local" && !path.is_empty() =>
         {
-            #[cfg(all(target_os = "macos", feature = "renderer"))]
+            #[cfg(all(any(target_os = "macos", windows), feature = "renderer"))]
             match mpx_client::renderer::play(std::path::Path::new(&path)) {
                 Ok(frames) => println!(
                     r#"{{"schema":1,"ok":true,"source":"local","drained_frames":{frames}}}"#
@@ -66,7 +66,7 @@ fn main() -> ExitCode {
                     );
                 }
             }
-            #[cfg(not(all(target_os = "macos", feature = "renderer")))]
+            #[cfg(not(all(any(target_os = "macos", windows), feature = "renderer")))]
             return fail(3, "output_unavailable");
         }
         _ => return fail(2, "invalid_arguments"),
