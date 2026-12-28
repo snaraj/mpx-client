@@ -1,13 +1,23 @@
+<div align="center">
+
+<a href="https://github.com/snaraj/mpx/blob/main/docs/icon.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-night.gif"><img src="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-day.gif" width="92" height="92" alt="The MPX wizard with musical notes drifting from his pipe."></picture></a>
+
 # MPX Client
 
-Play a WAV file on this device without an account or server. The browser
-player keeps a temporary queue. The native apps can save their own copies.
-This is [development software](CHANGELOG.md). For an indexed library, see
-[MPX](https://github.com/snaraj/mpx).
+Play local WAV files without an account or server.
 
-<a href="https://github.com/snaraj/mpx/blob/main/docs/icon.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-night.gif"><img src="https://github.com/snaraj/mpx/raw/main/docs/icon/wizard-day.gif" width="128" height="128" alt="The MPX wizard with musical notes drifting from his pipe."></picture></a>
+**[Browser](#play-a-local-file)** · [Mac and iPhone](docs/apple.md) · [Android](android/README.md) · [CLI](#play-from-a-terminal) · [Development status](CHANGELOG.md)
 
-## Try it
+![The browser player showing a local WAV collection, playback controls and a three-track queue](docs/local-player.png)
+
+</div>
+
+The browser keeps a temporary queue. Native apps can save their own copies.
+For an indexed library, see [MPX](https://github.com/snaraj/mpx).
+
+<a id="try-it"></a>
+
+## Play a local file
 
 1. Open `browser/index.html` from the checkout in a desktop browser with
    JavaScript enabled. Keep the other files in that directory.
@@ -20,7 +30,9 @@ Reloading clears the selection and queue. The files stay untouched.
 If playback fails, check the [browser limits](browser/README.md#boundaries)
 and try a short, uncompressed file.
 
-### Command line
+<a id="command-line"></a>
+
+### Play from a terminal
 
 On an Apple Silicon Mac with stable Rust 1.90+, Cargo and native
 development tools, replace `Selected.wav` with your file's path.
