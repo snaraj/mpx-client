@@ -112,6 +112,75 @@ handles, allocator overhead and display memory. The synthetic tests use
 independent digest constants for known byte arrays. They establish neither
 physical rendering nor live authorization.
 
+### Embedded front cover after selection
+
+For a **selected** FLAC, the host can retain up to `MAX_FLAC_PREFIX`
+(2 MiB) of contiguous, verified recording bytes starting at byte zero,
+already obtained during the authorized read. Discard that prefix on a
+gap, replacement, invalidation or expiry. Do not issue extra reads, scan
+audio or use another file. Once the complete metadata chain is present,
+`flac_front_cover` can identify the encoded byte range of a single type 3
+picture. Bytes following the last metadata block do not count as a second
+picture. The locator recognizes JPEG and PNG signatures. It does not decode
+or guarantee a valid image. Ambiguous fronts, unsupported MIME types,
+links and malformed lengths return no cover.
+
+Independently bound the actual decoded image before allocation. Ignore
+declared picture dimensions. Apply the platform image policy, then recheck
+the current authorized selection, version and attempt before assigning.
+Clear stale work and use the local fallback on failure. This never makes
+a cover available for a different recording or grants shelf access.
+
+### Ordered display fields
+
+The optional `Cache::present_display` check takes a typed schema 1 reply.
+The host supplies the authenticated visit and zero-based page slot outside
+the document. In this synthetic slot 0 example the same artist has two
+positions, one performer is named and three roles are unavailable. The
+recording has no title tag. The version hash identifies the recording.
+The release version is a label.
+
+```json
+{
+  "schema": 1,
+  "track": "123456789abcdef0123456789abcdef0",
+  "version": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "source": "embedded",
+  "title": null,
+  "album": "Volume I",
+  "edition": null,
+  "releaseVersion": "First",
+  "date": null,
+  "originalDate": null,
+  "year": null,
+  "discNumber": null,
+  "trackNumber": "2/9",
+  "credits": [
+    {"role":"artist","position":1,"label":"A & B, Jr.","source":"embedded"},
+    {"role":"artist","position":2,"label":"A & B, Jr.","source":"embedded"},
+    {"role":"performer","position":1,"label":"Délta","source":"embedded"}
+  ],
+  "unavailable": ["albumArtist", "composer", "arranger"],
+  "art": null
+}
+```
+
+Bound the UTF-8 document to 32 KiB before decoding. The host must reject
+missing, unexpected, duplicate or mistyped fields and unknown roles.
+Convert integers without truncation. Map art to `Some(Picture)` only after
+checking `format` equals `rgb8-srgb` and `bytes` equals three times the
+bounded width and height. Only explicit null means no artwork. Keep role
+groups in artist, albumArtist, performer, composer and arranger order.
+Positions start at one per group. Preserve repetitions, punctuation and
+nulls. Keep personal display choices separate from source fields.
+
+Pass the measured document length, typed reply and a callback returning
+the independently approved **complete** display for the current selection.
+Return `None` on cancellation or loss of approval. Serialize both callbacks
+with changes of selection and withdrawal. Clear stale text and pixels on
+refusal. Only assign synchronously. Image delivery still requires separate
+tile admission. This helper supplies no parser, grant or transport.
+
 ## Listener v1 development contract
 
 The [session controller](../src/listener.rs) works on typed replies. The

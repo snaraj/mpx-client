@@ -1,6 +1,9 @@
 //! Host-driven, opt-in artwork worker. No audio access, file paths, image
 //! decoding or grant issuance. The host serializes admissions, presentation
 //! and retirement, and performs cancellable fetches outside that sequence.
+mod flac;
+pub use flac::{MAX_FLAC_PREFIX, flac_front_cover};
+
 use crate::contract::{digest, identifier};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -276,6 +279,132 @@ impl<'a> Cache<'a> {
         let image = self.images.remove(i).unwrap();
         show(*tile.0, &image.1);
         self.images.push_back(image);
+        true
+    }
+}
+
+/// Role groups in the order used by MPX display schema 1.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Artist,
+    AlbumArtist,
+    Performer,
+    Composer,
+    Arranger,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Credit<'a> {
+    pub role: Role,
+    pub position: u8,
+    pub source: Origin,
+    pub label: &'a str,
+}
+
+/// Embedded fields only. The host supplies the authenticated visit and page
+/// slot separately from the document. Keep absent fields and repeated names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Display<'a> {
+    pub visit: Visit<'a>,
+    pub slot: u8,
+    pub schema: u8,
+    pub track: &'a str,
+    pub version: &'a str,
+    pub source: Origin,
+    pub title: Option<&'a str>,
+    pub album: Option<&'a str>,
+    pub edition: Option<&'a str>,
+    pub release_version: Option<&'a str>,
+    pub date: Option<&'a str>,
+    pub original_date: Option<&'a str>,
+    pub year: Option<&'a str>,
+    pub disc_number: Option<&'a str>,
+    pub track_number: Option<&'a str>,
+    pub credits: &'a [Credit<'a>],
+    pub unavailable: &'a [Role],
+    pub art: Option<Picture<'a>>,
+}
+
+fn label(text: &str) -> bool {
+    text.len() <= 480
+        && !text.trim().is_empty()
+        && text.chars().count() <= 120
+        && !text.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
+impl Display<'_> {
+    fn valid(&self) -> bool {
+        use Role::*;
+        if self.schema != 1
+            || self.slot >= 32
+            || self.source != Origin::Embedded
+            || self.track.len() != 32
+            || !self
+                .track
+                .bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+            || !digest(self.version)
+            || self.art.is_some_and(|p| !p.valid())
+            || self.credits.len() > 32
+            || self.unavailable.len() > 5
+        {
+            return false;
+        }
+        let fields = [
+            self.title,
+            self.album,
+            self.edition,
+            self.release_version,
+            self.date,
+            self.original_date,
+            self.year,
+            self.disc_number,
+            self.track_number,
+        ];
+        if !fields.into_iter().flatten().all(label) {
+            return false;
+        }
+        let mut credits = self.credits.iter().peekable();
+        let mut absent = self.unavailable.iter();
+        for role in [Artist, AlbumArtist, Performer, Composer, Arranger] {
+            let mut position = 0;
+            while let Some(c) = credits.next_if(|c| c.role == role) {
+                position += 1;
+                if c.position != position || c.source != Origin::Embedded || !label(c.label) {
+                    return false;
+                }
+            }
+            if position == 0 && absent.next() != Some(&role) {
+                return false;
+            }
+        }
+        credits.next().is_none() && absent.next().is_none()
+    }
+}
+
+impl Cache<'_> {
+    /// Supply the measured document length and the independently approved
+    /// display for the current selection. Serialize both callbacks with
+    /// cancellation and withdrawal. Never derive approval from this reply.
+    pub fn present_display<'a>(
+        &mut self,
+        bytes: usize,
+        reply: Display<'_>,
+        current: impl FnOnce() -> Option<Display<'a>>,
+        show: impl FnOnce(Display<'_>),
+    ) -> bool {
+        if !self.live()
+            || !(1..=32768).contains(&bytes)
+            || reply.visit != self.visit
+            || !reply.valid()
+            || current() != Some(reply)
+            || !self.live()
+        {
+            return false;
+        }
+        show(reply);
         true
     }
 }
@@ -677,5 +806,127 @@ mod tests {
             }));
             cache.cancel(&tile);
         }
+    }
+
+    #[test]
+    fn display_requires_ordered_roles_and_a_current_source_witness() {
+        use Role::*;
+        let mut cache = worker();
+        let artist = Credit {
+            role: Artist,
+            position: 1,
+            source: Origin::Embedded,
+            label: "A & B, Jr.",
+        };
+        let repeat = Credit {
+            position: 2,
+            ..artist
+        };
+        let player = Credit {
+            role: Performer,
+            label: "Délta",
+            ..artist
+        };
+        let display = Display {
+            visit: VISIT,
+            slot: 0,
+            schema: 1,
+            track: BASE.track,
+            version: BASE.version,
+            source: Origin::Embedded,
+            title: None,
+            album: Some("Volume I"),
+            edition: None,
+            release_version: Some("First"),
+            date: None,
+            original_date: None,
+            year: None,
+            disc_number: None,
+            track_number: Some("2/9"),
+            credits: &[artist, repeat, player],
+            unavailable: &[AlbumArtist, Composer, Arranger],
+            art: Some(BASE.picture),
+        };
+        for art in [None, display.art] {
+            let row = Display { art, ..display };
+            assert!(cache.present_display(800, row, || Some(row), |d| assert!(d == row)));
+        }
+        fn deny(_: Display<'_>) {
+            panic!("stale or malformed display")
+        }
+        for row in [
+            Display { slot: 1, ..display },
+            Display {
+                version: FULL_HASH,
+                ..display
+            },
+            Display {
+                visit: Visit {
+                    device: "other",
+                    ..VISIT
+                },
+                ..display
+            },
+            Display {
+                credits: &[artist, player],
+                ..display
+            },
+            Display {
+                art: None,
+                ..display
+            },
+            Display {
+                art: Some(Picture {
+                    origin: Origin::External,
+                    ..BASE.picture
+                }),
+                ..display
+            },
+        ] {
+            assert!(!cache.present_display(800, row, || Some(display), deny));
+        }
+        for row in [
+            Display {
+                schema: 2,
+                ..display
+            },
+            Display {
+                visit: Visit {
+                    visit: "other",
+                    ..VISIT
+                },
+                ..display
+            },
+            Display {
+                album: Some(" "),
+                ..display
+            },
+            Display {
+                date: Some("a\u{202e}b"),
+                ..display
+            },
+            Display {
+                credits: &[artist, artist, player],
+                ..display
+            },
+            Display {
+                credits: &[player, artist, repeat],
+                ..display
+            },
+            Display {
+                unavailable: &[Composer, Arranger],
+                ..display
+            },
+            Display {
+                unavailable: &[AlbumArtist, Composer, Arranger, Artist],
+                ..display
+            },
+        ] {
+            assert!(!cache.present_display(800, row, || Some(row), deny));
+        }
+        assert!(!cache.present_display(32769, display, || Some(display), deny));
+        assert!(!cache.present_display(800, display, || None, deny));
+        cache.retire();
+        assert!(!cache.present_display(800, display, || Some(display), deny));
     }
 }

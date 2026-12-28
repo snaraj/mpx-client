@@ -3,8 +3,9 @@
 ## Unreleased · 0.1.0-alpha.1
 
 - Add an offline Rust worker for separately approved cover previews.
-  It limits memory and discards late replies. The player and listening
-  permissions remain unchanged.
+  It checks ordered credits and discards late replies. A separate locator
+  finds a front cover in verified bytes of a selected FLAC. The player and
+  listening permissions remain unchanged.
 - Add a Windows development player for one local PCM WAV. Open it to
   choose a recording or drop the file onto the executable. The Windows
   CLI also gains local output. Device verification remains open.
