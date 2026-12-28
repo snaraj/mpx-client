@@ -102,8 +102,11 @@ their starts. `MPX_CHECK_JOBS=1` runs them one at a time.
 After a merge on the fetched `origin/main`, the gate skips a tree that already
 passed as the merged branch commit with the same tools and settings. Branch
 commits and test merges of open pull requests always run in full. Use
-`MPX_FRESH=1 make verify` to repeat it. The local receipt is not proof for
-anyone else, so report the original run and its commit.
+`MPX_FRESH=1 make verify` to repeat it. A later failure of either commit cancels
+the pass. The gate drops variables that are not its own, and it never reuses a
+pass while Cargo, Clippy, rustfmt or build settings exist outside the commit.
+The kept result is not proof for anyone else, so report the original run and its
+commit.
 
 The [verification script](scripts/check.py) checks source, arm64 builds,
 playback, package manifests and protocol fixtures. See the

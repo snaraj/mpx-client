@@ -8,9 +8,10 @@ import os
 from pathlib import Path
 import platform
 import re
+from shutil import which
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile, gettempdir
 from threading import Event, Lock
 import time
 import tomllib
@@ -36,7 +37,14 @@ def cargo(command, *args):
 
 
 def source():
-    subprocess.run([sys.executable, "-B", "-m", "unittest", "-q", "scripts.test_check"], check=True)
+    # These tests mostly wait for Git, so they run beside the compilers.
+    with subprocess.Popen([sys.executable, "-B", "-m", "unittest", "-q", "scripts.test_check"]) as tests:
+        code()
+    require(tests.returncode == 0, "tests of this gate")
+    print("PASS mpx/source", flush=True)
+
+
+def code():
     subprocess.run(["cargo", "fmt", "--all", "--", "--check"], check=True)
     manifest = tomllib.loads(Path("Cargo.toml").read_text())
     lock = tomllib.loads(Path("Cargo.lock").read_text())
@@ -49,7 +57,6 @@ def source():
     if sys.platform == "darwin":
         cargo("clippy", "--features", "apple", "--all-targets", "--", "-D", "warnings")
         cargo("test", "--features", "apple", "--lib")
-    print("PASS mpx/source", flush=True)
 
 
 def cli(binary, renderer):
@@ -396,26 +403,87 @@ def git(*args):
     return output("git", "--no-replace-objects", *args)
 
 
-def receipt(commit):
-    """Where a passing result for this commit is kept, or None if a tool is missing.
+# The gate keeps only these from its caller and drops everything else.
+PASSED_ON = ("PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS")
+SETTINGS = ("MPX_", "CARGO", "RUST", "CLIPPY", "XCODE_", "SWIFT", "MACOSX_", "IPHONEOS_", "LC_")
+XCODE = Path("/Applications/Xcode.app/Contents/Developer")
 
-    The name binds the tools and settings that the gate uses, besides the commit."""
-    xcode = Path("/Applications/Xcode.app/Contents/Developer")
-    if not os.environ.get("DEVELOPER_DIR") and not xcode.is_dir():
+
+def outside_settings():
+    """Build settings outside the commit. A result is only reused without any."""
+    home = Path.home()
+    above = Path(gettempdir()).resolve()
+    names = (".cargo/config", ".cargo/config.toml", "clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml")
+    files = [folder / name for folder in (above, *above.parents, home) for name in names]
+    files += [Path(os.environ.get("CARGO_HOME") or home / ".cargo", name) for name in ("config", "config.toml")]
+    files += [folder / "rustfmt" / name for folder in (home / ".config", home / "Library/Application Support")
+              for name in names[-2:]]
+    known = ("MPX_", "LC_", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN")
+    return [path for path in files if path.exists()] + [
+        key for key in os.environ if key in ("SDKROOT", "TOOLCHAINS") or key.startswith(SETTINGS) and not key.startswith(known)]
+
+def receipt(commit):
+    """The name of this commit's result, or None if a pass could not be bound.
+
+    The name binds the tools and settings that the gate uses, besides the commit.
+    PATH is bound by where it finds each tool: agents add a folder of their own to
+    it in every session."""
+    if (not os.environ.get("DEVELOPER_DIR") and not XCODE.is_dir()) or outside_settings():
         return None
     # The app builds choose this Xcode themselves when no other one is selected.
-    apps = ["env", "DEVELOPER_DIR=" + (os.environ.get("DEVELOPER_DIR") or str(xcode)), "xcodebuild", "-version", "-sdk"]
-    config = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo", "config.toml")
+    apps = ["env", f"DEVELOPER_DIR={os.environ.get('DEVELOPER_DIR') or XCODE}", "xcodebuild", "-version", "-sdk"]
+    tools = (["cargo", "-vV"], ["rustc", "-vV"], ["cargo", "clippy", "-V"], ["cargo", "fmt", "--version"],
+             ["swiftc", "--version"], ["clang", "--version"], ["git", "--version"], ["sw_vers"])
     try:
-        seen = [sys.version, output(*apps), output("cargo", "-vV"), output("rustc", "-vV"), output("swiftc", "--version"),
-                output("clang", "--version"), output("sw_vers"), config.read_text() if config.exists() else ""]
+        seen = [sys.version, output(*apps), *(output(*tool) for tool in tools)]
     except (OSError, subprocess.SubprocessError):
         return None
-    seen += sorted(f"{key}={value}" for key, value in os.environ.items() if key != "MPX_FRESH" and key.startswith(
-        ("MPX_", "CARGO", "RUST", "DEVELOPER_DIR", "SDKROOT", "XCODE_", "SWIFT", "TOOLCHAINS", "CPATH", "LIBRARY_PATH",
-         "MACOSX_", "IPHONEOS_", "C_INCLUDE", "HOME")))
-    name = f"{commit}-{sha256(json.dumps(seen).encode()).hexdigest()[:32]}.json"
-    return Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"), "mpx-gates", name)
+    seen += [which(tool) for tool in ("cargo", "rustc", "swiftc", "clang", "git", "xcodebuild", "xcrun", "lipo", "otool", "plutil")]
+    seen += sorted(f"{key}={value}" for key, value in os.environ.items() if key not in (
+        "MPX_FRESH", "PATH", "TERM") and (key in PASSED_ON or key.startswith(SETTINGS)))
+    return f"{commit}-{sha256(json.dumps(seen).encode()).hexdigest()[:32]}.json"
+
+
+class Results:
+    """The last results of some commits, shared by all worktrees.
+
+    A new full run first drops every earlier result of its commits. A failure
+    counts whatever its tools and settings were."""
+
+    def __init__(self, *commits):
+        self.folder = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"), "mpx-gates")
+        self.commits = [commit for commit in commits if commit]
+
+    def read(self, commit, name=None):
+        found = []
+        for path in self.folder.glob(name or commit + "-*.json"):
+            try:
+                found.append(json.loads(path.read_text()))
+            except FileNotFoundError:
+                pass
+            except ValueError:
+                found.append({"failed": "unreadable"})
+        return found
+
+    def failed(self):
+        return any("failed" in result for commit in self.commits for result in self.read(commit))
+
+    def passed(self, commit, name):
+        """When the full run with exactly this name passed, unless one failed since."""
+        return None if self.failed() else next((result.get("passed") for result in self.read(commit, name)), None)
+
+    def drop(self):
+        for commit in self.commits:
+            for path in self.folder.glob(commit + "-*.json"):
+                path.unlink(missing_ok=True)
+
+    def record(self, result, name=None):
+        self.folder.mkdir(exist_ok=True)
+        for commit in self.commits:
+            path = self.folder / (commit + name[len(commit):] if name else commit + "-failed.json")
+            with NamedTemporaryFile("w", dir=self.folder, delete=False) as file:
+                json.dump({result: time.strftime("%Y-%m-%d %H:%M:%S %z")}, file)
+            os.replace(file.name, path)
 
 
 def merged_topic(head):
@@ -431,16 +499,48 @@ def merged_topic(head):
     return parents[1] if same else None
 
 
-def verify():
-    require(not output("git", "status", "--porcelain"), "commit or isolate pending changes")
+def recorded(gate, *, whole):
+    """Run a gate and keep its result. A landed merge of a passed branch skips the whole gate."""
+    for key in [key for key in os.environ if key not in PASSED_ON and not key.startswith(SETTINGS)]:
+        del os.environ[key]
+    if output("git", "status", "--porcelain"):
+        require(not whole, "commit or isolate pending changes")
+        return gate()
     head = git("rev-parse", "HEAD")
-    passing = receipt(head)
-    topic = merged_topic(head) if passing and os.environ.get("MPX_FRESH") != "1" else None
-    if topic and (earlier := passing.with_name(passing.name.replace(head, topic))).is_file():
+    name, topic = receipt(head), merged_topic(head)
+    results = Results(head, topic)
+    if (whole and topic and name and os.environ.get("MPX_FRESH") != "1"
+            and (when := results.passed(topic, topic + name[len(head):]))):
         print(f"MPX gate not repeated. Merge {head} has the same source tree as {topic},\n"
-              f"which passed here at {json.loads(earlier.read_text())['passed']} with the same tools and settings.\n"
+              f"which passed here at {when} with the same tools and settings.\n"
               "Run MPX_FRESH=1 make verify to repeat it.")
         return
+    if whole:
+        results.drop()
+    try:
+        gate()
+        require(git("rev-parse", "HEAD") == head and not output("git", "status", "--porcelain"),
+                "checkout changed during verification")
+    except BaseException:
+        results.record("failed")
+        raise
+    if whole:
+        # Keep a pass only if the tools are still those it started with. If another
+        # run of the same source failed meanwhile, that failure counts.
+        if name and receipt(head) == name:
+            results.record("passed", name)
+        else:
+            print("This pass cannot be reused after a merge: a tool or setting changed or could not be identified.")
+        print("All local gates passed at", head)
+
+
+def quick():
+    source()
+    contract()
+
+
+def verify():
+    head = git("rev-parse", "HEAD")
     print("Verifying", head, flush=True)
     with TemporaryDirectory(prefix="mpx-verify-") as root:
         # Copy tracked regular files from the exact local commit. No siblings,
@@ -459,23 +559,13 @@ def verify():
             profiles()
             lanes()
             package()
-    require(output("git", "rev-parse", "HEAD") == head and not output("git", "status", "--porcelain"),
-            "checkout changed during verification")
-    # Keep the result only if the tools are still those it started with.
-    if passing and receipt(head) == passing:
-        passing.parent.mkdir(exist_ok=True)
-        with NamedTemporaryFile("w", dir=passing.parent, delete=False) as file:
-            json.dump({"passed": time.strftime("%Y-%m-%d %H:%M:%S %z")}, file)
-        os.replace(file.name, passing)
-    print("All local gates passed at", head)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["check"]:
-        source()
-        contract()
+        recorded(quick, whole=False)
     elif sys.argv[1:] == ["verify"]:
-        verify()
+        recorded(verify, whole=True)
     elif sys.argv[1:2] == ["lane"] and len(sys.argv) == 3 and sys.argv[2] in LANES:
         LANES[sys.argv[2]]()
     else:
