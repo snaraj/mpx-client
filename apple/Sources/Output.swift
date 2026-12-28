@@ -132,10 +132,18 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
     private var event: ((Event) -> Void)?
 
     var position: Double? {
-        guard let node, let time = node.lastRenderTime, let played = node.playerTime(forNodeTime: time)
-            else { return nil }
-        let cursor = min(start + UInt64(max(0, played.sampleTime)), sent)
+        guard let node, let sample = Self.renderedSample(node.lastRenderTime,
+                                                        convert: node.playerTime(forNodeTime:)) else { return nil }
+        let cursor = min(start + UInt64(max(0, sample)), sent)
         return Double(cursor) / Double(rate)
+    }
+
+    static func renderedSample(_ time: AVAudioTime?, convert: (AVAudioTime) -> AVAudioTime?) -> AVAudioFramePosition? {
+        // Before the first render, the node can supply a time with neither clock
+        // initialized. Passing it to playerTime raises an Objective-C exception.
+        guard let time, time.isSampleTimeValid || time.isHostTimeValid,
+              let played = convert(time), played.isSampleTimeValid else { return nil }
+        return played.sampleTime
     }
 
     func stop(discardGraph: Bool = false) {

@@ -62,6 +62,24 @@ private final class TestOutput: PlaybackOutput {
 
 @main @MainActor
 struct Native {
+    static func verifyRenderClock() {
+        var empty = AudioTimeStamp()
+        let pending = AVAudioTime(audioTimeStamp: &empty, sampleRate: 44_100)
+        let host = AVAudioTime(hostTime: 1)
+        let sample = AVAudioTime(sampleTime: 441, atRate: 44_100)
+        let both = AVAudioTime(hostTime: 2, sampleTime: 882, atRate: 44_100)
+        for time in [nil, pending] {
+            precondition(Output.renderedSample(time) { _ in
+                preconditionFailure("Converted an uninitialized render time")
+            } == nil)
+        }
+        for time in [host, sample, both] {
+            precondition(Output.renderedSample(time) { $0 === time ? sample : nil } == 441)
+        }
+        precondition(Output.renderedSample(both) { _ in nil } == nil)
+        precondition(Output.renderedSample(both) { _ in host } == nil)
+    }
+
     static func main() async throws {
         if CommandLine.arguments.contains("--admission-only") {
             do { try await ListenerStreamTests.outputAdmission() }
@@ -71,6 +89,7 @@ struct Native {
             }
             return
         }
+        verifyRenderClock()
         try ListenerCatalogTests.run()
         try await ListenerWorker().run {
             try ListenerReceiptTests.run()
