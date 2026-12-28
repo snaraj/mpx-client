@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Moving a track up or down in the browser queue now updates just the
+  two rows that change places.
 - Add a Windows development player for one local PCM WAV. Open it to
   choose a recording or drop the file onto the executable. The Windows
   CLI also gains local output. Device verification remains open.
