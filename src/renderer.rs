@@ -1,4 +1,4 @@
-//! Bounded RIFF/WAVE reader and a synchronous macOS host output adapter.
+//! Bounded RIFF/WAVE reader and synchronous desktop output adapters.
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -206,7 +206,19 @@ pub fn play(path: &Path) -> io::Result<u64> {
     host::output(Wave::open(source)?)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(windows, test))]
+#[allow(unsafe_code)]
+mod wave_out;
+
+#[cfg(windows)]
+pub use wave_out::play_while;
+
+#[cfg(windows)]
+pub fn play(path: &Path) -> io::Result<u64> {
+    play_while(path, || true)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn play(_: &Path) -> io::Result<u64> {
     Err(io::ErrorKind::Unsupported.into())
 }

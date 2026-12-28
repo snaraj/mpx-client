@@ -26,13 +26,53 @@ DAC format, bit-exact hardware output or behavior through a route change.
 This blocking CLI adapter has no transport controls. Build with
 `--no-default-features` to omit the renderer.
 
+## Windows player
+
+Double-click `mpx-player.exe` and choose one local PCM WAV. Or drag a WAV
+onto the executable in Explorer. Playback starts on selection. Choose
+**Stop playback**, close the window or press Escape to stop. Cancelling
+the picker exits without opening the output. The player exits at the
+end of the recording. It never imports the file or changes system volume.
+
+This development build accepts one file at a time. Folder drops, a
+persistent queue and connected libraries are outside this entry point.
+Use a regular file on a local drive. The reader rejects network shares,
+alternate streams, reparse points, offline placeholders and paths with
+more than 128 parent folders. The system picker can still display cloud
+or network locations. Keep normal Windows protections enabled.
+
+For development on Windows, build the GUI and CLI from trusted local
+source with Rust 1.90+ and a native linker.
+
+```powershell
+cargo build --release --offline --locked --bins --features windows-player
+```
+
+Only `target\release\mpx-player.exe` is needed for the GUI. The companion
+`mpx.exe play --local "Selected.wav"` uses the same reader and output.
+The separate CLI retains discovery with no arguments and has no audio
+adapter when built with `--no-default-features`.
+
+WinMM chooses the output. The producer submits up to three 4,096-frame
+blocks (72 KiB of sample storage at stereo 24-bit) and waits up to five
+seconds per block return. A rejected format or failed drain returns an
+error. The CLI reports frames only after every block has returned and
+the device closes. Stopping resets queued buffers. A file or driver
+operation already in progress can delay shutdown.
+
 ## Reproduction
 
 Run the silent checks on any supported Rust host with
 `cargo test --locked --offline --test renderer`. They exercise malformed
 headers, partial I/O, padding and 4,000 seeks across four formats.
 
-On macOS with a working default output, the following explicit smoke test
+Run `cargo test --locked --offline --lib wave_out` for silent path and
+simulated queue checks. With the `x86_64-pc-windows-gnu` Rust target and
+MinGW-w64 tools installed, `python3 -IB windows/check.py` cross-builds
+the player twice, compares digests and checks GUI, CLI and controller
+imports without launching them. These checks provide no device evidence.
+
+On macOS or Windows with working output, the following explicit smoke test
 plays two short bursts of synthetic noise below −60 dBFS. The first tests
 a partial final buffer and the second exercises buffer reuse. No system
 volume or routing changes are requested.
@@ -42,6 +82,10 @@ cargo test --locked --offline --test renderer -- --ignored --exact host_drain
 ```
 
 Require one passing test. A filtered or missing host test supplies no evidence.
+On Windows also exercise Explorer drop, the picker, Cancel, Stop and a
+missing or unsupported file. Compare the source hash before and after.
+Record the output endpoint and match the synthetic signal in local loopback.
+Keep physical audibility, setup time and a signed distribution separate.
 
 ## Receiving PCM from a decoder
 
