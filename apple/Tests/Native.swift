@@ -233,6 +233,10 @@ struct Native {
             let picker = ListenerConnect(visit: ListenerVisit(preview), close: {})
             try await capture(picker, "listener-empty", 320, 570)
             try await capture(picker.dynamicTypeSize(.accessibility5), "listener-empty-large", 320, 570)
+            let reconnect = ListenerShelf(player: ListenerPlayer(), reconnect: {},
+                                         connectionMessage: "Disconnected. Your server is still paired.")
+            try await capture(reconnect, "listener-reconnect", 320, 570)
+            try await capture(reconnect.dynamicTypeSize(.accessibility5), "listener-reconnect-large", 320, 570)
             for paused in [false, true] {
                 let page = paused ? "paused" : "results"
                 let remote = try await ListenerStreamTests.preview(paused: paused)

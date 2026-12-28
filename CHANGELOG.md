@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Reconnect to a supported Apple library with one wide Connect button.
+  Albums and Matrix keep their grid spacing while the library opens.
 - Browse A–Z results more smoothly on Apple devices. As you scroll,
   MPX sorts just the incoming tracks and keeps equal titles in order.
   Library options and player credits adapt to larger text.
