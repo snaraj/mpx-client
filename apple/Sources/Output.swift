@@ -10,6 +10,11 @@ actor Decoder {
     }
     private let source: Source
     private var frame: UInt64
+    // One decoder belongs to exactly one playback attempt. Only the
+    // first WAV range can cover more than one scheduled buffer.
+    private var firstRead = true
+    private var reading = false
+    private var remainder = ArraySlice<UInt8>()
     let format: Format
 
     init(path: URL, format: Format, start: UInt64) throws {
@@ -58,7 +63,26 @@ actor Decoder {
             count = bytes.count / (channels * width)
             frame += UInt64(count)
         case .listener(let stream, let attempt):
-            bytes = try await stream.read(frame: frame, attempt: attempt)
+            guard !reading, !Task.isCancelled, stream.recording.active,
+                  stream.recording.attempt == attempt else { throw CancellationError() }
+            let block = capacity * channels * width
+            if remainder.isEmpty {
+                reading = true
+                defer { reading = false }
+                let data = try await stream.read(frame: frame, attempt: attempt, starting: firstRead)
+                guard !Task.isCancelled, stream.recording.active,
+                      stream.recording.attempt == attempt else { throw CancellationError() }
+                firstRead = false
+                if data.count > block {
+                    remainder = data.dropFirst(block)
+                    bytes = Array(data.prefix(block))
+                } else {
+                    bytes = data
+                }
+            } else {
+                bytes = Array(remainder.prefix(block))
+                remainder = remainder.count > block ? remainder.dropFirst(block) : []
+            }
             count = bytes.count / (channels * width)
             frame += UInt64(count)
         }

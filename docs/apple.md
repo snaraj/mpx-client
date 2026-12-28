@@ -164,6 +164,16 @@ A Swift actor supplies the native AVAudioEngine buffers. The player schedules up
 blocks at a time. It advances after the last playback completion, invalidates
 late callbacks on cancellation and reports the system mixer's output rate and
 channels separately from the source format. The OS may resample.
+
+When starting a streamed WAV or seeking, the first range can fill up to
+four of those blocks. For 44.1 kHz stereo PCM16 this means one 70,560-byte
+range. For 192 kHz stereo PCM24 a single block uses the full 115,200-byte
+limit. The decoder clips the last range to the remaining audio. Later
+refills request one block at a time. A larger first transfer can delay
+the first decoded block or use more bytes if playback stops immediately.
+Each scheduled block still needs a live grant. The decoder discards the
+old attempt on a seek or withdrawal.
+
 Gapless transitions, acoustic onset, external DAC output and underrun counts
 are unqualified.
 

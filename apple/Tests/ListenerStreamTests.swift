@@ -517,6 +517,46 @@ enum ListenerStreamTests {
         return count
     }
 
+    // A WAV decoder may fetch its initial queue in one validated range.
+    // Only the consumer of that exact attempt may use the remaining PCM.
+    private static func waveStart() async throws {
+        for scenario in 0...3 {
+            let source = try StreamScript(30 + UInt64(scenario), fail: scenario == 3 ? 2 : nil)
+            defer { source.cancel() }
+            let player = ListenerPlayer(output: StreamOutput())
+            await player.connect(source, label: "Library")
+            await player.select(player.rows[0])
+            guard let stream = player.stream else { throw LocalError.file }
+            let decoder = Decoder(stream: stream, start: 0)
+            if scenario == 3 {
+                do { _ = try await decoder.next(); preconditionFailure("Partial startup range accepted") } catch {}
+                precondition(!source.active && source.offsets == [0, 44])
+                continue
+            }
+            let first = try await silentBlock(decoder)
+            precondition(first == 4410 && source.offsets == [0, 44])
+            if scenario == 0 {
+                for _ in 1..<4 {
+                    let size = try await silentBlock(decoder)
+                    precondition(size == 4410 && source.offsets == [0, 44])
+                }
+                let next = try await silentBlock(decoder)
+                precondition(next == 4410 && source.offsets == [0, 44, 70604])
+                continue
+            }
+            if scenario == 1 { stream.recording.cancelPending() } else { source.cancel() }
+            do { _ = try await decoder.next(); preconditionFailure("Retired startup buffer accepted") } catch {}
+            precondition(source.offsets == [0, 44])
+            if scenario == 1 {
+                let tail = Decoder(stream: stream, start: 176400 - 4413)
+                let whole = try await silentBlock(tail)
+                let partial = try await silentBlock(tail)
+                precondition(whole == 4410 && partial == 3 && source.offsets == [0, 44, 687992])
+            }
+        }
+        print("WAV first fill, single refill, short tail, bad range, seek and retirement passed.")
+    }
+
     // Exercise the real MPX1 reader, FLAC decoder and planar conversion.
     // StreamOutput observes retirement only. No output hardware is involved.
     private static func progressiveFlac() async throws {
@@ -808,6 +848,7 @@ enum ListenerStreamTests {
 
     static func run() async throws {
         try await localPreview()
+        try await waveStart()
         try await flacBlocks()
         try await flacIntegration()
         try await selectionCancellation()
@@ -938,6 +979,11 @@ enum ListenerStreamTests {
         let decoder = Decoder(stream: replacement, start: 110250)
         let buffer = try await decoder.next()
         precondition(buffer.frameLength == 4410 && second.offsets == [0, 441044])
+        // The first validated range supplies the rest of the initial fill.
+        for _ in 1..<4 {
+            let size = try await silentBlock(decoder)
+            precondition(size == 4410 && second.offsets == [0, 441044])
+        }
         do { _ = try await decoder.next(); preconditionFailure("Truncated frame accepted") } catch {}
         try await waitUntil { player.phase == .failed }
         precondition(!second.active && player.stream == nil && player.rows.isEmpty)
