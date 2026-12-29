@@ -22,6 +22,8 @@
   long the first callback took to hand off data and how much longer
   the first range took to assemble.
 
+- Speed up Apple pattern searches with a fixed ending on large loaded
+  shelves. Keep the same matches, ordering and suggestions.
 - Keep search suggestions readable at large text sizes, match repeated
   labels once per edit and reuse illustrated sleeves in dense Apple grids.
   Wrap long queries and keep the mini player legible as the keyboard closes.
