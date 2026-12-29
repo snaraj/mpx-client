@@ -4,6 +4,8 @@
 
 # MPX Client
 
+[![Client 0.1.0-alpha.2](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
+
 Play local WAV files without an account or server.
 
 **[Browser](#play-a-local-file)** · [Mac and iPhone](docs/apple.md) · [Android](android/README.md) · [CLI](#play-from-a-terminal) · [Development status](CHANGELOG.md)
@@ -82,6 +84,16 @@ These are offline fixtures. [Device acceptance](https://github.com/snaraj/mpx-cl
 is separate. Server code remains with its owner. The projects share
 versioned fixtures without a general source reuse grant.
 
+## When Play is silent
+
+In the [Apple app](docs/apple.md#playback-diagnostics), open **Settings**
+and switch on **Developer mode**. Reproduce the problem, then return to
+**Diagnostics** to inspect or share one attempt. On Mac and Windows,
+the [command-line player](docs/renderer.md#one-playback-report) can
+produce a report for one local WAV. These features are off by default.
+In the [browser player](browser/README.md#diagnostics), open **Help → Settings**.
+On [Android](android/README.md#playback-diagnostics), choose **Settings → Developer mode**.
+
 ## Reporting problems
 
 [File an issue](https://github.com/snaraj/mpx-client/issues/new) with the
@@ -100,6 +112,9 @@ commit on Apple Silicon, Swift 6, Xcode with the iOS SDK, both Apple
 mobile Rust targets and working audio output. **`make verify` plays two
 quiet synthetic signals.** It builds unsigned apps. Signing, simulator
 runs and physical playback need [separate checks](docs/device-testing.md).
+In a source checkout, use the [playback trials](docs/manual-playback.md)
+to time manual Next and verify the signal.
+
 App builds, Swift checks and sound tests run side by side. A busy Mac spreads
 their starts. `MPX_CHECK_JOBS=1` runs them one at a time.
 

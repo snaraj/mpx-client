@@ -322,6 +322,10 @@ enum ListenerStreamTests {
             var events: [Transition] = []
             var initial: [Duration] = []
             if let denied { source.denyOutput(at: denied) }
+            let journal = PlaybackJournal.shared
+            journal.start()
+            defer { journal.disable() }
+            output.attempt = journal.begin()
             output.play(stream: stream, seconds: revoke ? 3.95 : 3.6) { event in
                 if events.isEmpty { initial = source.admissions }
                 switch event {
@@ -343,6 +347,15 @@ enum ListenerStreamTests {
             guard events == (denied == nil ? [.started, revoke ? .failed : .ended] : [.failed]),
                   attempt != recording.attempt, output.position == nil else {
                 throw AdmissionFailure.drain
+            }
+            let observed = journal.snapshot()!.records
+            if denied != nil {
+                precondition(observed.last?.stage == .admission && observed.last?.result == .failed)
+                precondition(!observed.contains { $0.stage == .start })
+            } else if revoke {
+                precondition(observed.last?.stage == .session && observed.last?.result == .unavailable)
+            } else {
+                precondition(observed.last?.stage == .drain && !observed.contains { $0.result.failed })
             }
         }
         print("Listener output rejected denied scheduling and startup, then stopped on retirement.")

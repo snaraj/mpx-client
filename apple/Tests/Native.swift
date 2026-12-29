@@ -81,6 +81,19 @@ struct Native {
     }
 
     static func main() async throws {
+        if CommandLine.arguments.contains("--manual-next") {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = try [UInt16(16), 24].map { bits in
+                let url = root.appendingPathComponent("fixture-\(bits).wav")
+                try wave(bits, silent: true).write(to: url, options: .withoutOverwriting)
+                return url
+            }
+            for line in try await MeasuredOutput.manualNext(files) { print(line) }
+            return
+        }
         if CommandLine.arguments.contains("--admission-only") {
             do { try await ListenerStreamTests.outputAdmission() }
             catch let failure as ListenerStreamTests.AdmissionFailure {
@@ -89,6 +102,7 @@ struct Native {
             }
             return
         }
+        try await DiagnosticsTests.run()
         verifyRenderClock()
         try ListenerCatalogTests.run()
         try await ListenerWorker().run {
@@ -178,6 +192,27 @@ struct Native {
             precondition(paused.visitingListener)
             paused.leaveListener()
         }
+        do {
+            let journal = PlaybackJournal.shared
+            let probe = TestOutput()
+            let trial = try await Player.open(library, output: probe)
+            journal.start()
+            trial.toggle()
+            probe.callbacks[0](.started("SENSITIVE-OUTPUT-NAME"))
+            probe.callbacks[0](.failed)
+            let evidence = journal.snapshot()!
+            precondition(evidence.records.map(\.stage) == [.resume, .start, .end])
+            precondition(evidence.records.last?.result == .failed)
+            let report = evidence.jsonLines()
+            for marker in ["SENSITIVE-OUTPUT-NAME", items[0].title, root.path, items[0].id.uuidString] {
+                precondition(!report.contains(marker))
+            }
+            journal.clear()
+            probe.callbacks[0](.ended)
+            precondition(journal.snapshot()!.records.isEmpty)
+            journal.disable()
+            while trial.writing { await Task.yield() }
+        }
         try await verifyExclusiveAccess(root)
         try await verifyAudioChanges(root, valid)
         try await verifyTeardown(root, valid)
@@ -259,6 +294,21 @@ struct Native {
             try await capture(unqueued, "remove-unqueued", 320, 570)
             try await capture(OfflineHelp(), "help", 320, 570)
             let icons = IconSystem(current: { "Amethyst" }, change: { _ in })
+            let journal = PlaybackJournal.shared
+            journal.start()
+            let play = journal.begin()!
+            play.record(.probe)
+            play.record(.first)
+            play.record(.start, queued: 4)
+            play.record(.progress, queued: 3)
+            play.record(.low, queued: 1)
+            play.record(.empty, .failed, queued: 0)
+            play.record(.refill, .pending)
+            play.record(.end, .failed)
+            try await capture(DiagnosticsView(), "diagnostics", 390, 820)
+            try await capture(DiagnosticsView(), "diagnostics-desktop", 720, 720)
+            try await capture(DiagnosticsView().dynamicTypeSize(.accessibility5), "diagnostics-large", 320, 1300)
+            journal.disable()
             let settings = AppSettings(icons: icons)
             try await capture(settings, "settings", 390, 700)
             try await capture(settings.dynamicTypeSize(.accessibility5), "settings-large", 320, 1600)
@@ -280,6 +330,9 @@ struct Native {
         }
         if CommandLine.arguments.contains("--output") {
             try await ListenerStreamTests.outputAdmission()
+            let journal = PlaybackJournal.shared
+            journal.start()
+            defer { journal.disable() }
             // The three silent occurrences are A-B-A. Reorder to B-A-A,
             // start the second, pause in flight, seek and resume.
             player.move(player.entries[1].id, to: 0)
@@ -303,6 +356,9 @@ struct Native {
                 if player.phase == .ended { break }
             }
             guard player.phase == .ended, observedNext else { throw LocalError.output }
+            let events = journal.snapshot()!.records
+            precondition([PlaybackStage.first, .progress, .drain, .end].allSatisfy(events.map(\.stage).contains))
+            precondition(!events.contains { $0.result.failed })
             print("AVAudioPlayerNode played two silent occurrences across a pause and seek.")
         }
         var costs: [Double] = []

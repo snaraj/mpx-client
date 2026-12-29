@@ -56,7 +56,9 @@ public final class PlayerActivity extends Activity {
     private Shelf shelf;
     private Playback audio;
     private Shelf.Entry dragging;
-    private Button library, queue, add, toggle, next;
+    private Button library, queue, add, toggle, next, settings;
+    private AlertDialog evidence;
+    private final Runnable expiry = this::disableDiagnostics;
     private TextView status, time, title, empty;
     private EditText search;
     private LinearLayout controls;
@@ -115,6 +117,7 @@ public final class PlayerActivity extends Activity {
         main.removeCallbacks(tick);
         unregisterReceiver(noisy);
         if (audio != null) audio.pause();
+        disableDiagnostics();
         super.onPause();
     }
 
@@ -241,6 +244,8 @@ public final class PlayerActivity extends Activity {
         tabs.setPadding(0, dp(8), 0, dp(6));
         tabs.addView(library, weight());
         tabs.addView(queue, weight());
+        settings = button("Settings", "Settings", false, this::diagnostics);
+        tabs.addView(settings, weight());
         header.addView(tabs);
         status = label("", 15, GOLD);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -283,6 +288,57 @@ public final class PlayerActivity extends Activity {
         }
         list.setAdapter(rows);
         setContentView(root);
+    }
+
+    private void disableDiagnostics() {
+        main.removeCallbacks(expiry);
+        if (evidence != null) { evidence.dismiss(); evidence = null; }
+        if (audio == null || audio.diagnostics == null) return;
+        audio.diagnostics.clear();
+        audio.diagnostics = null;
+        settings.setText("Settings");
+        settings.setContentDescription("Settings");
+    }
+
+    private void diagnostics() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (audio.diagnostics != null && audio.diagnostics.expired(now)) disableDiagnostics();
+        Diagnostics capture = audio.diagnostics;
+        if (capture == null) {
+            evidence = new AlertDialog.Builder(this).setTitle("Developer mode")
+                    .setMessage("Keep the next playback attempt for up to five minutes in memory. "
+                            + "Another Play replaces it. Leaving this app clears it. Nothing is sent.")
+                    .setPositiveButton("Turn on", (dialog, which) -> foreground.invoke(() -> {
+                        audio.diagnostics = new Diagnostics(android.os.SystemClock.elapsedRealtime());
+                        main.postDelayed(expiry, Diagnostics.WINDOW);
+                        settings.setText("Settings •");
+                        settings.setContentDescription("Settings, recording diagnostics");
+                    })).setNegativeButton("Cancel", null).show();
+            return;
+        }
+        String report = capture.report(now);
+        AlertDialog.Builder panel = new AlertDialog.Builder(this).setTitle("Diagnostics")
+                .setMessage(report.isEmpty() ? "Press Play, then return to Settings."
+                        : "Review before copying. Clipboard copies may sync or persist.\n\n" + report)
+                .setNegativeButton("Turn off", (dialog, which) -> disableDiagnostics())
+                .setNeutralButton("Clear", (dialog, which) -> capture.clear());
+        if (!report.isEmpty()) {
+            panel.setPositiveButton("Copy", (dialog, which) -> foreground.invoke(() -> {
+                if (audio.diagnostics != capture || capture.expired(android.os.SystemClock.elapsedRealtime())) return;
+                android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+                try {
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("MPX diagnostics", report));
+                        return;
+                    }
+                } catch (RuntimeException unavailable) { /* Clipboard access may be restricted. */ }
+                say("Could not copy diagnostics.");
+            }));
+        } else panel.setPositiveButton("Done", null);
+        evidence = panel.show();
+        evidence.setOnDismissListener(dialog -> {
+            if (dialog == evidence) evidence = null;
+        });
     }
 
     private void buildTransport() {

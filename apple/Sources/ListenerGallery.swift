@@ -1933,8 +1933,8 @@ struct ListenerShelf: View {
                     Toggle("Compact sleeves", isOn: $compactArt)
                     Toggle("Playable tracks only", isOn: $playableOnly)
                     Toggle("Sort loaded tracks A–Z", isOn: $sorted)
-                    if IconSystem.device != nil && player.stream == nil {
-                        Button("App icon") { showingIcons = true }
+                    Button(PlaybackJournal.shared.mode == .recording ? "Settings · Recording" : "Settings") {
+                        showingIcons = true
                     }
                 } header: {
                     Text("Library")
@@ -1954,7 +1954,7 @@ struct ListenerShelf: View {
                     .background(.regularMaterial)
             }
                 .sheet(isPresented: $showingIcons) {
-                    if let icons = IconSystem.device { AppSettings(icons: icons) }
+                    AppSettings(icons: player.stream == nil ? IconSystem.device : nil, playing: player.active)
                 }
         }.preferredColorScheme(.dark).tint(tint)
         #if os(macOS)

@@ -19,6 +19,23 @@ The MPX server collection and its portable player remain separate.
    Tab between controls, use arrow keys on the seek bar and press Escape
    to close details or Help.
 
+## Diagnostics
+
+Open **Help → Settings** and select **Developer mode · Off** to start.
+Close the panel, press Play and return to the same page in Settings.
+Review the most recent attempt or choose **Include earlier attempts**.
+Use **Refresh report** to include new events. **Copy events** copies
+the visible JSON Lines report. If clipboard access is unavailable, copy
+the selected text. **Export JSON Lines** saves it as a local file.
+
+The five-minute window starts when you turn on Developer mode.
+The tab holds up to 128 events from new play attempts. Capture is off on a fresh page. Choose **Clear** to discard
+the report while recording. Turning Developer mode off, leaving the page
+or reaching the time limit clears the events. Copies you already made
+may persist. Relative times can reveal activity. Reports omit filenames,
+labels, audio, URLs and raw browser errors. A resolved Play request
+cannot prove that sound reached a speaker.
+
 ## Boundaries
 
 - This tab uses only the selected file references. Refreshing clears the

@@ -31,7 +31,13 @@ final class Playback {
     private MediaPlayer player;
     private AudioFocusRequest focus;
     private Phase phase;
-    private final Runnable timeout = () -> fail(player);
+    Diagnostics diagnostics;
+    private void record(Diagnostics.Stage stage) {
+        if (diagnostics != null) diagnostics.add(stage, android.os.SystemClock.elapsedRealtime());
+    }
+    private final Runnable timeout = () -> {
+        if (phase == Phase.PREPARING) { record(Diagnostics.Stage.TIMEOUT); fail(player); }
+    };
 
     Playback(Context app, Shelf shelf, Handler main, Runnable changed) {
         this.shelf = shelf;
@@ -86,6 +92,7 @@ final class Playback {
         if (!active()) return;
         sample();
         if (!active()) return;
+        record(Diagnostics.Stage.PAUSE);
         release();
         phase = Phase.PAUSED;
         changed.run();
@@ -93,6 +100,7 @@ final class Playback {
 
     private void start() {
         release();
+        record(Diagnostics.Stage.PLAY);
         phase = Phase.PREPARING;
         try {
             MediaPlayer next = new MediaPlayer();
@@ -103,11 +111,15 @@ final class Playback {
                 return true;
             });
             next.setOnCompletionListener(source -> {
-                if (source == player && phase == Phase.PLAYING) next();
+                if (source == player && phase == Phase.PLAYING) {
+                    record(Diagnostics.Stage.COMPLETE);
+                    next();
+                }
             });
             next.setOnPreparedListener(source -> {
                 if (source != player || phase != Phase.PREPARING) return;
                 try {
+                    record(Diagnostics.Stage.PREPARED);
                     if (shelf.position > 0) {
                         source.setOnSeekCompleteListener(this::begin);
                         source.seekTo(shelf.position, MediaPlayer.SEEK_CLOSEST);
@@ -116,6 +128,7 @@ final class Playback {
             });
             try (FileInputStream in = new FileInputStream(shelf.selected.track.file(root))) {
                 next.setDataSource(in.getFD());
+                record(Diagnostics.Stage.OPEN);
             }
             main.postDelayed(timeout, 12_000);
             next.prepareAsync();
@@ -133,11 +146,13 @@ final class Playback {
                         if (source == player && change != AudioManager.AUDIOFOCUS_GAIN) pause();
                     }, main).build();
             if (audio == null || audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                record(Diagnostics.Stage.FOCUS);
                 fail(source);
                 return;
             }
             main.removeCallbacks(timeout);
             source.start();
+            record(Diagnostics.Stage.START);
             phase = Phase.PLAYING;
             changed.run();
         } catch (RuntimeException failure) { fail(source); }
@@ -146,6 +161,7 @@ final class Playback {
     private void fail(MediaPlayer source) {
         if (source != player || !active()) return;
         release();
+        record(Diagnostics.Stage.FAILURE);
         phase = Phase.UNAVAILABLE;
         changed.run();
     }
