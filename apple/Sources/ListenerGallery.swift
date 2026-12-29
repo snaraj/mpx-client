@@ -895,6 +895,7 @@ struct ListenerShelf: View {
         }.frame(maxWidth: 780, maxHeight: .infinity)
             .frame(maxWidth: .infinity).foregroundStyle(ivory).tint(tint)
             .background(midnight.ignoresSafeArea()).preferredColorScheme(.dark)
+            .modifier(CreditReader())
             .sheet(item: $sheet) { playlistSheet($0).dynamicTypeSize(type) }
             .sheet(isPresented: $showingOptions, onDismiss: {
                 if pendingForget { pendingForget = false; forget?() }
@@ -2069,7 +2070,11 @@ private struct GallerySteps {
 private struct ChangingSleeve: View {
     var body: some View {
         RoundedRectangle(cornerRadius: 9).fill(ivory.opacity(0.055))
-            .aspectRatio(1, contentMode: .fit).accessibilityHidden(true)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                Image(systemName: "music.note").font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(mist)
+            }.accessibilityHidden(true)
     }
 }
 
@@ -2106,7 +2111,35 @@ private struct ReleaseSlot: View {
     }
 }
 
+// The anchor is local to one disclosure and contains no visit data.
+private struct CreditAnchor: EnvironmentKey {
+    static let defaultValue: Binding<UUID?>? = nil
+}
+
+private extension EnvironmentValues {
+    var creditAnchor: Binding<UUID?>? {
+        get { self[CreditAnchor.self] }
+        set { self[CreditAnchor.self] = newValue }
+    }
+}
+
+private struct CreditReader: ViewModifier {
+    @ViewState private var anchor: UUID?
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.environment(\.creditAnchor, $anchor)
+                .onChange(of: anchor) {
+                    if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                }
+        }
+    }
+}
+
 private struct ReleaseDetails: View {
+    @ViewState private var heading = UUID()
+    @Environment(\.creditAnchor) private var anchor
+    @Environment(\.dynamicTypeSize) private var type
     let entry: ShelfDisplay.Entry
     var recording: String?
     @ViewState private var expanded = false
@@ -2138,6 +2171,10 @@ private struct ReleaseDetails: View {
                     }.frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).foregroundStyle(ivory)
                     .accessibilityIdentifier("listener.credits")
+                    .id(heading)
+                    .onChange(of: expanded) {
+                        if type.isAccessibilitySize { anchor?.wrappedValue = expanded ? heading : nil }
+                    }
                     .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 if expanded {
                     ForEach(ShelfDisplay.Credit.Role.allCases, id: \.self) { kind in
