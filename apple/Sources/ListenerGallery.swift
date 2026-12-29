@@ -168,7 +168,9 @@ struct GalleryIndex {
                 next.bytes.append(0)
                 if index % 3 == 2 {
                     next.count += 1
-                    if next.bytes.count >= 96 * 1024 {
+                    // Short, distinct labels can fill the native row budget
+                    // before the byte budget. End only on a complete triple.
+                    if next.count == 2112 || next.bytes.count >= 96 * 1024 {
                         blocks.append(next)
                         next = Block()
                     }
@@ -208,6 +210,7 @@ struct GalleryIndex {
             masks[index / 3] & (1 << (index % 3)) != 0
         }
         for (i, fields) in slots.enumerated() {
+            if i.isMultiple(of: 256), Task.isCancelled { return nil }
             let mask = (matched(fields.title) ? 1 : 0) | (matched(fields.artist) ? 2 : 0) |
                 (matched(fields.album) ? 4 : 0)
             guard mask != 0 else { continue }

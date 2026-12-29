@@ -781,6 +781,34 @@ enum ListenerCatalogTests {
         precondition(index.find(none, in: [])?.problem != nil)
         print("PASS repeated folded labels across multiple search blocks")
 
+        // Cross the row limit with unique labels that still fit in 96 KiB.
+        let shortPages = try (0..<67).map { batch in
+            let items: [Fields] = (1...32).map { offset in
+                let n = batch * 32 + offset
+                var row = item(n)
+                row["title"] = "T\(n)"
+                row["artist"] = "A\(n)"
+                row["album"] = "B\(n)"
+                return row
+            }
+            return try makePage(items, next: (batch + 1) * 32)
+        }
+        let shortCatalog = try ListenerCatalog(channel: CatalogScript(handshake + shortPages))
+        var shortPage = try shortCatalog.load(.search(""))
+        var shortRows = shortPage.rows.map(GalleryTrack.init)
+        for _ in 1..<67 {
+            shortPage = try shortCatalog.load(.next(shortPage))
+            shortRows.append(contentsOf: shortPage.rows.map(GalleryTrack.init))
+        }
+        let shortSnapshot = UUID()
+        for (text, regex) in [("B2144", false), ("^a(2112|2113|2144)$", true)] {
+            let input = GalleryQuery(visit: visit, revision: shortSnapshot, text: text, regex: regex)
+            let tail = index.find(input, in: shortRows)!
+            let orders: [UInt64] = regex ? [2112, 2113, 2144] : [2144]
+            precondition(tail.problem == nil && tail.rows.map(\.order) == orders)
+        }
+        print("PASS short labels spanning the native search row limit")
+
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in
             let end = 32 * (n + 1)
