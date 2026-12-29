@@ -2,6 +2,12 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Search a connected Apple library as you type, including during
+  playback. Tap a suggestion to finish a name or use `.*` for a regular
+  expression. Patterns stay on the device.
+- See a supported FLAC’s embedded front cover while it plays in a
+  connected Apple library. The player and current album use the image
+  from the selected recording without fetching additional audio.
 - Add an offline Rust worker for separately approved cover previews.
   It checks ordered credits and discards late replies. A separate locator
   finds a front cover in verified bytes of a selected FLAC. The player and

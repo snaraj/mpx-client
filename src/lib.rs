@@ -15,6 +15,7 @@ pub mod playlist_record;
 pub mod queue;
 #[cfg(feature = "renderer")]
 pub mod renderer;
+pub mod search;
 #[cfg(feature = "renderer")]
 pub mod stream;
 

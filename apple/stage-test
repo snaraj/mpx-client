@@ -45,7 +45,7 @@ cp apple/build apple/Info.plist "$root/apple/"
 cp -R apple/*.icon "$root/apple/"
 cp "apple/$proj/project.pbxproj" "$root/apple/$proj/"
 cp "apple/$proj/$scheme/MPX.xcscheme" "$root/apple/$proj/$scheme/"
-for file in Interface AppIcon Library LocalFLAC Output Player ListenerProbe ListenerStream ListenerCatalog ListenerPlayer ListenerGallery ListenerAccess ListenerReceipt ListenerTransport ListenerConnect ListenerBookmark; do
+for file in Interface AppIcon Library LocalFLAC Output Player ListenerProbe ListenerStream ListenerCatalog ListenerPlayer ListenerGallery ListenerArtwork ListenerAccess ListenerReceipt ListenerTransport ListenerConnect ListenerBookmark; do
     cp "apple/Sources/$file.swift" "$root/apple/Sources/"
 done
 cp "apple/Tests/Device/$entry.swift" "$root/apple/Sources/App.swift"
