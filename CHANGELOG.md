@@ -2,6 +2,11 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- Let an Apple host present separately approved library images, recording
+  credits, original titles, albums, disc and track numbers and release labels.
+  Include catalog numbers and media labels only with separate approval.
+  Confirm a complete album across pages before showing its shared cover.
+  The listening connection alone cannot supply these previews.
 - Mark a cancelled preparation or format check as cancelled through
   the end of that playback attempt, including late callbacks.
 - Keep playback attempts, server timing permission and report previews

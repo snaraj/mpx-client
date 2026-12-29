@@ -307,6 +307,7 @@ private struct Sleeve: View {
                       blue: Double(value & 255) / 255)
             }
             let frame = CGRect(x: 0, y: 0, width: 320, height: 320)
+            let signature = c
             let x = CGFloat(84 + seed % 155)
             func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> Path {
                 Path(ellipseIn: CGRect(x: x-r, y: y-r, width: r*2, height: r*2))
@@ -359,6 +360,15 @@ private struct Sleeve: View {
                 }
                 c.fill(circle(0, 0, 19), with: .color(tones[2]))
             }
+            // Sign the illustration itself, leaving every supplied cover
+            // untouched. Keep tiny row icons clear of unreadable lettering.
+            if size.width >= 88 {
+                let mark = Text("MPX").font(.system(size: 18, weight: .heavy, design: .monospaced))
+                signature.draw(mark.foregroundColor(.black.opacity(0.70)),
+                               at: CGPoint(x: 16, y: 310), anchor: .bottomLeading)
+                signature.draw(mark.foregroundColor(.white.opacity(0.94)),
+                               at: CGPoint(x: 15, y: 308), anchor: .bottomLeading)
+            }
         }.aspectRatio(1, contentMode: .fit).clipped()
             .accessibilityLabel("MPX illustration")
     }
@@ -391,6 +401,7 @@ private final class SleeveTiles {
 private struct SelectedSleeve: View {
     let row: GalleryTrack
     let image: CGImage?
+    var preview: ShelfDisplay.Cover?
     var tiles: SleeveTiles?
 
     var body: some View {
@@ -400,6 +411,12 @@ private struct SelectedSleeve: View {
             }.accessibilityElement(children: .ignore)
                 .accessibilityLabel("Embedded front cover")
                 .accessibilityIdentifier("listener.front")
+        } else if let approved = preview?.image {
+            Color.black.aspectRatio(1, contentMode: .fit).overlay {
+                Image(decorative: approved, scale: 1).resizable().scaledToFit()
+            }.accessibilityElement(children: .ignore)
+                .accessibilityLabel(preview?.external == true ? "Library cover" : "Embedded cover")
+                .accessibilityIdentifier("listener.preview")
         } else if let tile = tiles?.image(row.sleeve) {
             Image(decorative: tile, scale: 1).resizable().aspectRatio(1, contentMode: .fit)
                 .accessibilityElement(children: .ignore).accessibilityLabel("MPX illustration")
@@ -648,6 +665,7 @@ private struct PlaylistEditor: View {
 private struct PlaylistPicker: View {
     let tracks: [GalleryTrack]
     let selected: VisitPlaylists.Playlist?
+    let preview: (GalleryTrack) -> ShelfDisplay.Entry?
     let add: (GalleryTrack) -> Void
     let more: (() -> Void)?
     @ViewState private var search = ""
@@ -664,7 +682,7 @@ private struct PlaylistPicker: View {
                 let n = counts[row.key, default: 0]
                 Button { add(row) } label: {
                     HStack(spacing: 12) {
-                        Sleeve(seed: row.sleeve).frame(width: 48, height: 48)
+                        SelectedSleeve(row: row, image: nil, preview: preview(row)?.cover).frame(width: 48, height: 48)
                             .clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: row.title).font(.body.weight(.medium))
@@ -955,6 +973,9 @@ struct ListenerShelf: View {
     var reconnect: (() -> Void)?
     var connectionMessage: String?
     var forget: (() -> Void)?
+    // The selected listening profile leaves this nil. Only a separate
+    // display host can supply a visit and the exact allowed recording IDs.
+    var display: ShelfDisplay?
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var type
     @AppStorage("MPX.gallery.layout") private var layout = GalleryLayout.feed
@@ -982,7 +1003,19 @@ struct ListenerShelf: View {
     @ViewState private var listRows = [ListenerRow.PlaylistKey: GalleryTrack]()
     @ViewState private var results = GalleryResults()
     @ViewState private var tiles = SleeveTiles()
-    @ViewState private var cover: (selection: UUID, image: CGImage)?
+    @ViewState private var cover: (selection: UUID, image: CGImage?)?
+    @ViewState private var openingCover: ListenerRow.PlaylistKey?
+
+    private var decodingCover: Bool {
+        guard let stream = player.stream, stream.recording.active, stream.front != nil else { return false }
+        return cover?.selection != stream.selection
+    }
+
+    private func preview(_ row: GalleryTrack) -> ShelfDisplay.Entry? {
+        guard let display, player.connected, displayedSource == source,
+              !replacing, results.current(player.pages, includingAppend: true) else { return nil }
+        return display.entry(for: row, source: source)
+    }
 
     private var activeFront: CGImage? {
         guard let cover, let stream = player.stream, !replacing, player.connected,
@@ -1054,7 +1087,8 @@ struct ListenerShelf: View {
         } else if let stream = player.stream {
             GalleryPlayback(player: player, row: GalleryTrack(stream.recording.row),
                             format: stream.format, tint: tint, steps: steps(for: stream),
-                            listPosition: availableLists ? book.position : nil, front: activeFront)
+                            listPosition: availableLists ? book.position : nil, front: activeFront,
+                            preview: preview(GalleryTrack(stream.recording.row)), decoding: decodingCover)
                 .id(stream.recording.row.id)
         }
     }
@@ -1097,6 +1131,7 @@ struct ListenerShelf: View {
         }.frame(maxWidth: 780, maxHeight: .infinity)
             .frame(maxWidth: .infinity).foregroundStyle(ivory).tint(tint)
             .background(midnight.ignoresSafeArea()).preferredColorScheme(.dark)
+            .modifier(CreditReader())
             .sheet(item: $sheet) { playlistSheet($0).dynamicTypeSize(type) }
             .sheet(isPresented: $showingOptions, onDismiss: {
                 if pendingForget { pendingForget = false; forget?() }
@@ -1131,6 +1166,8 @@ struct ListenerShelf: View {
                 }
             }
             .onChange(of: source) {
+                display?.update(source: source, pages: player.pages)
+                openingCover = nil
                 cover = nil
                 tiles = SleeveTiles()
                 forward = nil
@@ -1190,6 +1227,7 @@ struct ListenerShelf: View {
                 }
             }
             .onChange(of: player.phase) {
+                if player.phase != .browsing && player.phase != .preparing { openingCover = nil }
                 // Only the end event advances. Later edits can enable Next
                 // without automatically leaving the finished recording.
                 book.endHandled = player.phase == .ended
@@ -1199,15 +1237,23 @@ struct ListenerShelf: View {
             }
             .onChange(of: playableOnly) { rebuild() }
             .onChange(of: sorted) { rebuild() }
-            .onChange(of: scene) { if scene != .active { player.stop() } }
-            .onDisappear { player.stop() }
+            .onChange(of: scene) {
+                if scene != .active {
+                    display?.withdraw()
+                    player.stop()
+                }
+            }
+            .onDisappear {
+                display?.withdraw()
+                player.stop()
+            }
             .task(id: player.stream?.selection) {
                 cover = nil
                 guard let stream = player.stream, let bytes = stream.front,
                       stream.recording.active else { return }
                 let key = source
                 let image = await FrontDecoder.shared.decode(bytes)
-                guard !Task.isCancelled, source == key, let image, player.connected,
+                guard !Task.isCancelled, source == key, player.connected,
                       player.stream?.selection == stream.selection, stream.recording.active else { return }
                 cover = (stream.selection, image)
             }
@@ -1221,6 +1267,7 @@ struct ListenerShelf: View {
 
     private func rebuild() {
         let pages = player.pages
+        display?.update(source: source, pages: pages)
         if !book.matches(pages.last) {
             added = nil
             sheet = nil
@@ -1850,13 +1897,32 @@ struct ListenerShelf: View {
         sheet = PlaylistSheet(source: source, action: action)
     }
 
-    private func cover(_ list: VisitPlaylists.Playlist) -> some View {
+    @ViewBuilder private func cover(_ list: VisitPlaylists.Playlist) -> some View {
+        if let (row, card) = firstCover(list) {
+            SelectedSleeve(row: row, image: nil, preview: card.cover)
+                .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+        } else {
+            PlaylistCover(sleeves: illustrations(list))
+        }
+    }
+
+    private func firstCover(_ list: VisitPlaylists.Playlist) -> (GalleryTrack, ShelfDisplay.Entry)? {
+        guard display != nil else { return nil }
+        for entry in list.entries {
+            if let row = listRows[entry.key], let card = preview(row), card.image != nil {
+                return (row, card)
+            }
+        }
+        return nil
+    }
+
+    private func illustrations(_ list: VisitPlaylists.Playlist) -> [UInt32] {
         var seeds = [UInt32]()
         for entry in list.entries {
             if let seed = listRows[entry.key]?.sleeve, !seeds.contains(seed) { seeds.append(seed) }
             if seeds.count == 4 { break }
         }
-        return PlaylistCover(sleeves: seeds)
+        return seeds
     }
 
     private func summary(_ list: VisitPlaylists.Playlist, adding: Bool = false) -> some View {
@@ -1997,7 +2063,7 @@ struct ListenerShelf: View {
                     }
                 case .addTo(let id):
                     PlaylistPicker(tracks: tracks, selected: book.lists.first { $0.id == id },
-                                   add: { add($0, to: id) }, more: loadMore)
+                                   preview: preview, add: { add($0, to: id) }, more: loadMore)
                         .safeAreaInset(edge: .bottom, spacing: 0) {
                             if added?.list == id { addition }
                         }
@@ -2023,7 +2089,12 @@ struct ListenerShelf: View {
                     if !inline { Text(verbatim: added.name).lineLimit(1).fixedSize() }
                     Text("Added at \(index + 1)").lineLimit(1).fixedSize()
                     Image(systemName: "checkmark")
-                }.accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: added.name))
+                }.frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.accessibility, Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isStaticText)
+                    .accessibilityLabel(Text(verbatim: added.name))
+                    .accessibilityIdentifier("listener.added")
                 if !inline { Spacer(minLength: 0) }
                 Button {
                     if var list = book.lists.first(where: { $0.id == added.list }) {
@@ -2070,6 +2141,7 @@ struct ListenerShelf: View {
                         Image(systemName: "chevron.forward").foregroundStyle(mist)
                     }.padding(.vertical, 8).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("listener.artist." + String(group.id))
+                    .accessibilityValue(Text(verbatim: coverSource(group.lead)))
             }
         case .albums, .matrix:
             LazyVGrid(columns: sleeveColumns, alignment: .leading, spacing: 20) {
@@ -2096,7 +2168,7 @@ struct ListenerShelf: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: albumName(group.lead) + ", " + group.lead.artist))
-                        .accessibilityValue(current ? "Now playing" : "")
+                        .accessibilityValue(Text(verbatim: artDescription(group, current: current)))
                         .accessibilityIdentifier((layout == .matrix ? "listener.tile." : "listener.album.") + String(group.id))
                 }
                 if let page = fillingGrid {
@@ -2106,15 +2178,44 @@ struct ListenerShelf: View {
         }
     }
 
+    private func shelfCover(_ row: GalleryTrack, group: GalleryGroup?) -> ShelfDisplay.Cover? {
+        guard let group, case .album = group.key, group.tracks.count > 1 else {
+            return preview(row)?.cover
+        }
+        guard let display, player.connected, displayedSource == source,
+              !replacing, results.current(player.pages, includingAppend: true) else { return nil }
+        return display.albumCover(for: group.tracks, source: source)
+    }
+
     @ViewBuilder private func art(_ row: GalleryTrack, group: GalleryGroup? = nil, thumbnail: Bool = false) -> some View {
         let selected = (replacing ? outgoing?.track.id : player.stream?.recording.row.id).map { id in
             row.id == id || group?.tracks.contains { $0.id == id } == true
         } ?? false
-        if replacing && selected { ChangingSleeve() }
+        // A page refresh can retire a visit just before the new front is
+        // decoded. Never flash an unrelated illustration over that handoff.
+        let opening = openingCover.map { key in
+            row.key == key || group?.tracks.contains { $0.key == key } == true
+        } ?? false
+        if (selected && (replacing || decodingCover)) || (opening && player.stream == nil) { ChangingSleeve() }
         else {
-            SelectedSleeve(row: row, image: selected ? activeFront : nil, tiles: thumbnail ? tiles : nil)
+            SelectedSleeve(row: row, image: selected ? activeFront : nil, preview: shelfCover(row, group: group),
+                           tiles: thumbnail ? tiles : nil)
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
+    }
+
+    private func artDescription(_ group: GalleryGroup, current: Bool) -> String {
+        var value = current ? "Now playing" : ""
+        guard display != nil else { return value }
+        if current { value += ", " }
+        return value + coverSource(group.lead, selected: current, group: group)
+    }
+
+    private func coverSource(_ row: GalleryTrack, selected: Bool = false, group: GalleryGroup? = nil) -> String {
+        guard display != nil else { return "" }
+        if (selected || playing?.id == row.id) && activeFront != nil { return "Embedded front cover" }
+        guard let entry = shelfCover(row, group: group) else { return "MPX illustration" }
+        return entry.external ? "Library cover" : "Embedded cover"
     }
 
     private func albumName(_ row: GalleryTrack) -> String { row.album.isEmpty ? row.title : row.album }
@@ -2135,6 +2236,10 @@ struct ListenerShelf: View {
                 .accessibilityAddTraits(.isHeader)
             if !artist && !lead.artist.isEmpty {
                 Text(verbatim: lead.artist).font(.subheadline.weight(.medium)).foregroundStyle(tint).padding(.top, 3)
+            }
+            if !artist, display != nil {
+                ReleaseSlot(entry: preview(lead), track: lead, recording: group.tracks.count > 1 ? lead.title : nil,
+                            holding: !expanded && (openingCover != nil || replacing))
             }
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(group.tracks, id: \.order) { row in recording(row, detail: artist) }
@@ -2241,7 +2346,10 @@ struct ListenerShelf: View {
                 Task {
                     guard key == source, player.stream == nil, !replacing, visible(request),
                           player.phase == .results || player.phase == .browsing else { return }
-                    await player.chooseVisible(row.id, source: key) { book.playing = entry?.id }
+                    await player.chooseVisible(row.id, source: key) {
+                        book.playing = entry?.id
+                        openingCover = preview(row)?.image == nil ? nil : row.key
+                    }
                 }
             }
         } label: {
@@ -2287,6 +2395,7 @@ struct ListenerShelf: View {
             .accessibilityLabel(Text(verbatim: (number.map { "Track \($0), " } ?? "") +
                 (current ? "Now playing " : row.playable ? "Play " : "Unavailable ") +
                 [row.title, row.artist, row.album].filter { !$0.isEmpty }.joined(separator: ", ")))
+            .accessibilityValue(Text(verbatim: detail ? coverSource(row) : ""))
             .accessibilityIdentifier(number.map { "listener.entry." + String($0) } ??
                 ((layout == .tracks ? "listener.track." : "listener.play.") + String(row.order)))
             .accessibilityHidden(expanded)
@@ -2370,7 +2479,11 @@ struct ListenerShelf: View {
                 } header: {
                     Text("Library")
                 } footer: {
-                    Text("The playing track can show its embedded cover. Other sleeves use MPX illustrations.")
+                    if display == nil {
+                        Text("The playing track can show its embedded cover. Other sleeves use MPX illustrations.")
+                    } else {
+                        Text("Covers come from approved library previews or the playing track. The MPX signature marks illustrations.")
+                    }
                 }
                 if !type.isAccessibilitySize { connectionOptions }
             }.safeAreaInset(edge: .top, spacing: 0) {
@@ -2402,8 +2515,26 @@ private struct GallerySteps {
 
 private struct ChangingSleeve: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 9).fill(ivory.opacity(0.055))
-            .aspectRatio(1, contentMode: .fit).accessibilityHidden(true)
+        // A scrolled release may expose only one edge of the sleeve. Keep
+        // neutral grooves visible there without retaining any previous art.
+        Canvas(opaque: true) { context, size in
+            let frame = CGRect(origin: .zero, size: size)
+            context.fill(Path(frame), with: .color(midnight))
+            context.fill(Path(frame), with: .linearGradient(
+                Gradient(colors: [mist.opacity(0.23), mist.opacity(0.04), mist.opacity(0.25)]),
+                startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
+            let spacing = max(5, size.width / 21)
+            for radius in stride(from: max(15, size.width * 0.15), to: size.width * 0.72, by: spacing) {
+                let circle = CGRect(x: frame.midX - radius, y: frame.midY - radius,
+                                    width: radius * 2, height: radius * 2)
+                context.stroke(Path(ellipseIn: circle), with: .color(mist.opacity(0.4)), lineWidth: 1)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            Image(systemName: "music.note").font(.system(size: 22, weight: .medium))
+                .foregroundStyle(mist)
+        }.accessibilityHidden(true)
     }
 }
 
@@ -2418,18 +2549,142 @@ private struct ChangingTrack: View {
     }
 }
 
+// Revalidating a page retires its display visit before the player opens.
+// Preserve only the previous height so the tapped row stays under the finger.
+private struct ReleaseSlot: View {
+    let entry: ShelfDisplay.Entry?
+    let track: GalleryTrack
+    let recording: String?
+    let holding: Bool
+    @ViewState private var height: CGFloat = 0
+
+    var body: some View {
+        Group {
+            if let entry {
+                ReleaseDetails(entry: entry, track: track, recording: recording).padding(.top, 6)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            } else if holding && height > 0 {
+                Canvas { context, size in
+                    let lines = min(6, max(1, Int(size.height / 32)))
+                    let spacing = size.height / CGFloat(lines)
+                    for line in 0..<lines {
+                        let width = size.width * (line.isMultiple(of: 2) ? 0.46 : 0.3)
+                        let rect = CGRect(x: 0, y: (CGFloat(line) + 0.5) * spacing - 3,
+                                          width: width, height: 6)
+                        context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(mist.opacity(0.22)))
+                    }
+                }.frame(height: height).accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }.onChange(of: holding || entry != nil) {
+            if !holding && entry == nil { height = 0 }
+        }
+    }
+}
+
+// The anchor is local to one disclosure and contains no visit data.
+private struct CreditAnchor: EnvironmentKey {
+    static let defaultValue: Binding<UUID?>? = nil
+}
+
+private extension EnvironmentValues {
+    var creditAnchor: Binding<UUID?>? {
+        get { self[CreditAnchor.self] }
+        set { self[CreditAnchor.self] = newValue }
+    }
+}
+
+private struct CreditReader: ViewModifier {
+    @ViewState private var anchor: UUID?
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.environment(\.creditAnchor, $anchor)
+                .onChange(of: anchor) {
+                    if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                }
+        }
+    }
+}
+
+private struct ReleaseDetails: View {
+    @ViewState private var heading = UUID()
+    @Environment(\.creditAnchor) private var anchor
+    @Environment(\.dynamicTypeSize) private var type
+    let entry: ShelfDisplay.Entry
+    let track: GalleryTrack
+    var recording: String?
+    @ViewState private var expanded = false
+
+    private func role(_ role: ShelfDisplay.Credit.Role) -> String {
+        switch role {
+        case .artist: "Artist"
+        case .albumArtist: "Album artist"
+        case .performer: "Performer"
+        case .composer: "Composer"
+        case .arranger: "Arranger"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !entry.release.isEmpty {
+                Text(verbatim: entry.release.joined(separator: " · "))
+                    .font(.subheadline).foregroundStyle(mist)
+            }
+            let originals = entry.originals(for: track)
+            if !originals.isEmpty {
+                Text(verbatim: originals.joined(separator: "  ·  "))
+                    .font(.subheadline).foregroundStyle(mist)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("listener.originalTags")
+            }
+            if !entry.credits.isEmpty {
+                Button { expanded.toggle() } label: {
+                    HStack {
+                        Text(verbatim: recording.map { "Credits for “\($0)”" } ?? "Recording credits")
+                            .multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption).accessibilityHidden(true)
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(ivory)
+                    .accessibilityIdentifier("listener.credits")
+                    .id(heading)
+                    .onChange(of: expanded) {
+                        if type.isAccessibilitySize { anchor?.wrappedValue = expanded ? heading : nil }
+                    }
+                    .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                if expanded {
+                    ForEach(ShelfDisplay.Credit.Role.allCases, id: \.self) { kind in
+                        let names = entry.credits.filter { $0.role == kind }.map(\.label)
+                        if !names.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: role(kind)).font(.caption).foregroundStyle(mist)
+                                Text(verbatim: names.joined(separator: " · "))
+                            }.accessibilityElement(children: .combine)
+                        }
+                    }
+                    Text("From embedded tags").font(.caption).foregroundStyle(mist)
+                    Divider().padding(.vertical, 5)
+                }
+            }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 private struct GalleryTitle: View {
     let track: GalleryTrack
     let artWidth: CGFloat
     let compact: Bool
 
     let front: CGImage?
+    let preview: ShelfDisplay.Entry?
     let changing: Bool
 
     @ViewBuilder private var artwork: some View {
         if changing { ChangingSleeve() }
         else {
-            SelectedSleeve(row: track, image: front)
+            SelectedSleeve(row: track, image: front, preview: preview?.cover)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
@@ -2471,6 +2726,8 @@ private struct GalleryPlayback: View {
     var listPosition: VisitPlaylists.Position?
     var lastPosition: Double?
     var front: CGImage?
+    var preview: ShelfDisplay.Entry?
+    var decoding = false
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.accessibilityReduceMotion) private var reduced
     @ViewState private var input = SeekInput()
@@ -2488,8 +2745,9 @@ private struct GalleryPlayback: View {
                 ScrollView {
                     GalleryTitle(track: row, artWidth: width,
                                  compact: type.isAccessibilitySize && box.size.height < 480, front: front,
-                                 changing: lastPosition != nil)
+                                 preview: preview, changing: lastPosition != nil || decoding)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let preview, lastPosition == nil { ReleaseDetails(entry: preview, track: row) }
                     if let listPosition, !type.isAccessibilitySize {
                         Text(verbatim: "\(listPosition.name) · \(listPosition.index) of \(listPosition.count)")
                             .frame(maxWidth: .infinity, alignment: .leading)

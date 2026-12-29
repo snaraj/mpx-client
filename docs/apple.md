@@ -439,6 +439,38 @@ pixels per side and 4,194,304 pixels overall. MPX renders at most 512
 pixels per side. Uncommon JPEG sampling layouts and unsupported PNG
 variants keep the illustration.
 
+### Separately approved previews
+
+Look for the MPX signature in the lower corner of larger illustrations.
+The app leaves original cover artwork unmarked.
+
+The standard listening connection cannot fetch unselected covers or credits.
+An Apple host with a separate, active display visit can show approved previews
+in the library, search results, playlists and player. Look below the release
+for the original title and album when they differ from the displayed labels.
+Disc and track numbers keep their original formatting. When separately
+approved, the catalog number and medium appear alongside them. Look for
+**Catalog** to distinguish copies with similar names and **Medium** for
+the original format, such as vinyl. The year remains
+visible if the date contains different information. Expand **Recording credits**
+in the player to read the names in each role in source order. The album view
+names the recording when several tracks share the screen. Different copies
+of the same title can have different credits. Expiry or withdrawal removes that
+visit’s previews and credits. An active recording can still supply its own
+embedded cover.
+
+A grouped album can show another track’s cover only if the publisher verifies
+the exact release and separately approves that complete group in one visit.
+A title match, a partial group or conflicting images cannot supply it. Track
+thumbnails and credits always refer to their own recording.
+
+For albums of more than 16 recordings, the host must identify every
+member of the edition in one catalog, even if only one track supplies
+the cover. The client checks the complete set across loaded pages, up to
+4,096 recordings. Sorting songs differently keeps the album cover. Losing
+one of those pages removes it. This approval leaves the limit of 16
+individual previews per visit unchanged.
+
 ### Search while you browse
 
 Tap the magnifying glass and start typing. Results update after each edit.
@@ -664,6 +696,13 @@ switching. Check the expected pixels on the current release only. Compare
 media requests with the same selection without preview extraction. Repeat
 on a small screen at large text sizes and in Matrix. Refresh these captures
 whenever search or cover presentation changes. Keep them outside Git.
+
+To check separately approved previews, use two synthetic recordings with
+different covers. Open the shelf before playing either. Check the images,
+recording names and credit order, then withdraw permission while the shelf
+is visible. Approve the other recording alone. Confirm the first illustration
+remains even if the earlier response arrives again. Capture the replacements
+and check at large text sizes. Never use listener approval for this test.
 
 On iPhone, scroll midway through a filtered album shelf. Open a release,
 start a track and pause it. Reverse a short pull on the player heading,

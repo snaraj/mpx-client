@@ -20,6 +20,10 @@ struct ListenerRow: Identifiable, Sendable {
     struct PlaylistKey: Hashable {
         fileprivate let track, version: String
         fileprivate let order: UInt64
+
+        func matches(track: String, version: String) -> Bool {
+            self.track == track && self.version == version
+        }
     }
     var playlistKey: PlaylistKey {
         PlaylistKey(track: item.track, version: item.version, order: item.sequence)
