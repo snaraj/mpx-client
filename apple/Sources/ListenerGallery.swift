@@ -351,7 +351,7 @@ private struct Sleeve: View {
 private struct SelectedSleeve: View {
     let row: GalleryTrack
     let image: CGImage?
-    var preview: ShelfDisplay.Entry?
+    var preview: ShelfDisplay.Cover?
 
     var body: some View {
         if let image {
@@ -628,7 +628,7 @@ private struct PlaylistPicker: View {
                 let n = counts[row.key, default: 0]
                 Button { add(row) } label: {
                     HStack(spacing: 12) {
-                        SelectedSleeve(row: row, image: nil, preview: preview(row)).frame(width: 48, height: 48)
+                        SelectedSleeve(row: row, image: nil, preview: preview(row)?.cover).frame(width: 48, height: 48)
                             .clipShape(RoundedRectangle(cornerRadius: 6)).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(verbatim: row.title).font(.body.weight(.medium))
@@ -1481,7 +1481,7 @@ struct ListenerShelf: View {
 
     @ViewBuilder private func cover(_ list: VisitPlaylists.Playlist) -> some View {
         if let (row, card) = firstCover(list) {
-            SelectedSleeve(row: row, image: nil, preview: card)
+            SelectedSleeve(row: row, image: nil, preview: card.cover)
                 .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
         } else {
             PlaylistCover(sleeves: illustrations(list))
@@ -1744,7 +1744,7 @@ struct ListenerShelf: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: albumName(group.lead) + ", " + group.lead.artist))
-                        .accessibilityValue(Text(verbatim: artDescription(group.lead, current: current)))
+                        .accessibilityValue(Text(verbatim: artDescription(group, current: current)))
                         .accessibilityIdentifier((layout == .matrix ? "listener.tile." : "listener.album.") + String(group.id))
                 }
                 if let page = fillingGrid {
@@ -1752,6 +1752,15 @@ struct ListenerShelf: View {
                 }
             }
         }
+    }
+
+    private func shelfCover(_ row: GalleryTrack, group: GalleryGroup?) -> ShelfDisplay.Cover? {
+        guard let group, case .album = group.key, group.tracks.count > 1 else {
+            return preview(row)?.cover
+        }
+        guard let display, player.connected, displayedSource == source,
+              !replacing, results.current(player.pages, includingAppend: true) else { return nil }
+        return display.albumCover(for: group.tracks, source: source)
     }
 
     @ViewBuilder private func art(_ row: GalleryTrack, group: GalleryGroup? = nil) -> some View {
@@ -1765,22 +1774,22 @@ struct ListenerShelf: View {
         } ?? false
         if (selected && (replacing || decodingCover)) || (opening && player.stream == nil) { ChangingSleeve() }
         else {
-            SelectedSleeve(row: row, image: selected ? activeFront : nil, preview: preview(row))
+            SelectedSleeve(row: row, image: selected ? activeFront : nil, preview: shelfCover(row, group: group))
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
     }
 
-    private func artDescription(_ row: GalleryTrack, current: Bool) -> String {
+    private func artDescription(_ group: GalleryGroup, current: Bool) -> String {
         var value = current ? "Now playing" : ""
         guard display != nil else { return value }
         if current { value += ", " }
-        return value + coverSource(row, selected: current)
+        return value + coverSource(group.lead, selected: current, group: group)
     }
 
-    private func coverSource(_ row: GalleryTrack, selected: Bool = false) -> String {
+    private func coverSource(_ row: GalleryTrack, selected: Bool = false, group: GalleryGroup? = nil) -> String {
         guard display != nil else { return "" }
         if (selected || playing?.id == row.id) && activeFront != nil { return "Embedded front cover" }
-        guard let entry = preview(row), entry.image != nil else { return "MPX illustration" }
+        guard let entry = shelfCover(row, group: group) else { return "MPX illustration" }
         return entry.external ? "Library cover" : "Embedded cover"
     }
 
@@ -1804,7 +1813,7 @@ struct ListenerShelf: View {
                 Text(verbatim: lead.artist).font(.subheadline.weight(.medium)).foregroundStyle(tint).padding(.top, 3)
             }
             if !artist, display != nil {
-                ReleaseSlot(entry: preview(lead), recording: group.tracks.count > 1 ? lead.title : nil,
+                ReleaseSlot(entry: preview(lead), track: lead, recording: group.tracks.count > 1 ? lead.title : nil,
                             holding: !expanded && (openingCover != nil || replacing))
             }
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -2109,6 +2118,7 @@ private struct ChangingTrack: View {
 // Preserve only the previous height so the tapped row stays under the finger.
 private struct ReleaseSlot: View {
     let entry: ShelfDisplay.Entry?
+    let track: GalleryTrack
     let recording: String?
     let holding: Bool
     @ViewState private var height: CGFloat = 0
@@ -2116,7 +2126,7 @@ private struct ReleaseSlot: View {
     var body: some View {
         Group {
             if let entry {
-                ReleaseDetails(entry: entry, recording: recording).padding(.top, 6)
+                ReleaseDetails(entry: entry, track: track, recording: recording).padding(.top, 6)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             } else if holding && height > 0 {
                 Canvas { context, size in
@@ -2166,6 +2176,7 @@ private struct ReleaseDetails: View {
     @Environment(\.creditAnchor) private var anchor
     @Environment(\.dynamicTypeSize) private var type
     let entry: ShelfDisplay.Entry
+    let track: GalleryTrack
     var recording: String?
     @ViewState private var expanded = false
 
@@ -2184,6 +2195,13 @@ private struct ReleaseDetails: View {
             if !entry.release.isEmpty {
                 Text(verbatim: entry.release.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(mist)
+            }
+            let originals = entry.originals(for: track)
+            if !originals.isEmpty {
+                Text(verbatim: originals.joined(separator: "  ·  "))
+                    .font(.subheadline).foregroundStyle(mist)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("listener.originalTags")
             }
             if !entry.credits.isEmpty {
                 Button { expanded.toggle() } label: {
@@ -2231,7 +2249,7 @@ private struct GalleryTitle: View {
     @ViewBuilder private var artwork: some View {
         if changing { ChangingSleeve() }
         else {
-            SelectedSleeve(row: track, image: front, preview: preview)
+            SelectedSleeve(row: track, image: front, preview: preview?.cover)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
@@ -2294,7 +2312,7 @@ private struct GalleryPlayback: View {
                                  compact: type.isAccessibilitySize && box.size.height < 480, front: front,
                                  preview: preview, changing: lastPosition != nil || decoding)
                         .fixedSize(horizontal: false, vertical: true)
-                    if let preview, lastPosition == nil { ReleaseDetails(entry: preview) }
+                    if let preview, lastPosition == nil { ReleaseDetails(entry: preview, track: row) }
                     if let listPosition, !type.isAccessibilitySize {
                         Text(verbatim: "\(listPosition.name) · \(listPosition.index) of \(listPosition.count)")
                             .frame(maxWidth: .infinity, alignment: .leading)

@@ -239,11 +239,41 @@ final class ShelfDisplay {
         let source: String
     }
 
+    struct Cover {
+        let image: CGImage
+        let external: Bool
+    }
+
+    // Slots refer to the ordered, independently approved page. The host
+    // supplies a group only after establishing common release provenance.
+    struct Album {
+        let members: UInt16
+        let representative: Int
+    }
+
     struct Entry {
         let image: CGImage?
+        var cover: Cover? { image.map { Cover(image: $0, external: external) } }
+        let revision: String?
         let external: Bool
         let credits: [Credit]
-        let release: [String]
+        let title, album, discNumber, trackNumber: String?
+        let edition, releaseVersion, date, originalDate, year: String?
+
+        var release: [String] {
+            [edition, releaseVersion, date, year == date ? nil : year, originalDate].compactMap { $0 }
+        }
+
+        // The listener's edited display text and the original tags are
+        // distinct. Suppress only an exact repeat of an existing label.
+        func originals(for row: GalleryTrack) -> [String] {
+            var fields = [String]()
+            if let title, !title.utf8.elementsEqual(row.title.utf8) { fields.append("Title · " + title) }
+            if let album, !album.utf8.elementsEqual(row.album.utf8) { fields.append("Album · " + album) }
+            if let discNumber { fields.append("Disc " + discNumber) }
+            if let trackNumber { fields.append("Track " + trackNumber) }
+            return fields
+        }
     }
 
     private struct Document: Decodable {
@@ -253,6 +283,7 @@ final class ShelfDisplay {
         }
         let schema: Int
         let source, track, version: String
+        let title, album, discNumber, trackNumber: String?
         let edition, releaseVersion, date, originalDate, year: String?
         let credits: [Credit]
         let art: Picture?
@@ -264,6 +295,7 @@ final class ShelfDisplay {
         let page: UUID
         let deadline: ContinuousClock.Instant
         let rows: [UUID: ListenerRow.PlaylistKey]
+        let albums: [Set<UUID>: UUID]
     }
 
     private var visit: Visit?
@@ -272,7 +304,7 @@ final class ShelfDisplay {
 
     // Only called by a host with an independent decision. Never infer a
     // display approval from the current connection or the playing track.
-    func begin(source: UUID, page: ListenerPage, approved: [UUID],
+    func begin(source: UUID, page: ListenerPage, approved: [UUID], albums: [Album] = [],
                until deadline: ContinuousClock.Instant) -> UUID? {
         withdraw()
         let now = ContinuousClock.now
@@ -283,7 +315,20 @@ final class ShelfDisplay {
             guard rows[id] == nil, let row = page.rows.first(where: { $0.id == id }) else { return nil }
             rows[id] = row.playlistKey
         }
-        let current = Visit(source: source, page: page.id, deadline: deadline, rows: rows)
+        guard albums.count <= approved.count else { return nil }
+        var covered: UInt16 = 0
+        var groups = [Set<UUID>: UUID]()
+        let valid = UInt16.max >> (16 - approved.count)
+        for album in albums {
+            let bits = album.members
+            guard bits != 0, bits & covered == 0, bits & valid == bits,
+                  approved.indices.contains(album.representative),
+                  bits & (UInt16(1) << album.representative) != 0 else { return nil }
+            let ids = approved.indices.filter { bits & (UInt16(1) << $0) != 0 }.map { approved[$0] }
+            groups[Set(ids)] = approved[album.representative]
+            covered |= bits
+        }
+        let current = Visit(source: source, page: page.id, deadline: deadline, rows: rows, albums: groups)
         visit = current
         let id = current.id
         timer = Task { [weak self] in
@@ -331,6 +376,24 @@ final class ShelfDisplay {
         return entries[row.id]
     }
 
+    // A group can borrow only pixels. A track, playlist occurrence or
+    // recording credit always uses the entry for its own exact copy.
+    func albumCover(for tracks: [GalleryTrack], source: UUID) -> Cover? {
+        guard let visit, source == visit.source, ContinuousClock.now < visit.deadline,
+              (2...16).contains(tracks.count), !visit.albums.isEmpty else { return nil }
+        let ids = Set(tracks.map(\.id))
+        guard ids.count == tracks.count, let id = visit.albums[ids],
+              let selected = entries[id], let cover = selected.cover else { return nil }
+        for track in tracks {
+            guard let member = entry(for: track, source: source) else { return nil }
+            if let image = member.image {
+                guard member.revision == selected.revision, image.width == cover.image.width,
+                      image.height == cover.image.height else { return nil }
+            }
+        }
+        return cover
+    }
+
     private static func entry(_ key: ListenerRow.PlaylistKey, document: Data, pixels: Data) -> Entry? {
         guard document.count <= 32 * 1024, pixels.count <= 128 * 128 * 3,
               let doc = try? JSONDecoder().decode(Document.self, from: document),
@@ -345,8 +408,9 @@ final class ShelfDisplay {
             guard credit.position == position else { return nil }
             last = role
         }
-        let release = [doc.edition, doc.releaseVersion, doc.date ?? doc.year, doc.originalDate].compactMap { $0 }
-        guard (release + doc.credits.map(\.label)).allSatisfy({ text in
+        let tags = [doc.title, doc.album, doc.discNumber, doc.trackNumber, doc.edition,
+                    doc.releaseVersion, doc.date, doc.year, doc.originalDate].compactMap { $0 }
+        guard (tags + doc.credits.map(\.label)).allSatisfy({ text in
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                 text.unicodeScalars.count <= 120 && text.unicodeScalars.allSatisfy {
                     !$0.properties.isBidiControl && $0.properties.generalCategory != .control
@@ -366,6 +430,9 @@ final class ShelfDisplay {
                                         shouldInterpolate: true, intent: .defaultIntent) else { return nil }
             image = decoded
         } else if !pixels.isEmpty { return nil }
-        return Entry(image: image, external: doc.art?.origin == "external", credits: doc.credits, release: release)
+        return Entry(image: image, revision: doc.art?.revision, external: doc.art?.origin == "external", credits: doc.credits,
+                     title: doc.title, album: doc.album, discNumber: doc.discNumber, trackNumber: doc.trackNumber,
+                     edition: doc.edition, releaseVersion: doc.releaseVersion, date: doc.date,
+                     originalDate: doc.originalDate, year: doc.year)
     }
 }

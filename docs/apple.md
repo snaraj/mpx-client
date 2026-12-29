@@ -417,12 +417,20 @@ The app leaves original cover artwork unmarked.
 
 The standard listening connection cannot fetch unselected covers or credits.
 An Apple host with a separate, active display visit can show approved previews
-in the library, search results, playlists and player. Expand **Recording credits**
+in the library, search results, playlists and player. Look below the release
+for the original title and album when they differ from the displayed labels.
+Disc and track numbers keep their original formatting. The year remains
+visible if the date contains different information. Expand **Recording credits**
 in the player to read the names in each role in source order. The album view
 names the recording when several tracks share the screen. Different copies
 of the same title can have different credits. Expiry or withdrawal removes that
 visit’s previews and credits. An active recording can still supply its own
 embedded cover.
+
+A grouped album can show another track’s cover only if the publisher verifies
+the exact release and separately approves that complete group in one visit.
+A title match, a partial group or conflicting images cannot supply it. Track
+thumbnails and credits always refer to their own recording.
 
 ### Search while you browse
 

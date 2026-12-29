@@ -709,6 +709,69 @@ enum ListenerCatalogTests {
         func beginDisplayVisit() -> UUID {
             display.begin(source: visit, page: firstBatch, approved: exact, until: expiry)!
         }
+        let allTags: Fields = ["title": "Original song", "album": "Original album",
+            "edition": "Live", "releaseVersion": "Stereo", "date": "2020-11-05",
+            "originalDate": "1999-09-09", "year": "2021", "discNumber": "02/04", "trackNumber": "07/13"]
+        let tagged = try JSONSerialization.data(withJSONObject: metadata.merging(allTags) { _, new in new })
+        let tagVisit = beginDisplayVisit()
+        precondition(display.present(tagVisit, row: blue.id) { (tagged, pixels) })
+        let complete = display.entry(for: blue, source: visit)!
+        precondition(complete.release == ["Live", "Stereo", "2020-11-05", "2021", "1999-09-09"])
+        precondition(complete.originals(for: blue) == ["Title · Original song", "Album · Original album",
+                                                     "Disc 02/04", "Track 07/13"])
+        for field in allTags.keys {
+            var invalid = metadata.merging(allTags) { _, new in new }
+            invalid[field] = "hidden\nline"
+            let bytes = try JSONSerialization.data(withJSONObject: invalid)
+            let next = beginDisplayVisit()
+            precondition(display.present(next, row: blue.id) { (tagged, pixels) })
+            precondition(!display.present(next, row: blue.id) { (bytes, pixels) })
+            precondition(display.entry(for: blue, source: visit) == nil)
+        }
+        // Only an independently authorized release grouping may choose
+        // another row's pixels. The recording never inherits a cover.
+        let fourth = GalleryTrack(firstBatch.rows[3])
+        let albumRows = [blue, fourth]
+        var fourthFields = metadata
+        fourthFields["track"] = item(4)["id"]!
+        let fourthBytes = try JSONSerialization.data(withJSONObject: fourthFields)
+        var firstFields = metadata
+        firstFields["art"] = NSNull()
+        let withoutPicture = try JSONSerialization.data(withJSONObject: firstFields)
+        let group = ShelfDisplay.Album(members: 3, representative: 1)
+        func grouped(_ albums: [ShelfDisplay.Album]) -> UUID? {
+            display.begin(source: visit, page: firstBatch, approved: albumRows.map(\.id),
+                          albums: albums, until: expiry)
+        }
+        let ordinary = grouped([])!
+        precondition(display.present(ordinary, row: fourth.id) { (fourthBytes, pixels) })
+        precondition(display.present(ordinary, row: blue.id) { (withoutPicture, Data()) })
+        precondition(display.albumCover(for: albumRows, source: visit) == nil)
+        let allowed = grouped([group])!
+        precondition(display.present(allowed, row: fourth.id) { (fourthBytes, pixels) })
+        precondition(display.albumCover(for: albumRows, source: visit) == nil)
+        precondition(display.present(allowed, row: blue.id) { (withoutPicture, Data()) })
+        precondition(display.albumCover(for: albumRows.reversed(), source: visit)?.image.width == 1)
+        precondition(display.entry(for: blue, source: visit)?.image == nil)
+        precondition(display.albumCover(for: [fourth], source: visit) == nil)
+        precondition(display.albumCover(for: [fourth, blue, blue], source: visit) == nil)
+        precondition(display.albumCover(for: [blue, amber], source: visit) == nil)
+        precondition(display.albumCover(for: albumRows, source: UUID()) == nil)
+        var alternative = picture
+        alternative["revision"] = "ae974d4a74c2371d8cfe842b7aa4f6698de8570526eeb3db1941b0b72311d470"
+        var alternativeFields = metadata
+        alternativeFields["art"] = alternative
+        let distinct = try JSONSerialization.data(withJSONObject: alternativeFields)
+        precondition(display.present(allowed, row: blue.id) { (distinct, Data([0, 0, 255])) })
+        precondition(display.albumCover(for: albumRows, source: visit) == nil)
+        precondition(display.entry(for: blue, source: visit)?.image?.width == 1)
+        precondition(grouped([group, group]) == nil)
+        precondition(display.albumCover(for: albumRows, source: visit) == nil)
+        for invalid in [ShelfDisplay.Album(members: 0, representative: 0), .init(members: 1, representative: 1),
+                        .init(members: 5, representative: 0), .init(members: 1, representative: -1),
+                        .init(members: 3, representative: 2)] {
+            precondition(grouped([invalid]) == nil)
+        }
         let old = beginDisplayVisit()
         precondition(display.present(old, row: blue.id) { (doc, pixels) })
         let shown = display.entry(for: blue, source: visit)
@@ -778,6 +841,13 @@ enum ListenerCatalogTests {
         precondition(display.present(bare, row: blue.id) { (noArt, Data()) })
         precondition(display.entry(for: blue, source: visit)?.image == nil)
         precondition(display.entry(for: blue, source: visit)?.credits.count == 2)
+        precondition(display.present(bare, row: blue.id) { (tagged, pixels) })
+        var original = metadata
+        original["title"] = blue.title
+        original["album"] = blue.album.isEmpty ? nil : blue.album
+        let duplicate = try JSONSerialization.data(withJSONObject: original)
+        precondition(display.present(bare, row: blue.id) { (duplicate, Data()) })
+        precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == [])
         precondition(!display.present(bare, row: blue.id) { nil })
         precondition(display.entry(for: blue, source: visit) == nil)
         print("PASS exact display rows, admission, retirement and no-art credits")
