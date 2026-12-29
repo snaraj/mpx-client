@@ -774,6 +774,10 @@ struct GalleryPull {
         self.travel = travel
     }
 
+    static func blockNewTouches(expanded: Bool, fraction: CGFloat, pulling: Bool) -> Bool {
+        pulling || fraction != (expanded ? 1 : 0)
+    }
+
     func commits(height: CGFloat, projected: CGFloat) -> Bool {
         let threshold = min(128, max(72, height / 5))
         return travel >= threshold && (minimizing ? projected : -projected) >= threshold
@@ -797,6 +801,22 @@ private struct ShelfLayer: ViewModifier {
     }
 }
 
+#if os(iOS)
+// UIKit keeps the initiating touch on its original recognizer. A new finger
+// must hit neither the moving controls nor a track underneath them.
+private struct PlayerTouchShield: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isMultipleTouchEnabled = true
+        view.accessibilityElementsHidden = true
+        view.accessibilityIdentifier = "listener.motionShield"
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+#endif
+
 // Drive visibility and position from the same presentation value. In
 // particular the shelf must stay behind the panel until the last frame,
 // even when SwiftUI has already committed the changed accessibility tree.
@@ -804,6 +824,7 @@ private struct PlayerPresentation<Shelf: View, Panel: View>: View, Animatable {
     nonisolated var fraction: CGFloat
     let height: CGFloat
     let expanded: Bool
+    let pulling: Bool
     @ViewBuilder let shelf: Shelf
     @ViewBuilder let panel: Panel
 
@@ -821,6 +842,12 @@ private struct PlayerPresentation<Shelf: View, Panel: View>: View, Animatable {
                     .accessibilityHidden(!expanded)
                     .allowsHitTesting(expanded)
             }
+            #if os(iOS)
+            if GalleryPull.blockNewTouches(expanded: expanded, fraction: fraction, pulling: pulling) {
+                PlayerTouchShield().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.identity).accessibilityHidden(true)
+            }
+            #endif
         }.clipped()
     }
 }
@@ -949,7 +976,8 @@ struct ListenerShelf: View {
             let drag = validPull
             let height = max(1, area.size.height)
             let travel = reduced ? 0 : min(1, (drag?.travel ?? 0) / height)
-            PlayerPresentation(fraction: expanded ? 1 - travel : travel, height: height, expanded: expanded) {
+            PlayerPresentation(fraction: expanded ? 1 - travel : travel, height: height,
+                               expanded: expanded, pulling: drag != nil) {
                 VStack(spacing: 0) {
                     header(playing: false, height: height)
                     library
