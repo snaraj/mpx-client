@@ -486,6 +486,30 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_progress_does_not_refund_replay_bytes() {
+        let (mut w, stop) = worker(65_535);
+        for frame in [1, 2] {
+            let lost = w.run(peer(frame, Fault::Lost), copy_frames, |ticket, _| {
+                if ticket.frames().start == frame - 1 {
+                    stop.confirm(&ticket, frame).unwrap();
+                }
+                true
+            });
+            assert_eq!(lost, Err(Error::Disconnected));
+            assert_eq!(w.confirmed(), frame);
+        }
+        // The first replacement already spent 32 KiB. The next header
+        // request would exceed the total by one byte, despite progress.
+        assert_eq!(
+            w.run(peer(3, Fault::None), copy_frames, |_, _| panic!(
+                "refunded replay bytes"
+            )),
+            Err(Error::Exhausted)
+        );
+        assert_eq!(w.confirmed(), 2);
+    }
+
+    #[test]
     fn bounded_pending_output_and_drain() {
         let (mut w, stop) = worker(65536);
         let mut last = None;
