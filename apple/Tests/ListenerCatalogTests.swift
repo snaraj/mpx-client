@@ -74,6 +74,11 @@ enum ListenerCatalogTests {
     private static func playerGestures() {
         let selection = UUID()
         for minimizing in [true, false] {
+            let rest: CGFloat = minimizing ? 1 : 0
+            precondition(!GalleryPull.blockNewTouches(expanded: minimizing, fraction: rest, pulling: false))
+            precondition(GalleryPull.blockNewTouches(expanded: minimizing, fraction: rest, pulling: true))
+            precondition(GalleryPull.blockNewTouches(expanded: minimizing, fraction: 0.5, pulling: false))
+            precondition(GalleryPull.blockNewTouches(expanded: minimizing, fraction: 1 - rest, pulling: false))
             let sign: CGFloat = minimizing ? 1 : -1
             func pull(_ y: CGFloat, sideways: CGFloat = 0) -> GalleryPull? {
                 GalleryPull(selection: selection, minimizing: minimizing,
