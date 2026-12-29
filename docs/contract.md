@@ -472,6 +472,57 @@ portable framing and cursor cases. These copy synthetic sample bytes
 through a test decoder. Qualify the actual FLAC decoder and device output
 separately. Disable this optional worker independently of ordinary playback.
 
+### Opt-in playback across fresh visits
+
+A trusted host can call [`stream::resume::host::play`](../src/stream/host.rs)
+once on a serial worker with one immutable selection, its approved format,
+exact frame count and `Codec::Wave` or, with the local decoder,
+`Codec::Flac { max_replay_bytes }`. The host owns authentication, I/O,
+revocation and rendering. The entry point installs no route and changes
+no player or protocol. Use ordinary single-visit playback to opt out.
+
+- Implement `Host::open` for that exact selection. Register the supplied
+  `Stop` with the control side before doing any work. Obtain independent
+  approval for every attempt and follow the binding, integrity and serial
+  rules above. Return the local mean setup round trip, or zero. Only a
+  proven connection loss is `OpenError::Disconnected`. Map a denial,
+  bad reply or ambiguous failure to `Denied`. Use the transport error
+  distinctions above for reads. An adapter that collapses all failures
+  into a connection abort is unsuitable.
+- The first open and each replacement have a five-second budget through
+  first dispatch. The replacement budget includes flushing. At most six
+  opens per budget wait 0, 125, 250, 375, 750 and 1,500 ms respectively.
+  A route change can shorten a wait. It cannot extend the deadline.
+  Enforce the supplied cutoff in setup and initial reads, then enforce the
+  grant deadline and bounded I/O timeouts. The worker cannot interrupt
+  a blocked host call. On cancellation, withdrawal or suspension, revoke
+  the stop handle, cancel blocked work and silence queued audio immediately.
+- Serialize `schedule` with cancellation and enforce the grant deadline
+  through actual rendering. Copy or play the whole supplied interval before
+  returning true. Keep the ticket for output confirmation. The PCM slice
+  lasts only for this call. Report an actual contiguous rendered prefix
+  with `stop.confirm(&ticket, through)`, using an absolute exclusive frame
+  index. Partial confirmations may follow each other during later reads.
+  Never count decoded, submitted or merely buffered frames as played.
+- WAVE uses the adaptive window above and reuses one extra output block
+  of at most 100 ms. FLAC leaves room for another full block within its
+  smaller queue before decoding more. The worker waits for confirmation
+  when space runs low and through the last frame at end of input. Each
+  wait ends on withdrawal, grant expiry or five seconds without reaching
+  its target. No polling or render-thread wait is needed.
+- On a lost reader, `flush` must synchronously stop and discard all old
+  output before any fresh visit. The old tickets have already expired.
+  A refused flush or schedule ends playback. A replacement starts at
+  the first unconfirmed frame. A second loss without confirmed progress
+  or more than six replacements per play ends recovery. Terminal visit
+  errors also flush output. A failed open has no output to flush.
+
+Run `cargo test --locked --offline --test resume host_playback` for
+generated WAV cases and `cargo test --locked --offline --lib
+stream::resume::flac::tests::host_replays` for the portable FLAC input
+and drain case. These exercise a synthetic host. A real transport,
+decoder and device output still need separate qualification.
+
 ### Sequential decoder input
 
 For decoders that consume tiny fragments, `RangeReader::sequential` takes

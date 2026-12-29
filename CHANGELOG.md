@@ -5,6 +5,9 @@
 - Keep search suggestions readable at large text sizes, match repeated
   labels once per edit and reuse illustrated sleeves in dense Apple grids.
   Wrap long queries and keep the mini player legible as the keyboard closes.
+- Let an opt-in Rust host resume WAV or FLAC after transport loss
+  with a fresh approved visit and confirmed output. Existing players
+  and listening permissions are unchanged.
 - Return from an album or playlist with the iPhone edge gesture. Use
   Forward in the same visit, or drag the player heading to minimize.
 - On Android, expand the mini player and return with system Back.
