@@ -2069,12 +2069,26 @@ private struct GallerySteps {
 
 private struct ChangingSleeve: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 9).fill(ivory.opacity(0.055))
-            .aspectRatio(1, contentMode: .fit)
-            .overlay {
-                Image(systemName: "music.note").font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(mist)
-            }.accessibilityHidden(true)
+        // A scrolled release may expose only one edge of the sleeve. Keep
+        // neutral grooves visible there without retaining any previous art.
+        Canvas(opaque: true) { context, size in
+            let frame = CGRect(origin: .zero, size: size)
+            context.fill(Path(frame), with: .color(midnight))
+            context.fill(Path(frame), with: .linearGradient(
+                Gradient(colors: [mist.opacity(0.23), mist.opacity(0.04), mist.opacity(0.25)]),
+                startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
+            let spacing = max(5, size.width / 21)
+            for radius in stride(from: max(15, size.width * 0.15), to: size.width * 0.72, by: spacing) {
+                let circle = CGRect(x: frame.midX - radius, y: frame.midY - radius,
+                                    width: radius * 2, height: radius * 2)
+                context.stroke(Path(ellipseIn: circle), with: .color(mist.opacity(0.4)), lineWidth: 1)
+            }
+        }
+        .aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay {
+            Image(systemName: "music.note").font(.system(size: 22, weight: .medium))
+                .foregroundStyle(mist)
+        }.accessibilityHidden(true)
     }
 }
 
@@ -2103,7 +2117,16 @@ private struct ReleaseSlot: View {
                 ReleaseDetails(entry: entry, recording: recording).padding(.top, 6)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             } else if holding && height > 0 {
-                Color.clear.frame(height: height).accessibilityHidden(true).allowsHitTesting(false)
+                Canvas { context, size in
+                    let lines = min(6, max(1, Int(size.height / 32)))
+                    let spacing = size.height / CGFloat(lines)
+                    for line in 0..<lines {
+                        let width = size.width * (line.isMultiple(of: 2) ? 0.46 : 0.3)
+                        let rect = CGRect(x: 0, y: (CGFloat(line) + 0.5) * spacing - 3,
+                                          width: width, height: 6)
+                        context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(mist.opacity(0.22)))
+                    }
+                }.frame(height: height).accessibilityHidden(true).allowsHitTesting(false)
             }
         }.onChange(of: holding || entry != nil) {
             if !holding && entry == nil { height = 0 }
