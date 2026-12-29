@@ -65,6 +65,18 @@ impl<'a, C: Authorized<'a>> Channel<'a> for Input<'a, C> {
     }
 }
 
+fn capacity_at(format: Format, queued: u64, remaining: Duration) -> Result<(), Error> {
+    if queued > (4 * quantum(format)).min(MAX_BYTES / format.frame_bytes()) as u64 {
+        return Err(Error::QueueFull);
+    }
+    let span =
+        Duration::from_nanos((queued * 1_000_000_000).div_ceil(u64::from(format.sample_rate)));
+    if remaining <= span {
+        return Err(Error::InsufficientTime);
+    }
+    Ok(())
+}
+
 /// One immutable recording. Keep the worker alive through output drain.
 /// On withdrawal call Stop::revoke, cancel I/O and discard pending audio.
 pub struct Worker<'a, C> {
@@ -166,6 +178,7 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
         }
         self.ready = false;
         let grant = channel.grant();
+        drop(self.stop.check()?);
         validate(grant, self.selection, self.serial)?;
         let attempt = Arc::new(Attempt {
             replay: AtomicBool::new(self.serial != 0),
@@ -184,7 +197,15 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
             AudioFormat::Flac,
             grant.deadline,
         )
-        .map_err(|_| Error::Rejected)?;
+        .map_err(|_| {
+            if self.stop.check().is_err() {
+                Error::Revoked
+            } else if Instant::now() >= grant.deadline {
+                Error::Expired
+            } else {
+                Error::Rejected
+            }
+        })?;
         self.stop.check()?.reader = Some(retire.clone());
         let format = self.format;
         let stride = format.frame_bytes();
@@ -205,16 +226,12 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
                         let end = start + (bytes.len() / stride) as u64;
                         let gate = self.stop.check().map_err(|_| ErrorKind::BrokenPipe)?;
                         retire.check()?;
-                        let queued = end - gate.confirmed;
-                        if queued > (4 * quantum(format)).min(MAX_BYTES / stride) as u64 {
-                            failure = Error::QueueFull;
-                            return Err(ErrorKind::BrokenPipe.into());
-                        }
-                        let span = Duration::from_nanos(
-                            (queued * 1_000_000_000).div_ceil(u64::from(format.sample_rate)),
-                        );
-                        if grant.deadline.saturating_duration_since(Instant::now()) <= span {
-                            failure = Error::InsufficientTime;
+                        if let Err(reason) = capacity_at(
+                            format,
+                            end - gate.confirmed,
+                            grant.deadline.saturating_duration_since(Instant::now()),
+                        ) {
+                            failure = reason;
                             return Err(ErrorKind::BrokenPipe.into());
                         }
                         let ticket = Ticket {
@@ -507,6 +524,33 @@ mod tests {
             Err(Error::Exhausted)
         );
         assert_eq!(w.confirmed(), 2);
+    }
+
+    #[test]
+    fn scheduled_frames_need_time_to_finish_before_expiry() {
+        let interval = Duration::from_millis(100);
+        assert_eq!(
+            capacity_at(FORMAT, 4410, interval),
+            Err(Error::InsufficientTime)
+        );
+        assert_eq!(
+            capacity_at(FORMAT, 4410, interval + Duration::from_nanos(1)),
+            Ok(())
+        );
+        assert_eq!(
+            capacity_at(FORMAT, 1, Duration::from_nanos(22675)),
+            Err(Error::InsufficientTime)
+        );
+        assert_eq!(capacity_at(FORMAT, 1, Duration::from_nanos(22676)), Ok(()));
+        let high = Format {
+            sample_rate: 192000,
+            bits: 24,
+            ..FORMAT
+        };
+        assert_eq!(
+            capacity_at(high, 19201, Duration::from_secs(1)),
+            Err(Error::QueueFull)
+        );
     }
 
     #[test]
