@@ -100,6 +100,9 @@ struct GalleryIndex {
         var bytes = [UInt8]()
         var count = 0
     }
+    // Match a repeated label once, then project that answer back onto
+    // every copy in display order. Three fields share each Rust mask.
+    private var slots = [(title: Int, artist: Int, album: Int)]()
     private var blocks = [Block]()
     private var visit: UUID?
     private var revision: UUID?
@@ -151,25 +154,44 @@ struct GalleryIndex {
             recent.removeAll(keepingCapacity: true)
             blocks.removeAll()
             revision = nil
+            slots.removeAll(keepingCapacity: true)
+            var unique = [Data: Int]()
             var next = Block()
+            func slot(_ label: String) -> Int {
+                // Swift string equality ignores some differences in scalars.
+                // Keep them distinct until normalization, as for the query.
+                let key = Data(label.utf8)
+                if let slot = unique[key] { return slot }
+                let index = unique.count
+                unique[key] = index
+                next.bytes.append(contentsOf: Self.folded(label).utf8)
+                next.bytes.append(0)
+                if index % 3 == 2 {
+                    next.count += 1
+                    // Short, distinct labels can fill the native row budget
+                    // before the byte budget. End only on a complete triple.
+                    if next.count == 2112 || next.bytes.count >= 96 * 1024 {
+                        blocks.append(next)
+                        next = Block()
+                    }
+                }
+                return index
+            }
             for row in rows {
                 if Task.isCancelled { return nil }
-                for label in [row.title, row.artist, row.album] {
-                    next.bytes.append(contentsOf: Self.folded(label).utf8)
-                    next.bytes.append(0)
-                }
+                let fields = (slot(row.title), slot(row.artist), slot(row.album))
+                slots.append(fields)
+            }
+            // Complete the last triple. An empty shelf must still check syntax.
+            let used = unique.count % 3
+            if used != 0 || rows.isEmpty {
+                next.bytes.append(contentsOf: repeatElement(0, count: 3 - used))
                 next.count += 1
-                if next.bytes.count >= 96 * 1024 {
-                    blocks.append(next)
-                    next = Block()
-                }
             }
             if next.count > 0 { blocks.append(next) }
-            // Still check syntax on an empty catalog, without creating a hit.
-            if rows.isEmpty { blocks.append(Block(bytes: [0, 0, 0], count: 1)) }
             revision = query.revision
         }
-        var offset = 0
+        var masks = [UInt8]()
         for block in blocks {
             if Task.isCancelled { return nil }
             var matches = [UInt8](repeating: 0, count: block.count)
@@ -181,22 +203,28 @@ struct GalleryIndex {
                     "Try a shorter, simpler pattern."
                 return hits
             }
-            if rows.isEmpty { return hits }
-            guard block.count <= rows.count - offset else { return nil }
-            for (i, mask) in matches.enumerated() where mask != 0 {
-                let row = rows[offset + i]
-                hits.rows.append(row)
-                if hits.suggestions.count >= 4 { continue }
-                for (bit, label) in [(2, row.artist), (4, row.album), (1, row.title)] where
-                    mask & UInt8(bit) != 0 && !label.isEmpty && ListenerCatalog.accepts(label) &&
-                    !hits.suggestions.contains(label) && hits.suggestions.count < 4 &&
-                    Self.folded(label) != text {
-                    hits.suggestions.append(label)
-                }
-            }
-            offset += block.count
+            masks.append(contentsOf: matches)
         }
-        guard offset == rows.count, !Task.isCancelled else { return nil }
+        guard slots.count == rows.count, !Task.isCancelled else { return nil }
+        func matched(_ index: Int) -> Bool {
+            masks[index / 3] & (1 << (index % 3)) != 0
+        }
+        for (i, fields) in slots.enumerated() {
+            if i.isMultiple(of: 256), Task.isCancelled { return nil }
+            let mask = (matched(fields.title) ? 1 : 0) | (matched(fields.artist) ? 2 : 0) |
+                (matched(fields.album) ? 4 : 0)
+            guard mask != 0 else { continue }
+            let row = rows[i]
+            hits.rows.append(row)
+            if hits.suggestions.count >= 4 { continue }
+            for (bit, label) in [(2, row.artist), (4, row.album), (1, row.title)] where
+                mask & bit != 0 && !label.isEmpty && ListenerCatalog.accepts(label) &&
+                !hits.suggestions.contains(label) && hits.suggestions.count < 4 &&
+                Self.folded(label) != text {
+                hits.suggestions.append(label)
+            }
+        }
+        guard !Task.isCancelled else { return nil }
         // Many adjacent prefixes select identical rows. Share that array
         // while keeping each edit's suggestions and matching mode separate.
         let edit = (query, hits.suggestions)
@@ -346,12 +374,35 @@ private struct Sleeve: View {
     }
 }
 
+// Dense grids reuse these small drawings across body updates. This cache
+// holds only generated illustrations. It never sees artwork or row metadata.
+@MainActor
+private final class SleeveTiles {
+    private let images = NSCache<NSNumber, CGImage>()
+    init() {
+        images.countLimit = 96
+        images.totalCostLimit = 16 * 1024 * 1024
+    }
+
+    func image(_ seed: UInt32) -> CGImage? {
+        let key = NSNumber(value: seed)
+        if let image = images.object(forKey: key) { return image }
+        let renderer = ImageRenderer(content: Sleeve(seed: seed).saturation(0.78)
+            .frame(width: 208, height: 208))
+        renderer.isOpaque = true
+        guard let image = renderer.cgImage else { return nil }
+        images.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        return image
+    }
+}
+
 // A front may describe only the active selection, never another copy
 // with a matching title, artist, album or sequence.
 private struct SelectedSleeve: View {
     let row: GalleryTrack
     let image: CGImage?
     var preview: ShelfDisplay.Cover?
+    var tiles: SleeveTiles?
 
     var body: some View {
         if let image {
@@ -366,6 +417,9 @@ private struct SelectedSleeve: View {
             }.accessibilityElement(children: .ignore)
                 .accessibilityLabel(preview?.external == true ? "Library cover" : "Embedded cover")
                 .accessibilityIdentifier("listener.preview")
+        } else if let tile = tiles?.image(row.sleeve) {
+            Image(decorative: tile, scale: 1).resizable().aspectRatio(1, contentMode: .fit)
+                .accessibilityElement(children: .ignore).accessibilityLabel("MPX illustration")
         } else { Sleeve(seed: row.sleeve).saturation(0.78) }
     }
 }
@@ -757,18 +811,153 @@ struct GalleryResults {
     }
 }
 
+// A forward hint is scoped to one visit and shelf. Resolve again on use.
+// It contains neither a row nor a capability to start playback.
+struct GalleryTrail: Equatable {
+    enum Destination: Equatable {
+        case group(GalleryGroup.Key), playlist(UUID)
+    }
+    let visit: UUID
+    let layout: GalleryLayout
+    let destination: Destination
+
+    func matches(_ source: UUID, layout: GalleryLayout, results: GalleryResults,
+                 book: VisitPlaylists) -> Bool {
+        guard source == visit, layout == self.layout, results.source == source else { return false }
+        switch destination {
+        case .group(let key): return results.detail(key, source: source) != nil
+        case .playlist(let id): return book.lists.contains { $0.id == id }
+        }
+    }
+}
+
+// Use actual travel to commit. A fast flick over the threshold followed by
+// a reversal must not become a dismissal based on an earlier velocity.
+struct GalleryPull {
+    let selection: UUID
+    let minimizing: Bool
+    let travel: CGFloat
+
+    init?(selection: UUID, minimizing: Bool, translation: CGSize) {
+        let travel = minimizing ? translation.height : -translation.height
+        guard travel > abs(translation.width), travel.isFinite else { return nil }
+        self.selection = selection
+        self.minimizing = minimizing
+        self.travel = travel
+    }
+
+    static func blockNewTouches(expanded: Bool, fraction: CGFloat, pulling: Bool) -> Bool {
+        pulling || fraction != (expanded ? 1 : 0)
+    }
+
+    func commits(height: CGFloat, projected: CGFloat) -> Bool {
+        let threshold = min(128, max(72, height / 5))
+        return travel >= threshold && (minimizing ? projected : -projected) >= threshold
+    }
+}
+
 // Keep a covered scroll view at its original size and offset. Opacity
 // alone can leave its UIKit scroll surface in the accessibility hit test.
 private struct ShelfLayer: ViewModifier {
     let covered: Bool
+    var reveal = false
     func body(content: Content) -> some View {
         GeometryReader { area in
             content.frame(width: area.size.width, height: area.size.height)
-                .offset(x: covered ? -area.size.width : 0)
+                .offset(x: covered && !reveal ? -area.size.width : 0)
+                .animation(nil, value: covered && !reveal)
                 .disabled(covered)
                 .accessibilityHidden(covered)
                 .allowsHitTesting(!covered)
         }.clipped()
+    }
+}
+
+#if os(iOS)
+// UIKit keeps the initiating touch on its original recognizer. A new finger
+// must hit neither the moving controls nor a track underneath them.
+private struct PlayerTouchShield: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isMultipleTouchEnabled = true
+        view.accessibilityElementsHidden = true
+        view.accessibilityIdentifier = "listener.motionShield"
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
+}
+#endif
+
+// Drive visibility and position from the same presentation value. In
+// particular the shelf must stay behind the panel until the last frame,
+// even when SwiftUI has already committed the changed accessibility tree.
+private struct PlayerPresentation<Shelf: View, Panel: View>: View, Animatable {
+    nonisolated var fraction: CGFloat
+    let height: CGFloat
+    let expanded: Bool
+    let pulling: Bool
+    @ViewBuilder let shelf: Shelf
+    @ViewBuilder let panel: Panel
+
+    nonisolated var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    var body: some View {
+        ZStack {
+            shelf.modifier(ShelfLayer(covered: expanded, reveal: fraction < 1))
+            if expanded || fraction > 0 {
+                panel.transition(.identity)
+                    .offset(y: height * (1 - fraction))
+                    .accessibilityHidden(!expanded)
+                    .allowsHitTesting(expanded)
+            }
+            #if os(iOS)
+            if GalleryPull.blockNewTouches(expanded: expanded, fraction: fraction, pulling: pulling) {
+                PlayerTouchShield().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.identity).accessibilityHidden(true)
+            }
+            #endif
+        }.clipped()
+    }
+}
+
+// A multiline text change (including paste or dictation) can cancel a
+// queued search, but it can never authorize a source request.
+struct GallerySearchDraft {
+    var text = "" {
+        didSet {
+            if pending && !text.utf8.elementsEqual(oldValue.utf8) { pending = false }
+        }
+    }
+    private(set) var pending = false
+
+    // Done may arrive as a newline in a wrapping field. It can dismiss
+    // the keyboard, even when the original text remains unchanged.
+    mutating func edit(_ value: String) -> Bool {
+        guard value.contains(where: \.isNewline) else { text = value; return true }
+        pending = false
+        let lines = value.split(whereSeparator: \.isNewline)
+        if !text.utf8.elementsEqual(lines.joined(separator: "").utf8) {
+            text = lines.joined(separator: " ")
+        }
+        return false
+    }
+
+    mutating func cancel() { pending = false }
+
+    mutating func submit(local: Bool, browsing: Bool) -> String? {
+        pending = false
+        guard !local, ListenerCatalog.accepts(text) else { return nil }
+        pending = browsing
+        return browsing ? nil : text
+    }
+
+    mutating func resume(local: Bool) -> String? {
+        guard pending else { return nil }
+        return submit(local: local, browsing: false)
     }
 }
 
@@ -794,16 +983,26 @@ struct ListenerShelf: View {
     @ViewState private var showingIcons = false
     @ViewState private var pendingForget = false
     @ViewState private var searching = false
-    @ViewState private var draft = ""
+    @ViewState private var input = GallerySearchDraft()
+    private var draft: String { input.text }
     @FocusState private var focused: Bool
     @ViewState private var playableOnly = false
     @ViewState private var selectedGroup: GalleryGroup.Key?
     @ViewState private var expanded = false
+    @ViewState private var forward: GalleryTrail?
+    @ViewState private var preserveShelf = false
+    @ViewState private var detailTrack: UInt64?
+    @ViewState private var detailEntry: UUID?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.2))) private var pull: GalleryPull?
+    @AccessibilityFocusState private var playerFocus: Bool?
+    @ViewState private var refocusSearch = false
     @ViewState private var book = VisitPlaylists()
     @ViewState private var sheet: PlaylistSheet?
     @ViewState private var added: (list: UUID, entry: UUID, name: String)?
     @ViewState private var listRows = [ListenerRow.PlaylistKey: GalleryTrack]()
     @ViewState private var results = GalleryResults()
+    @ViewState private var tiles = SleeveTiles()
     @ViewState private var cover: (selection: UUID, image: CGImage?)?
     @ViewState private var openingCover: ListenerRow.PlaylistKey?
 
@@ -843,7 +1042,6 @@ struct ListenerShelf: View {
     private var replacing: Bool { outgoing?.source == source && player.connected }
     @ViewState private var localSearch = false
     @ViewState private var regex = false
-    @ViewState private var pending: String?
     @ViewState private var hits: GalleryHits?
     @ViewState private var lookup = GalleryLookup()
     @ViewState private var scrollAnchor: UInt64?
@@ -855,42 +1053,80 @@ struct ListenerShelf: View {
     private var tint: Color { icon.highlight }
     private var query: String { player.pages.last?.query ?? "" }
     private var queryChanged: Bool { !query.utf8.elementsEqual(draft.utf8) }
-    private var staleSubmission: Bool {
-        guard let pending else { return false }
-        return !pending.utf8.elementsEqual(draft.utf8)
-    }
     private var source: UUID { player.generation }
     private var playing: GalleryTrack? { player.stream.map { GalleryTrack($0.recording.row) } }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            header
-            ZStack {
-                library.modifier(ShelfLayer(covered: expanded))
-                if expanded {
-                    if replacing, let outgoing {
-                        GalleryPlayback(player: player, row: outgoing.track, format: outgoing.format,
-                                        tint: tint, steps: GallerySteps(),
-                                        listPosition: availableLists ? outgoing.position : nil, lastPosition: outgoing.elapsed)
-                    } else if let stream = player.stream {
-                        GalleryPlayback(player: player, row: GalleryTrack(stream.recording.row),
-                                        format: stream.format, tint: tint, steps: steps(for: stream),
-                                        listPosition: availableLists ? book.position : nil, front: activeFront,
-                                        preview: preview(GalleryTrack(stream.recording.row)), decoding: decodingCover)
-                            .id(stream.recording.row.id)
-                    }
-                }
+    private var validPull: GalleryPull? {
+        guard let pull, pull.selection == player.stream?.selection, pull.minimizing == expanded,
+              !replacing, source == displayedSource, sheet == nil, !showingOptions else { return nil }
+        return pull
+    }
+
+    private func playerDrag(minimizing: Bool, height: CGFloat) -> some Gesture {
+        let selection = player.stream?.selection
+        let visit = source
+        return DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($pull) { value, state, _ in
+                guard let selection else { return }
+                state = GalleryPull(selection: selection, minimizing: minimizing, translation: value.translation)
             }
-            if !expanded {
-                if sheet == nil { addition }
-                if replacing, let outgoing {
-                    HStack {
-                        ChangingSleeve().frame(width: 44)
-                        miniCredits(outgoing.track)
-                        Spacer()
-                        ChangingTrack().frame(maxWidth: 100)
-                    }.padding(.horizontal, 16).padding(.vertical, 8).background(ivory.opacity(0.09))
-                } else if let stream = player.stream { mini(stream) }
+            .onEnded { value in
+                guard let selection, selection == player.stream?.selection, visit == source,
+                      !replacing, sheet == nil, !showingOptions, expanded == minimizing,
+                      let motion = GalleryPull(selection: selection, minimizing: minimizing, translation: value.translation),
+                      motion.commits(height: height, projected: value.predictedEndTranslation.height) else { return }
+                withAnimation(reduced ? nil : .easeOut(duration: 0.2)) { expanded = !minimizing }
+            }
+    }
+
+    @ViewBuilder private var playback: some View {
+        if replacing, let outgoing {
+            GalleryPlayback(player: player, row: outgoing.track, format: outgoing.format,
+                            tint: tint, steps: GallerySteps(),
+                            listPosition: availableLists ? outgoing.position : nil, lastPosition: outgoing.elapsed)
+        } else if let stream = player.stream {
+            GalleryPlayback(player: player, row: GalleryTrack(stream.recording.row),
+                            format: stream.format, tint: tint, steps: steps(for: stream),
+                            listPosition: availableLists ? book.position : nil, front: activeFront,
+                            preview: preview(GalleryTrack(stream.recording.row)), decoding: decodingCover)
+                .id(stream.recording.row.id)
+        }
+    }
+
+    var body: some View {
+        GeometryReader { area in
+            let drag = validPull
+            let height = max(1, area.size.height)
+            let travel = reduced ? 0 : min(1, (drag?.travel ?? 0) / height)
+            PlayerPresentation(fraction: expanded ? 1 - travel : travel, height: height,
+                               expanded: expanded, pulling: drag != nil) {
+                VStack(spacing: 0) {
+                    header(playing: false, height: height)
+                    library
+                    if !expanded && sheet == nil { addition }
+                    if replacing, let outgoing {
+                        HStack {
+                            ChangingSleeve().frame(width: 44)
+                            miniCredits(outgoing.track)
+                            Spacer()
+                            ChangingTrack().frame(maxWidth: 100)
+                        }.padding(.horizontal, 16).padding(.vertical, 8).background(ivory.opacity(0.09)).background(midnight)
+                    } else if let stream = player.stream { mini(stream, height: height) }
+                }
+            } panel: {
+                VStack(spacing: 0) {
+                    header(playing: true, height: height)
+                    playback
+                }.background(midnight)
+                    #if os(iOS)
+                    .overlay(alignment: .top) {
+                        Capsule().fill(mist.opacity(0.54)).frame(width: 36, height: 4)
+                            .padding(.horizontal, 6).padding(.bottom, 8).contentShape(Rectangle())
+                            .gesture(playerDrag(minimizing: true, height: height))
+                            .accessibilityHidden(true)
+                    }
+                    #endif
+                    .accessibilityAction(.escape) { expanded = false }
             }
         }.frame(maxWidth: 780, maxHeight: .infinity)
             .frame(maxWidth: .infinity).foregroundStyle(ivory).tint(tint)
@@ -901,7 +1137,17 @@ struct ListenerShelf: View {
                 if pendingForget { pendingForget = false; forget?() }
             }) { options.dynamicTypeSize(type) }
             .onChange(of: player.pages.map(\.id), initial: true) { rebuild() }
+            .onChange(of: expanded) {
+                if expanded {
+                    refocusSearch = focused
+                    focused = false
+                } else if refocusSearch && searching && source == displayedSource {
+                    focused = true
+                }
+                playerFocus = player.stream == nil ? nil : expanded
+            }
             .onChange(of: layout) {
+                forward = nil
                 selectedGroup = nil
                 book.selected = nil
                 rebuild()
@@ -910,26 +1156,36 @@ struct ListenerShelf: View {
                 restore = nil
                 listKey = UUID()
             }
-            .onChange(of: staleSubmission) {
-                if staleSubmission { pending = nil }
+            .onChange(of: Array(draft.utf8)) {
+                preserveShelf = false
+                forward = nil
             }
             .onChange(of: player.phase) {
-                guard player.phase == .results, let pending, !staleSubmission else { return }
-                submit(pending)
+                if player.phase == .results, let text = input.resume(local: searchLocally) {
+                    search(text)
+                }
             }
             .onChange(of: source) {
                 display?.update(source: source, pages: player.pages)
                 openingCover = nil
                 cover = nil
+                tiles = SleeveTiles()
+                forward = nil
+                detailTrack = nil
+                detailEntry = nil
+                preserveShelf = false
+                refocusSearch = false
+                focused = false
+                playerFocus = nil
                 lookup = GalleryLookup()
-                pending = nil
+                input.cancel()
                 hits = nil
                 regex = false
                 book = VisitPlaylists()
                 sheet = nil
                 added = nil
                 listRows.removeAll()
-                draft = ""
+                input.text = ""
                 searching = false
                 selectedGroup = nil
                 expanded = false
@@ -950,14 +1206,17 @@ struct ListenerShelf: View {
             .onChange(of: player.stream?.recording.row.id, initial: true) {
                 if player.stream != nil && searching && !localSearch {
                     focused = false
-                    pending = nil
+                    input.cancel()
+                    // A committed library filter still owns its open album.
+                    // Switch to local matches only when that text changes.
+                    preserveShelf = !regex && !queryChanged
                     localSearch = true
                 }
                 if player.stream == nil && !replacing { book.playing = nil }
                 if player.stream == nil && !replacing && localSearch {
                     localSearch = false
                     regex = false
-                    draft = query
+                    input.text = query
                     searching = !query.isEmpty
                 }
                 if !replacing { expanded = player.stream != nil }
@@ -1035,19 +1294,30 @@ struct ListenerShelf: View {
         }
     }
 
-    private var header: some View {
+    private var queryText: Binding<String> {
+        Binding(get: { input.text }, set: { value in
+            if !input.edit(value) { focused = false }
+        })
+    }
+
+    private func header(playing: Bool, height: CGFloat) -> some View {
         HStack(spacing: 9) {
             WizardButton(icon: icon, connected: player.connected) { showingOptions = true }
-            if searching && !expanded {
-                TextField(regex ? "Pattern" : "Search music", text: $draft)
+            if searching && !playing {
+                forwardButton
+                TextField(regex ? "Pattern" : "Search music", text: queryText,
+                          prompt: Text(regex ? "Pattern" : "Search").foregroundColor(mist),
+                          axis: .vertical)
+                    .lineLimit(1...3)
                     .textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
-                    .submitLabel(.search).onSubmit {
-                        if localSearch || regex { focused = false } else { submit(draft) }
-                    }
+                    .submitLabel(.done).onSubmit { focused = false }
                     .accessibilityLabel(regex ? "Search by regular expression" : "Search music")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .onTapGesture { focused = true }
                     .accessibilityIdentifier("listener.query")
                 Button {
-                    pending = nil
+                    input.cancel()
                     regex.toggle()
                     focused = true
                 } label: {
@@ -1061,20 +1331,26 @@ struct ListenerShelf: View {
                 Button(action: clearSearch) { symbol("xmark") }
                     .accessibilityLabel("Clear search").accessibilityIdentifier("listener.clearSearch")
             } else {
-                let confirming = expanded && sheet == nil && additionIndex != nil
-                Text(expanded ? "Now playing" : "Library").font(.title2.weight(.bold))
+                let confirming = playing && sheet == nil && additionIndex != nil
+                Text(playing ? "Now playing" : "Library").font(.title2.weight(.bold))
                     .accessibilityAddTraits(.isHeader).lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    #if os(iOS)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .gesture(playerDrag(minimizing: true, height: height), including: playing ? .gesture : .none)
+                    #endif
                     .opacity(confirming ? 0 : 1).accessibilityHidden(confirming)
                     .overlay(alignment: .leading) { if confirming { addition } }
-                if expanded {
-                    if availableLists, let playing, !replacing {
+                if playing {
+                    if availableLists, let playing = self.playing, !replacing {
                         Button { addAction(playing) } label: { symbol("text.badge.plus") }
                             .accessibilityLabel("Add to playlist").accessibilityIdentifier("listener.addPlaying")
                     }
                     Button { expanded = false } label: { symbol("chevron.down") }
                         .accessibilityLabel("Minimize player").accessibilityIdentifier("listener.minimize")
+                        .accessibilityFocused($playerFocus, equals: true)
                 } else {
+                    forwardButton
                     Button {
                         if query.isEmpty {
                             unfilteredAnchor = scrollAnchor
@@ -1085,6 +1361,7 @@ struct ListenerShelf: View {
                                 priorBatchCount = min(priorBatchCount, batch.number + 1)
                             }
                         }
+                        preserveShelf = false
                         localSearch = player.stream != nil
                         searching = true
                         focused = true
@@ -1110,6 +1387,7 @@ struct ListenerShelf: View {
         restore = text.isEmpty ? unfilteredAnchor : nil
         scrollAnchor = nil
         selectedGroup = nil
+        forward = nil
         listKey = UUID()
         Task { await player.load(.search(text), source: key, displayed: page.id) }
     }
@@ -1144,13 +1422,13 @@ struct ListenerShelf: View {
                             .foregroundStyle(mode == layout ? ivory : mist)
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                             .overlay(alignment: .bottom) {
-                                if mode == layout { Capsule().fill(tint).frame(height: 2) }
+                                if mode == layout { Capsule().fill(tint).frame(height: 2).padding(.bottom, 3) }
                             }
                     }.buttonStyle(.plain).accessibilityAddTraits(mode == layout ? .isSelected : [])
                         .accessibilityIdentifier("listener.mode." + mode.rawValue)
                 }
             }.padding(.horizontal, 20)
-        }.scrollIndicators(.hidden)
+        }.scrollIndicators(.hidden).padding(.bottom, 4)
     }
 
     private var openGroup: GalleryGroup? {
@@ -1158,79 +1436,164 @@ struct ListenerShelf: View {
         return results.detail(selectedGroup, source: source)
     }
 
-    private var library: some View {
-        let group = openGroup
-        let live = liveQuery
-        let filtering = showingMatches
-        return VStack(spacing: 0) {
-            if filtering {
-                EmptyView()
-            } else if group != nil {
-                Button { selectedGroup = nil } label: {
-                    Label(layout.rawValue, systemImage: "chevron.left")
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(tint)
-                    .accessibilityIdentifier("listener.groupBack")
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20)
-            } else if layout == .playlists, !searching, availableLists,
-               let list = book.lists.first(where: { $0.id == book.selected }) {
-                HStack {
-                    Button { book.selected = nil } label: {
-                        Label("Playlists", systemImage: "chevron.left").frame(minHeight: 44).contentShape(Rectangle())
-                    }.accessibilityIdentifier("listener.listsBack")
-                    Spacer()
-                    Button { present(.edit(list.id)) } label: { Text("Edit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
-                        .accessibilityIdentifier("listener.editList")
-                }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 20)
-            } else { tabs }
-            if (playableOnly || sorted) && (layout != .playlists || searching) {
-                Button {
-                    sorted = false
-                    playableOnly = false
-                } label: {
-                    Label([playableOnly ? "Playable" : "", sorted ? "Loaded tracks A–Z" : ""]
-                        .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "xmark.circle.fill")
-                        .font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
-                        .frame(minHeight: 48).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 16)
-                    .accessibilityHint("Clear filter and sorting.")
-                    .accessibilityIdentifier("listener.clearOrder")
-            }
-            // Offscreen scroll views can still vend stale rows to VoiceOver.
-            // Give search its own tree and keep the browsing anchor in state.
-            if filtering {
-                if let live { loadedResults(live) }
-                else { Color.clear }
+    private var openList: VisitPlaylists.Playlist? {
+        guard layout == .playlists, !searching, availableLists else { return nil }
+        return book.lists.first { $0.id == book.selected }
+    }
+
+    private var inDetail: Bool { !showingMatches && (openGroup != nil || openList != nil) }
+
+    private func hint(_ destination: GalleryTrail.Destination) -> GalleryTrail {
+        GalleryTrail(visit: source, layout: layout, destination: destination)
+    }
+
+    private func canOpen(_ item: GalleryTrail) -> Bool {
+        guard !showingMatches, !replacing, player.connected, player.phase != .failed, connectionMessage == nil,
+              layout != .playlists || (!searching && availableLists) else { return false }
+        return item.matches(source, layout: layout, results: results, book: book)
+    }
+
+    private func open(_ item: GalleryTrail) {
+        guard canOpen(item) else { return }
+        if forward != item {
+            detailTrack = nil
+            detailEntry = nil
+        }
+        forward = item
+        switch item.destination {
+        case .group(let key): selectedGroup = key
+        case .playlist(let id): book.selected = id
+        }
+    }
+
+    private func back() {
+        selectedGroup = nil
+        book.selected = nil
+    }
+
+    @ViewBuilder private var forwardButton: some View {
+        if let forward, !inDetail, canOpen(forward) {
+            Button { open(forward) } label: { symbol("chevron.forward") }
+                .buttonStyle(.plain).foregroundStyle(tint)
+                .accessibilityLabel("Forward").accessibilityHint("Reopen the last library detail.")
+                .accessibilityIdentifier("listener.forward")
+        }
+    }
+
+    private var shelf: some View {
+        VStack(spacing: 0) {
+            if showingMatches {
+                if let live = liveQuery { loadedResults(live) }
+                else {
+                    ScrollView { pendingMatches.padding(.horizontal, 20) }
+                }
             } else {
-                ZStack {
-                    // Keep the shelf in place. Only the visible surface accepts
-                    // touches, accessibility focus and requests for another batch.
-                    catalogResults.modifier(ShelfLayer(covered: group != nil))
-                    if let group {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                searchAdvice
-                                release(group, artist: layout == .artists)
-                                    .disabled(queryChanged || player.phase == .preparing || replacing)
-                                // Complete a release split across a page boundary. An
-                                // unrelated short album must not drain the catalog.
-                                if let tail = player.pages.last?.rows.last,
-                                   group.tracks.contains(where: { $0.id == tail.id }) {
-                                    moreResults
-                                }
-                            }.padding(.horizontal, 20).padding(.vertical, 16)
-                        }.scrollDismissesKeyboard(.interactively)
-                    }
+                tabs
+                orderControl
+                catalogResults
+            }
+        }
+    }
+
+    @ViewBuilder private var orderControl: some View {
+        if (playableOnly || sorted) && (layout != .playlists || searching) {
+            Button {
+                sorted = false
+                playableOnly = false
+            } label: {
+                Label([playableOnly ? "Playable" : "", sorted ? "Loaded tracks A–Z" : ""]
+                    .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "xmark.circle.fill")
+                    .font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 48).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 16)
+                .accessibilityHint("Clear filter and sorting.")
+                .accessibilityIdentifier("listener.clearOrder")
+        }
+    }
+
+    private var detailPane: some View {
+        VStack(spacing: 0) {
+            orderControl
+            if let group = openGroup {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        searchAdvice
+                        release(group, artist: layout == .artists)
+                            .disabled(queryChanged || player.phase == .preparing || replacing)
+                        // Complete a release split across a page boundary. An
+                        // unrelated short album must not drain the catalog.
+                        if let tail = player.pages.last?.rows.last,
+                           group.tracks.contains(where: { $0.id == tail.id }) {
+                            moreResults
+                        }
+                    }.padding(.horizontal, 20)
+                        .padding(.top, type.isAccessibilitySize ? 4 : 16)
+                        .padding(.bottom, 16)
+                }.scrollDismissesKeyboard(.interactively)
+                    .scrollPosition(id: $detailTrack, anchor: .top)
+            } else if let list = openList {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        playlistDetail(list)
+                    }.scrollTargetLayout().padding(.horizontal, 20).padding(.vertical, 16)
+                }.scrollPosition(id: $detailEntry, anchor: .top)
+                    .disabled(queryChanged || player.phase == .preparing || replacing)
+            }
+        }
+    }
+
+    private var editList: some View {
+        Button {
+            if let list = openList { present(.edit(list.id)) }
+        } label: { Text("Edit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+            .accessibilityIdentifier("listener.editList")
+    }
+
+    private var library: some View {
+        #if os(iOS)
+        let visit = source
+        let presented = Binding(get: { inDetail }, set: { showing in
+            if !showing, visit == source, inDetail { back() }
+        })
+        return NavigationStack {
+            shelf.background(midnight).navigationTitle(layout.rawValue)
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(isPresented: presented) {
+                    detailPane.background(midnight).navigationTitle(layout.rawValue)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar(.visible, for: .navigationBar)
+                        .toolbar {
+                            if openList != nil {
+                                ToolbarItem(placement: .topBarTrailing) { editList }
+                            }
+                        }
+                }
+        }.id(visit)
+        #else
+        ZStack {
+            shelf.modifier(ShelfLayer(covered: inDetail))
+            if inDetail {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button(action: back) {
+                            Label(layout.rawValue, systemImage: "chevron.backward")
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }.accessibilityIdentifier(openList == nil ? "listener.groupBack" : "listener.listsBack")
+                        Spacer()
+                        if openList != nil { editList }
+                    }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 20)
+                    detailPane
                 }
             }
         }
+        #endif
     }
 
     // Keep the underlying shelf hidden between a page arriving and the
     // search index being refreshed. Only current results accept a tap.
     private var showingMatches: Bool {
         searching && player.connected && player.phase != .failed && connectionMessage == nil &&
-            displayedSource == source && !player.pages.isEmpty && (localSearch || regex || queryChanged)
+            displayedSource == source && !player.pages.isEmpty && ((localSearch && !preserveShelf) || regex || queryChanged)
     }
 
     private var liveQuery: GalleryQuery? {
@@ -1249,29 +1612,96 @@ struct ListenerShelf: View {
         regex = false
         hits = nil
         if localSearch || player.stream != nil {
-            draft = query
+            input.text = query
         } else {
-            draft = ""
-            if !query.isEmpty || player.phase == .browsing { submit("") }
+            input.text = ""
+            if !query.isEmpty || player.phase == .browsing { submit() }
         }
         localSearch = false
+        preserveShelf = false
     }
 
-    // Never cancel a channel read to supersede a keyboard request. Only
-    // explicitly submitted plain text crosses the source boundary.
-    private func submit(_ text: String) {
-        guard !regex, !localSearch, player.stream == nil, ListenerCatalog.accepts(text) else { return }
+    private var searchLocally: Bool { regex || localSearch || player.stream != nil }
+
+    private func submit() {
         focused = false
-        if player.phase == .browsing { pending = text; return }
-        pending = nil
-        search(text)
+        if let text = input.submit(local: searchLocally, browsing: player.phase == .browsing) {
+            search(text)
+        }
+    }
+
+    private func suggestions(_ hits: GalleryHits) -> some View {
+        ForEach(hits.suggestions, id: \.self) { suggestion in
+            Button {
+                guard visible(hits.query) else { return }
+                regex = false
+                input.text = suggestion
+                focused = true
+            } label: {
+                Label { Text(verbatim: suggestion) } icon: { Image(systemName: "arrow.up.left") }
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(tint)
+                .accessibilityHint("Use this as the search text.")
+                .accessibilityIdentifier("listener.suggestion")
+        }
+    }
+
+    // Cover the first edit and any change for which prior rows are unsafe.
+    // These shapes carry no labels or pixels from a previous visit.
+    private var pendingMatches: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Searching loaded music…").font(.subheadline).foregroundStyle(mist)
+            ForEach(0..<5, id: \.self) { index in
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 7).frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Capsule().frame(maxWidth: index.isMultiple(of: 2) ? 164 : 124, maxHeight: 10)
+                        Capsule().frame(maxWidth: 92, maxHeight: 8)
+                    }
+                }.foregroundStyle(ivory.opacity(0.09)).accessibilityHidden(true)
+            }
+        }.padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("listener.pendingMatches")
+    }
+
+    @ViewBuilder private func matchSummary(_ hits: GalleryHits, more: Bool) -> some View {
+        let count = Text(hits.rows.isEmpty ? (more ? "Checking more music…" : "No matches in loaded music.") :
+            (more ? "Matches so far · \(hits.rows.count)" : "\(hits.rows.count) in loaded music"))
+            .font(.subheadline).foregroundStyle(mist).padding(.vertical, 8)
+            .accessibilityIdentifier("listener.matchCount")
+        if searchLocally || draft.isEmpty {
+            count
+        } else {
+            let button = Button {
+                guard !searchLocally, !input.pending, liveQuery == hits.query else { return }
+                submit()
+            } label: {
+                Label("Search library", systemImage: "magnifyingglass")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(input.pending || replacing || hits.query != liveQuery)
+            .accessibilityHint("Send this search to the connected library.")
+            .accessibilityIdentifier("listener.searchLibrary")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { count; Spacer(); button }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) { count; button }
+            }
+        }
     }
 
     private func loadedResults(_ request: GalleryQuery) -> some View {
         let current = hits.map { results.canShow($0.query, for: request) } == true
+        let retain = hits.map { results.canRetain($0.query, for: request, options: $0.suggestions) } == true
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let hits, results.canRetain(hits.query, for: request, options: hits.suggestions) {
+                if let hits, retain {
                     if let problem = hits.problem {
                         Text(problem).foregroundStyle(mist).padding(.top, 16)
                             .accessibilityIdentifier("listener.patternHelp")
@@ -1288,30 +1718,15 @@ struct ListenerShelf: View {
                         }
                     } else {
                         if !hits.suggestions.isEmpty {
-                            ScrollView(.horizontal) {
-                                HStack(spacing: 16) {
-                                    ForEach(hits.suggestions, id: \.self) { suggestion in
-                                        Button {
-                                            guard visible(hits.query) else { return }
-                                            regex = false
-                                            draft = suggestion
-                                            focused = true
-                                        } label: {
-                                            Label { Text(verbatim: suggestion) } icon: { Image(systemName: "arrow.up.left") }
-                                                .lineLimit(1).frame(minHeight: 44).contentShape(Rectangle())
-                                        }.buttonStyle(.plain).foregroundStyle(tint)
-                                            .accessibilityHint("Use this as the search text.")
-                                            .accessibilityIdentifier("listener.suggestion")
-                                    }
-                                }
-                            }.scrollIndicators(.hidden)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 16) { suggestions(hits) }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: 2) { suggestions(hits) }
+                            }
                         }
                         let more = player.pages.last.map { $0.hasNext && $0.number < 66 } == true &&
                             player.stream == nil && !localSearch && !replacing
-                        Text(hits.rows.isEmpty ? (more ? "Checking more music…" : "No matches in loaded music.") :
-                            (more ? "Matches so far · \(hits.rows.count)" : "\(hits.rows.count) in loaded music"))
-                            .font(.subheadline).foregroundStyle(mist).padding(.vertical, 8)
-                            .accessibilityIdentifier("listener.matchCount")
+                        matchSummary(hits, more: more)
                         ForEach(hits.rows, id: \.order) { row in
                             recording(row, detail: true, request: hits.query)
                                 .disabled(replacing || player.phase == .preparing)
@@ -1319,16 +1734,18 @@ struct ListenerShelf: View {
                         if more, hits.query == request, let tail = player.pages.last {
                             Color.clear.frame(height: 18).task(id: request) {
                                 do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
-                                guard !Task.isCancelled, liveQuery == request, pending == nil,
+                                guard !Task.isCancelled, liveQuery == request, !input.pending,
                                       player.phase == .results, player.page?.id == tail.id else { return }
                                 Task { await player.load(.next(tail), source: request.visit, displayed: tail.id) }
                             }
                         }
                     }
+                } else {
+                    pendingMatches
                 }
             }.padding(.horizontal, 20)
         }.scrollDismissesKeyboard(.interactively)
-            .disabled(!current).allowsHitTesting(current).accessibilityHidden(!current)
+            .disabled(!current).allowsHitTesting(current).accessibilityHidden(retain && !current)
             .id(hits?.query.text)
             .task(id: request) {
                 guard hits?.query != request, let result = await lookup.find(request, in: tracks),
@@ -1340,8 +1757,9 @@ struct ListenerShelf: View {
     @ViewBuilder private var searchAdvice: some View {
         if !ListenerCatalog.accepts(draft) {
             Text("Use up to 256 characters on one line.").foregroundStyle(tint)
-        } else if searching && queryChanged {
-            Button("Restore search") { draft = query }.frame(minHeight: 44)
+        } else if searching && queryChanged && player.phase == .results &&
+                    !player.pages.isEmpty && !input.pending {
+            Button("Restore search") { input.text = query }.frame(minHeight: 44)
         }
     }
 
@@ -1380,7 +1798,7 @@ struct ListenerShelf: View {
                             .foregroundStyle(mist).padding(.vertical, 24)
                     }
                     content.disabled(queryChanged || player.phase == .preparing || replacing)
-                        .accessibilityHidden(expanded || openGroup != nil)
+                        .accessibilityHidden(expanded || inDetail)
                     if selectedGroup == nil && fillingGrid == nil { moreResults }
                 }
             }.scrollTargetLayout().padding(.horizontal, 20).padding(.vertical, 16)
@@ -1515,7 +1933,7 @@ struct ListenerShelf: View {
                 Text(count(list)).font(.subheadline).foregroundStyle(mist)
             }.multilineTextAlignment(.leading)
             Spacer()
-            Image(systemName: adding ? "plus" : "chevron.right").font(.footnote).foregroundStyle(mist)
+            Image(systemName: adding ? "plus" : "chevron.forward").font(.footnote).foregroundStyle(mist)
         }.padding(.vertical, 10).contentShape(Rectangle())
     }
 
@@ -1538,57 +1956,58 @@ struct ListenerShelf: View {
         return { advance(tail) }
     }
 
+    @ViewBuilder private func playlistDetail(_ list: VisitPlaylists.Playlist) -> some View {
+        HStack(spacing: 16) {
+            if !type.isAccessibilitySize { cover(list).frame(width: 90, height: 90) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: list.name).font(.system(.title, design: .serif, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(count(list)).font(.subheadline).foregroundStyle(mist)
+            }
+            Spacer(minLength: 0)
+        }.padding(.vertical, 10)
+        Button { present(.addTo(list.id)) } label: {
+            Label("Add tracks", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.addTracks")
+        if list.entries.contains(where: { listRows[$0.key] == nil }) {
+            Text("Some tracks are outside the loaded results. Search in Tracks to find them.")
+                .font(.callout).foregroundStyle(mist)
+            if let loadMore { Button("Load more tracks", action: loadMore).frame(minHeight: 44) }
+        }
+        ForEach(Array(list.entries.enumerated()), id: \.element.id) { index, entry in
+            if let track = listRows[entry.key] {
+                recording(track, detail: true, entry: entry, number: index + 1)
+            } else {
+                Text("\(index + 1)  Outside loaded results").font(.subheadline)
+                    .foregroundStyle(mist).frame(minHeight: 56)
+            }
+        }
+    }
+
     @ViewBuilder private var playlistContent: some View {
-        if let list = book.lists.first(where: { $0.id == book.selected }) {
-            HStack(spacing: 16) {
-                if !type.isAccessibilitySize { cover(list).frame(width: 90, height: 90) }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: list.name).font(.system(.title, design: .serif, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    Text(count(list)).font(.subheadline).foregroundStyle(mist)
-                }
-                Spacer(minLength: 0)
-            }.padding(.vertical, 10)
-            Button { present(.addTo(list.id)) } label: {
-                Label("Add tracks", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.addTracks")
-            if list.entries.contains(where: { listRows[$0.key] == nil }) {
-                Text("Some tracks are outside the loaded results. Search in Tracks to find them.")
-                    .font(.callout).foregroundStyle(mist)
-                if let loadMore { Button("Load more tracks", action: loadMore).frame(minHeight: 44) }
+        if book.lists.isEmpty {
+            if !type.isAccessibilitySize {
+                HStack(spacing: -15) {
+                    ForEach(Array(playlistSamples.enumerated()), id: \.offset) { i, seed in
+                        Sleeve(seed: seed).clipShape(RoundedRectangle(cornerRadius: 8))
+                            .shadow(color: .black.opacity(0.36), radius: 6, y: 3)
+                            .rotationEffect(.degrees(Double(i - 1) * 7))
+                    }
+                }.frame(maxWidth: 390).padding(.horizontal, 16)
+                    .padding(.vertical, 24).accessibilityHidden(true)
             }
-            ForEach(Array(list.entries.enumerated()), id: \.element.id) { index, entry in
-                if let track = listRows[entry.key] {
-                    recording(track, detail: true, entry: entry, number: index + 1)
-                } else {
-                    Text("\(index + 1)  Outside loaded results").font(.subheadline)
-                        .foregroundStyle(mist).frame(minHeight: 56)
-                }
-            }
-        } else {
-            if book.lists.isEmpty {
-                if !type.isAccessibilitySize {
-                    HStack(spacing: -15) {
-                        ForEach(Array(playlistSamples.enumerated()), id: \.offset) { i, seed in
-                            Sleeve(seed: seed).clipShape(RoundedRectangle(cornerRadius: 8))
-                                .shadow(color: .black.opacity(0.36), radius: 6, y: 3)
-                                .rotationEffect(.degrees(Double(i - 1) * 7))
-                        }
-                    }.frame(maxWidth: 390).padding(.horizontal, 16)
-                        .padding(.vertical, 24).accessibilityHidden(true)
-                }
-                Text("Your playlists").font(.system(.title, design: .serif, weight: .semibold))
-                    .padding(.top, 20).accessibilityAddTraits(.isHeader)
-            }
-            Text("Playlists last until you leave this library.").font(.callout).foregroundStyle(mist)
-                .padding(.vertical, 8)
-            Button { present(.create(nil)) } label: {
-                Label("New playlist", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.newList")
-            ForEach(book.lists) { list in
-                Button { book.selected = list.id } label: { summary(list) }
-                    .buttonStyle(TrackStyle()).accessibilityIdentifier("listener.list")
-            }
+            Text("Your playlists").font(.system(.title, design: .serif, weight: .semibold))
+                .padding(.top, 20).accessibilityAddTraits(.isHeader)
+        }
+        Text("Playlists last until you leave this library.").font(.callout).foregroundStyle(mist)
+            .padding(.vertical, 8)
+        Button { present(.create(nil)) } label: {
+            Label("New playlist", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.newList")
+        ForEach(book.lists) { list in
+            let item = hint(.playlist(list.id))
+            Button { open(item) } label: { summary(list) }
+                .buttonStyle(TrackStyle()).accessibilityIdentifier("listener.list")
         }
     }
 
@@ -1625,7 +2044,7 @@ struct ListenerShelf: View {
                             add(track, to: list.id)
                             sheet = nil
                         } else {
-                            book.selected = list.id
+                            open(hint(.playlist(list.id)))
                             present(.addTo(list.id))
                         }
                     }
@@ -1712,13 +2131,14 @@ struct ListenerShelf: View {
             ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
         case .artists:
             ForEach(results.groups) { group in
-                Button { self.selectedGroup = group.key } label: {
+                let item = hint(.group(group.key))
+                Button { open(item) } label: {
                     HStack(spacing: 14) {
                         art(group.lead, group: group).frame(width: 64)
                         Text(verbatim: group.lead.artist.isEmpty ? "Unknown artist" : group.lead.artist)
                             .font(.headline).multilineTextAlignment(.leading)
                         Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(mist)
+                        Image(systemName: "chevron.forward").foregroundStyle(mist)
                     }.padding(.vertical, 8).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("listener.artist." + String(group.id))
                     .accessibilityValue(Text(verbatim: coverSource(group.lead)))
@@ -1729,9 +2149,10 @@ struct ListenerShelf: View {
                     let current = player.stream.map { stream in
                         group.tracks.contains { $0.id == stream.recording.row.id }
                     } ?? false
-                    Button { self.selectedGroup = group.key } label: {
+                    let item = hint(.group(group.key))
+                    Button { open(item) } label: {
                         VStack(alignment: .leading, spacing: 7) {
-                            art(group.lead, group: group).overlay(alignment: .bottomTrailing) {
+                            art(group.lead, group: group, thumbnail: !type.isAccessibilitySize).overlay(alignment: .bottomTrailing) {
                                 if current && layout == .matrix && !type.isAccessibilitySize {
                                     Image(systemName: "waveform").font(.system(size: 16, weight: .semibold))
                                         .foregroundStyle(ivory).padding(6)
@@ -1766,7 +2187,7 @@ struct ListenerShelf: View {
         return display.albumCover(for: group.tracks, source: source)
     }
 
-    @ViewBuilder private func art(_ row: GalleryTrack, group: GalleryGroup? = nil) -> some View {
+    @ViewBuilder private func art(_ row: GalleryTrack, group: GalleryGroup? = nil, thumbnail: Bool = false) -> some View {
         let selected = (replacing ? outgoing?.track.id : player.stream?.recording.row.id).map { id in
             row.id == id || group?.tracks.contains { $0.id == id } == true
         } ?? false
@@ -1777,7 +2198,8 @@ struct ListenerShelf: View {
         } ?? false
         if (selected && (replacing || decodingCover)) || (opening && player.stream == nil) { ChangingSleeve() }
         else {
-            SelectedSleeve(row: row, image: selected ? activeFront : nil, preview: shelfCover(row, group: group))
+            SelectedSleeve(row: row, image: selected ? activeFront : nil, preview: shelfCover(row, group: group),
+                           tiles: thumbnail ? tiles : nil)
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
     }
@@ -1821,7 +2243,7 @@ struct ListenerShelf: View {
             }
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(group.tracks, id: \.order) { row in recording(row, detail: artist) }
-            }
+            }.scrollTargetLayout(isEnabled: layout != .feed)
         }.frame(maxWidth: 490).frame(maxWidth: .infinity).padding(.bottom, 28)
     }
 
@@ -1847,7 +2269,7 @@ struct ListenerShelf: View {
             return actions
         }
         let sequence: [GalleryTrack]
-        if localSearch { sequence = loadedMatches }
+        if localSearch && showingMatches { sequence = loadedMatches }
         else if let selectedGroup {
             sequence = results.detail(selectedGroup, source: source)?.tracks ?? []
         } else { sequence = tracks }
@@ -1893,7 +2315,7 @@ struct ListenerShelf: View {
                 if player.stream == nil {
                     expanded = false
                     localSearch = false
-                    draft = query
+                    input.text = query
                     searching = !query.isEmpty
                 }
             }
@@ -1945,7 +2367,11 @@ struct ListenerShelf: View {
                     }.accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: row.title).font(.body.weight(.medium)).foregroundStyle(current ? tint : ivory)
+                    // Search reserves accent text for completions. Keep the
+                    // playing row distinct with its waveform and font weight.
+                    Text(verbatim: row.title)
+                        .font(.body.weight(current && request != nil ? .semibold : .medium))
+                        .foregroundStyle(current && request == nil ? tint : ivory)
                     if detail {
                         Text(verbatim: [row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(ivory.opacity(0.82))
@@ -1991,7 +2417,7 @@ struct ListenerShelf: View {
         }.lineLimit(1)
     }
 
-    private func mini(_ stream: ListenerStream) -> some View {
+    private func mini(_ stream: ListenerStream, height: CGFloat) -> some View {
         let track = GalleryTrack(stream.recording.row)
         let value = [track.title, track.artist, track.album].filter { !$0.isEmpty }.joined(separator: ", ")
         return HStack {
@@ -2003,15 +2429,21 @@ struct ListenerShelf: View {
                 }.contentShape(Rectangle())
             }.accessibilityLabel("Show player").accessibilityValue(Text(verbatim: value))
                 .accessibilityIdentifier("listener.mini")
+                .accessibilityFocused($playerFocus, equals: false)
+                #if os(iOS)
+                .highPriorityGesture(playerDrag(minimizing: false, height: height))
+                #endif
             Button { if player.active { player.pause() } else { player.play() } } label: {
                 symbol(player.active ? "pause.fill" : "play.fill")
+                    .contentTransition(.identity)
+                    .animation(nil, value: player.active)
             }.accessibilityLabel(player.active ? "Pause" : "Play")
             if let returnToResults {
                 Button { book.playing = nil; Task { await returnToResults() } } label: { symbol("xmark") }
                     .accessibilityLabel("Stop and browse").disabled(player.phase == .preparing)
             }
         }.buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 8)
-            .background(ivory.opacity(0.09))
+            .background(ivory.opacity(0.09)).background(midnight)
     }
 
     private var connectionOptions: some View {
@@ -2371,6 +2803,8 @@ private struct GalleryPlayback: View {
                             Circle().fill(tint)
                             if current || !waiting {
                                 Image(systemName: player.active || holding ? "pause.fill" : "play.fill")
+                                    .contentTransition(.identity)
+                                    .animation(nil, value: player.active || holding)
                             } else if reduced {
                                 Image(systemName: "hourglass")
                             } else {

@@ -24,19 +24,40 @@ final class RangePermission: Sendable {
     }
 }
 
-struct RangeSplit: Sendable {
+// Only an accepted, explicitly requested range needs this immutable detail.
+// Keep the common record small, including the 480 slots reserved at start.
+final class RangeSplit: Sendable {
     let wait: UInt32
     let arrival: UInt32
     let server: UInt32?
 
-    var paired: Bool { arrival <= wait && (server.map { $0 <= arrival } ?? false) }
+    let callback: UInt32?
+    let tail: UInt32?
+
+    init(wait: UInt32, arrival: UInt32, server: UInt32?, callback: UInt32? = nil, tail: UInt32? = nil) {
+        self.wait = wait
+        self.arrival = arrival
+        self.server = server
+        self.callback = callback
+        self.tail = tail
+    }
+
+    var paired: Bool {
+        guard let server, arrival <= wait else { return false }
+        // Server handling must end before the receive callback starts.
+        return server <= (callback ?? arrival) && (callback ?? arrival) <= arrival
+    }
     var label: String {
         guard let server else { return "server time absent" }
         guard paired else { return "inconsistent server time" }
         return "\(server) µs server · \(arrival - server) µs path and scheduling · \(wait - arrival) µs reader"
     }
     var fields: String {
-        let first = #","wait_us":\#(wait),"client_us":\#(wait - min(arrival, wait))"#
+        var first = #","wait_us":\#(wait),"client_us":\#(wait - min(arrival, wait))"#
+        if let callback, callback <= arrival, arrival <= wait {
+            first += #","handoff_us":\#(arrival - callback)"#
+        }
+        if let tail { first += #","frame_tail_us":\#(tail)"# }
         guard let server else { return first + #","timing":"absent""# }
         guard paired else { return first + #","timing":"inconsistent""# }
         return first + #","timing":"paired","server_us":\#(server),"residual_us":\#(arrival - server)"#
@@ -63,6 +84,7 @@ enum PlaybackResult: String, Sendable {
 }
 
 struct PlaybackAttempt: Equatable, Sendable {
+    fileprivate let owner: UUID
     fileprivate let epoch: UInt64
     fileprivate let number: Int
 
@@ -133,6 +155,7 @@ struct PlaybackRecord: Identifiable, Sendable {
 }
 
 struct PlaybackReport: Sendable {
+    fileprivate let owner: UUID
     let epoch: UInt64
     var records: [PlaybackRecord]
     let lost: Int
@@ -209,7 +232,7 @@ struct PlaybackReport: Sendable {
 
     func timing(for attempt: PlaybackAttempt, source: UUID) -> RangePermission? {
         refresh()
-        guard mode == .recording, attempt.epoch == epoch, source == timingSource else { return nil }
+        guard mode == .recording, attempt.owner == owner, attempt.epoch == epoch, source == timingSource else { return nil }
         return permission
     }
 
@@ -219,6 +242,9 @@ struct PlaybackReport: Sendable {
         revokeLive()
         #endif
     }
+    // Epochs and operation numbers can coincide across independent journals.
+    // This local identity never enters reports on disk or the live pipe.
+    private let owner = UUID()
     private(set) var epoch: UInt64 = 0
     private(set) var deadline: ContinuousClock.Instant?
     @ObservationIgnored private var timer: Task<Void, Never>?
@@ -339,14 +365,14 @@ struct PlaybackReport: Sendable {
         refresh()
         guard mode == .recording, let store else { return nil }
         store.operations += 1
-        let attempt = PlaybackAttempt(epoch: epoch, number: store.operations)
+        let attempt = PlaybackAttempt(owner: owner, epoch: epoch, number: store.operations)
         add(attempt, stage, result)
         return attempt
     }
 
     func add(_ attempt: PlaybackAttempt, _ stage: PlaybackStage, _ result: PlaybackResult,
              queued: Int? = nil, duration: Int? = nil, split: RangeSplit? = nil) {
-        guard mode == .recording, epoch == attempt.epoch else { return }
+        guard mode == .recording, attempt.owner == owner, epoch == attempt.epoch else { return }
         refresh()
         guard mode == .recording else { return }
         let depth = queued.map { UInt8(clamping: min(4, $0)) }
@@ -367,13 +393,13 @@ struct PlaybackReport: Sendable {
         for index in 0..<store.count {
             if let row = store.rows[(store.head + index) % store.rows.count] { rows.append(row) }
         }
-        return PlaybackReport(epoch: epoch, records: rows, lost: store.lost, critical: store.critical,
+        return PlaybackReport(owner: owner, epoch: epoch, records: rows, lost: store.lost, critical: store.critical,
                               suppressed: store.suppressed, expired: store.expired)
     }
 
     func current(_ report: PlaybackReport) -> Bool {
         refresh()
-        guard epoch == report.epoch, let first = report.records.first else { return false }
+        guard report.owner == owner, epoch == report.epoch, let first = report.records.first else { return false }
         return first.time > now() - .seconds(300)
     }
 }

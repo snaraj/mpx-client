@@ -4,7 +4,7 @@
 
 # MPX Client
 
-[![Client 0.1.0-alpha.3](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
+[![Client 0.1.0-alpha.4](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
 
 Play local WAV files without an account or server.
 
@@ -64,6 +64,8 @@ output adapter and 4 for a file, format or playback failure.
   optional private decoder. The first native store holds 500 recordings.
 - **Android** — [Save WAV](android/README.md) imports one local PCM16
   file at a time. Playback is foreground only. Keep the originals.
+  [Expand or minimize the player](android/README.md#move-between-the-library-queue-and-player)
+  with the named buttons or use system Back to return one level.
   The development build has no library deletion control.
 - **Windows** — the [development player](docs/renderer.md#windows-player)
   opens one local PCM WAV. Double-click `mpx-player.exe` to pick a file or

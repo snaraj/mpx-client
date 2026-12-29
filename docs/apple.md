@@ -54,6 +54,11 @@ queries, device names or audio. Even relative times can reveal activity.
 | queue.empty before drain | The main actor observed no scheduled blocks left before the end. A pending refill may explain the wait. |
 | output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
 
+If you cancel while the player checks a selection, the report marks
+preparation or the format probe and the end of that attempt as
+`cancelled`. The connection still ends. A damaged reply or an unexpected
+retirement can instead record a failure.
+
 ## Share live events on a Mac
 
 The native Mac app can send **new events only** to one local reader.
@@ -125,14 +130,32 @@ this request. Standard offline builds have no listening grant.
 | `client_us` | From accepting the first receive callback under the channel lock to the reader taking that fragment |
 | `residual_us` | The remainder, including transit, server writes, queue scheduling and callback lock acquisition |
 
+In **Preview report**, the JSON Lines for a timed read can include
+two more local measurements. Use them on the same row as the wait.
+
+- `handoff_us` measures entry to the first receive callback through
+  acceptance under the channel lock. It includes local checking and
+  scheduling. It is **part of** `residual_us` on a paired read. Subtract
+  it once to narrow the unexplained time. The difference can include
+  network transit, server writes and dispatch to the callback.
+- `frame_tail_us` measures time **after** first pickup until the
+  complete frame is ready for trailer processing. It includes copying,
+  later fragments and local assembly. Add it to `wait_us` for elapsed
+  time to that point. The row appears when the format probe finishes,
+  so its report timestamp can be later still.
+
+A missing measurement is unknown. The two local intervals require
+no additional request and may be available without a server duration.
+
 For example, a 48,250 µs wait with 45,210 µs on the server and 232 µs
-between the callback and reader leaves 2,808 µs. A long remainder alone
+between acceptance and reader pickup leaves 2,808 µs. If the handoff
+took 2,000 µs, only 808 µs remain unexplained. A long remainder alone
 cannot prove a network fault. The server's report is advisory. The
 client never subtracts wall clocks or joins by personal identifiers.
 
 Only a successfully validated probe can pair a reply with its request.
 An ordinary reply yields `timing: absent`. A reported duration longer
-than the callback wait yields `timing: inconsistent`. Neither provides
+than the time to callback entry yields `timing: inconsistent`. Neither provides
 a residual. An untimed or failed probe can still show `duration_ms`.
 Without a first fragment there is no measurement. These controls grant
 no additional access to the server or the local library.
@@ -380,10 +403,16 @@ to clear sorting and any active filter.
 Feed groups neighboring tracks with the same artist and album, keeping
 playback in the order you see. Albums and Matrix
 group matching tracks across all loaded results. Tap an album or artist
-to see its tracks. After listening, minimize the player and tap the back arrow above
-the tracks to return to the same spot in **Albums**, **Artists** or
-**Matrix**. You can also choose **Library view** in the expanded player’s
-wizard menu to change the view you’ll see when you minimize.
+to see its tracks. To return to the same spot, use the back arrow above
+the tracks. On iPhone you can also swipe inward from the starting edge
+(left in a left-to-right layout, right in a right-to-left layout).
+Reverse before releasing to stay in the detail view. This also works
+inside a playlist. Tap **Forward** in the library to reopen that
+detail in the same visit. Changing views, editing the search or
+leaving the library clears the shortcut.
+
+Choose **Library view** in the expanded player’s wizard menu to change
+the view you’ll see when you minimize.
 
 Albums and Matrix show empty sleeves while the library opens. If the
 host offers reconnection, tap **Connect** below the message to return
@@ -445,7 +474,11 @@ individual previews per visit unchanged.
 ### Search while you browse
 
 Tap the magnifying glass and start typing. Results update after each edit.
-Tap a suggested title, artist or album to complete the search, or tap a
+If a new search needs a moment, dim rows stand in for results. They
+cannot start playback. Long searches can wrap onto three lines. Tap anywhere in the field
+to edit the same query after you minimize the player.
+Tap a suggested title, artist or album to complete the search. When the
+choices do not fit side by side, they stack above the matches. Tap a
 recording to play it. **×** returns to browsing. Ordinary text ignores
 case and accents. Punctuation in names such as **A+B** is literal.
 
@@ -462,9 +495,11 @@ and 16 levels of grouping.
 **Matches so far** counts results in the batches already checked.
 MPX searches the visible collection on the device. It can fetch more
 batches of the current results as you browse. During playback it checks
-only music already loaded. Patterns stay on this device. Before playback,
-press **Search** on the keyboard in plain text mode to request a fresh
-search across the source. This uses the server’s matching rules.
+only music already loaded. Patterns stay on this device. **Done** closes
+the keyboard. Before playback, tap **Search library** by the match count
+in plain text mode to send the words to the connected library. This uses
+the server’s matching rules. Editing a queued search cancels that request.
+Pasting text with line breaks keeps the search on this device.
 
 Tap a title to listen. If the recording came from an earlier batch, MPX
 rechecks that batch with the server first. A general observer can restart a
@@ -474,10 +509,16 @@ changed search once. In a listening visit, a changed catalog ends the visit.
 
 Use the slider to seek. On tracks longer than ten seconds, ten-second
 jumps appear when the player has no previous and next track controls.
-Minimize the player to see this visit’s results. During playback, search
-filters loaded titles, albums and artists on this device. Selecting an
-earlier title keeps later results in view. A single-use approval allows one
-selection. Use the wizard to disconnect and return to local music.
+Use **Minimize player** to see this visit’s results. Tap the mini player’s
+title to reopen **Now playing**. On iPhone, drag the **Now playing**
+heading down to minimize or the mini player’s title up to expand.
+Move back to the starting point before lifting your finger to cancel.
+Scroll over the artwork. Dragging the title and using Back or Forward
+leave the current song and playback state alone.
+
+During playback, search filters loaded titles, albums and artists on
+this device. Selecting an earlier title keeps later results in view.
+A single-use approval allows one selection. Use the wizard to disconnect and return to local music.
 
 If the host supports changing tracks during a visit, tap another title
 or use **Previous track** and **Next track** in the player. These controls
@@ -662,6 +703,18 @@ recording names and credit order, then withdraw permission while the shelf
 is visible. Approve the other recording alone. Confirm the first illustration
 remains even if the earlier response arrives again. Capture the replacements
 and check at large text sizes. Never use listener approval for this test.
+
+On iPhone, scroll midway through a filtered album shelf. Open a release,
+start a track and pause it. Reverse a short pull on the player heading,
+then minimize, expand from the title and minimize again. Cancel an edge
+swipe, complete one and use **Forward**. Compare the album, track,
+position, filter, keyboard and VoiceOver focus and visible scroll anchor
+with the starting view. Repeat while playing, with large text, right-to-left
+layout and Reduce Motion. Check that seeking, scrolling and a pending
+playlist edit stay separate. Leave and rejoin the library to verify
+the old detail cannot reopen. Record the build, device, input, first
+visual response, frame gaps, completion and output continuity separately.
+Keep simulator and physical results distinct.
 
 For a connected playlist check, use a synthetic library and a host that
 can change tracks. Capture the empty view, the picker after adding A, B,

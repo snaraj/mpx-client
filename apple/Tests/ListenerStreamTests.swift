@@ -374,6 +374,9 @@ enum ListenerStreamTests {
         precondition(initial.requestCount == 3 && initial.active && player.phase == .results)
         precondition(player.rows.first?.id == row.id && output.starts.isEmpty)
 
+        let journal = PlaybackJournal.shared
+        journal.start()
+        defer { journal.disable() }
         enum Action: CaseIterable { case cancel, stop, replace }
         for detail in [true, false] {
             for action in Action.allCases {
@@ -383,6 +386,7 @@ enum ListenerStreamTests {
                 let selected = player.rows[0]
                 let key = player.generation
                 let starts = output.starts.count
+                journal.clear()
                 let pending = Task { await player.select(selected) }
                 let requests = detail ? 4 : 5
                 try await waitUntil { channel.requestCount == requests }
@@ -405,6 +409,11 @@ enum ListenerStreamTests {
                     channel.release.signal()
                 }
                 await pending.value
+                let rows = journal.snapshot()!.records.filter { $0.op == 1 }
+                let cancelledStage: PlaybackStage = detail ? .prepare : .probe
+                precondition(rows.suffix(2).map(\.stage) == [cancelledStage, .end])
+                precondition(rows.suffix(2).allSatisfy { $0.result == .cancelled })
+                precondition(!rows.contains { $0.result.failed })
                 precondition(!channel.active && channel.requestCount == requests && player.generation != key)
                 if action == .replace {
                     precondition(player.stream?.recording.active == true && player.phase == .playing)
@@ -418,10 +427,14 @@ enum ListenerStreamTests {
 
         let truncated = try StreamScript(11, fail: 1)
         await player.connect(truncated, label: "Incomplete")
+        journal.clear()
         let starts = output.starts.count
         await player.select(player.rows[0])
         precondition(!truncated.active && player.phase == .failed && output.starts.count == starts)
         precondition(truncated.requestCount == 5 && truncated.offsets == [0])
+        let failure = journal.snapshot()!.records
+        precondition(failure.last?.stage == .end && failure.last?.result == .failed)
+        precondition(!failure.contains { $0.result == .cancelled })
         let fresh = try StreamScript(12)
         await player.connect(fresh, label: "Fresh")
         await player.select(player.rows[0])
