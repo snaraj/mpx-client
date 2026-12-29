@@ -16,6 +16,10 @@ pub mod flac;
 #[path = "host.rs"]
 pub mod host;
 
+#[path = "ledger.rs"]
+mod ledger;
+pub use ledger::RenderTicket;
+
 const RETRY_WINDOW: Duration = Duration::from_secs(5);
 const RETRY_MS: [u64; 6] = [0, 125, 250, 375, 750, 1500];
 
@@ -87,6 +91,17 @@ struct Gate {
     revoked: bool,
     path_changed: bool,
     reader: Option<Retire>,
+    ledger: Option<ledger::Ledger>,
+}
+
+impl Gate {
+    fn reader_for(&self, ticket: &Ticket) -> Result<&Retire, Error> {
+        let reader = self.reader.as_ref().ok_or(Error::Disconnected)?;
+        if !Arc::ptr_eq(&reader.0, &ticket.reader.0) {
+            return Err(Error::Invalid);
+        }
+        Ok(reader)
+    }
 }
 
 #[derive(Default)]
@@ -103,6 +118,10 @@ pub struct Stop(Arc<Signals>);
 impl Stop {
     pub fn revoke(&self) {
         let mut gate = self.0.gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.revoke_locked(&mut gate);
+    }
+
+    fn revoke_locked(&self, gate: &mut Gate) {
         gate.revoked = true;
         self.0.changed.notify_all();
         if let Some(reader) = gate.reader.take() {
@@ -123,8 +142,8 @@ impl Stop {
     /// the next range. The cursor is the first frame not yet played.
     pub fn confirm(&self, ticket: &Ticket, through: u64) -> Result<(), Error> {
         let mut gate = self.check()?;
-        let reader = gate.reader.as_ref().ok_or(Error::Disconnected)?;
-        if !Arc::ptr_eq(&reader.0, &ticket.reader.0)
+        let reader = gate.reader_for(ticket)?;
+        if gate.ledger.as_ref().is_some_and(|l| !l.covers(ticket.end))
             || ticket.start > gate.confirmed
             || through <= gate.confirmed
             || through > ticket.end
