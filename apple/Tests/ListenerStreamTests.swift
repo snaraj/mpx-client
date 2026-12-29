@@ -297,6 +297,55 @@ enum ListenerStreamTests {
         }
     }
 
+    static func midPlayDiagnostics() async throws {
+        let journal = PlaybackJournal.shared
+        journal.disable()
+        defer { journal.disable() }
+        let sink = StreamOutput()
+        let player = ListenerPlayer(output: sink)
+        await player.connect(try StreamScript(1), label: "Demo")
+        await player.select(player.rows[0])
+        precondition(player.active && journal.snapshot() == nil)
+        journal.start(inProgress: player.active)
+        player.attachCapture(for: UUID()) { preconditionFailure("Attached a stale playback token") }
+        player.receive(.unplugged)
+        let rows = journal.snapshot()!.records
+        precondition(rows.map(\.stage) == [.alreadyPlaying, .route, .interrupted, .end])
+        precondition(rows[1].result == .unavailable && Set(rows.map(\.op)).count == 1)
+
+        journal.disable()
+        let pending = try StreamScript(2, holdDetail: true)
+        await player.connect(pending, label: "Private label")
+        let task = Task { await player.select(player.rows[0]) }
+        try await waitUntil { pending.requestCount == 4 }
+        journal.start(inProgress: player.active)
+        pending.release.signal()
+        await task.value
+        precondition(journal.snapshot()!.records.map(\.stage) == [.alreadyPlaying, .start])
+        journal.clear()
+        sink.callbacks[0](.failed)
+        precondition(journal.snapshot()!.records.isEmpty)
+        player.pause()
+        precondition(journal.snapshot()!.records.map(\.stage) == [.pause])
+        player.play()
+        journal.stop()
+        let frozen = journal.snapshot()!.jsonLines()
+        player.pause()
+        player.play()
+        precondition(journal.snapshot()!.jsonLines() == frozen)
+        journal.disable()
+        journal.start(inProgress: player.active)
+        sink.callbacks[2](.failed)
+        precondition(player.active)
+        sink.callbacks[3](.failed)
+        let report = journal.snapshot()!
+        precondition(report.records.map(\.stage) == [.alreadyPlaying, .end])
+        precondition(report.records.last?.result == .failed && !report.jsonLines().contains("Private label"))
+        journal.start(inProgress: true) // Stale view after teardown.
+        precondition(journal.snapshot()!.records.isEmpty)
+        print("PASS mid-play capture, pending preparation, replacement, clear, freeze and re-enable")
+    }
+
     enum AdmissionFailure: Error { case scheduling, drain }
 
     // Drive the real graph with silent WAV ranges. The decisions are indexed
@@ -1026,6 +1075,18 @@ enum ListenerStreamTests {
             let valid = try StreamScript(3, flac: 16).media
             try await previewFiles(root, valid: valid)
             try valid.write(to: file)
+            // Retire the standalone preview synchronously, before the open task
+            // can use the audio system. Its old token must never reattach.
+            let graph = Output()
+            let journal = PlaybackJournal.shared
+            graph.play(preview: try await LocalFLAC.open(file), seconds: 0) { _ in preconditionFailure("Retired preview callback") }
+            journal.start(inProgress: true)
+            precondition(graph.attempt != nil)
+            graph.attachCapture(for: UUID()) { preconditionFailure("Attached a stale preview token") }
+            graph.stop()
+            journal.start(inProgress: true)
+            precondition(graph.attempt == nil && journal.snapshot()!.records.isEmpty)
+            journal.disable()
             let output = PreviewProbe()
             guard let player = PreviewPlayer(shelf, output: output) else { throw LocalError.busy }
             await player.open(file)

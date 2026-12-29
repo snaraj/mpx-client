@@ -50,7 +50,7 @@ private final class LocalQueue {
 }
 
 @MainActor @Observable
-final class Player {
+final class Player: PlaybackCaptureTarget {
     enum Phase: String { case ready = "Ready", preparing = "Preparing", playing = "Playing",
                         paused = "Paused", unavailable = "Unavailable", ended = "Queue finished" }
 
@@ -424,12 +424,19 @@ final class Player {
         else if let first = entries.first { select(first.id) }
     }
 
+    func attachCapture(for token: UUID, make: () -> PlaybackAttempt?) {
+        guard request == .active(token) else { return }
+        attempt = make()
+        (output as? Output)?.attempt = attempt
+    }
+
     private func start(_ action: PlaybackStage = .play) {
         guard let track = current?.track else { return }
         attempt = PlaybackJournal.shared.begin(action)
         (output as? Output)?.attempt = attempt
         let token = UUID()
         request = .active(token)
+        PlaybackJournal.shared.follow(self, playback: token)
         pauseReason = nil
         phase = .preparing
         route = nil

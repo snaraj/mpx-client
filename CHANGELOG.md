@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased · 0.1.0-alpha.4
+## Unreleased · 0.1.0-alpha.5
+
+- Turn on Apple playback diagnostics during a recording to capture later
+  failures and interruptions on the same attempt. Starting capture does
+  not replay earlier events. On a Mac, a live reader you approve receives
+  future events for all attempts, including one already underway.
 
 - Let a Rust playback host confirm source frames from a clock that restarts
   at zero on each new visit. Late reports and cancellation from an earlier
@@ -18,6 +23,13 @@
   Include catalog numbers and media labels only with separate approval.
   Confirm a complete album across pages before showing its shared cover.
   The listening connection alone cannot supply these previews.
+- Keep search suggestions readable at large text sizes, match repeated
+  labels once per edit and reuse illustrated sleeves in dense Apple grids.
+  Wrap long queries and keep the mini player legible as the keyboard closes.
+  Keep edits local, including pasted line breaks, until you submit a search.
+
+## Earlier development · 0.1.0-alpha.4
+
 - Mark a cancelled preparation or format check as cancelled through
   the end of that playback attempt, including late callbacks.
 - Keep playback attempts, server timing permission and report previews
@@ -25,10 +37,6 @@
   long the first callback took to hand off data and how much longer
   the first range took to assemble.
 
-- Keep search suggestions readable at large text sizes, match repeated
-  labels once per edit and reuse illustrated sleeves in dense Apple grids.
-  Wrap long queries and keep the mini player legible as the keyboard closes.
-  Keep edits local, including pasted line breaks, until you submit a search.
 - Let an opt-in Rust host resume WAV or FLAC after transport loss
   with a fresh approved visit and confirmed output. Existing players
   and listening permissions are unchanged.
