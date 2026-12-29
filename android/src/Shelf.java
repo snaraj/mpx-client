@@ -55,6 +55,11 @@ final class Shelf {
 
         boolean legacy() { return sha256 == null; }
 
+        boolean sharesAlbum(Track copy) {
+            return this == copy || (!album.isEmpty() && !artist.isEmpty()
+                    && album.equals(copy.album) && artist.equals(copy.artist));
+        }
+
         boolean matches(String lower) {
             return title.toLowerCase(Locale.ROOT).contains(lower)
                 || artist.toLowerCase(Locale.ROOT).contains(lower)
@@ -130,6 +135,11 @@ final class Shelf {
         selected = entry;
         position = 0;
         return true;
+    }
+
+    Entry previous() {
+        int index = entries.indexOf(selected);
+        return index > 0 ? entries.get(index - 1) : null;
     }
 
     boolean advance() {
