@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod decode;
+pub mod preview;
 pub mod resume;
 #[cfg(test)]
 mod seek_tests;

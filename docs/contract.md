@@ -65,6 +65,151 @@ build never downloads fixtures or opens another working tree.
   Repeated IDs retain their order. The observed restart preserves lists
   and replaces the numbered session generation.
 
+## Optional cover previews in isolation
+
+The [Rust preview worker](../src/stream/preview.rs) exercises the
+[MPX artwork proposal](https://github.com/snaraj/mpx/issues/118) with synthetic
+data. It has no network, audio reader, file access or display of its own.
+The restricted listener still denies artwork operations. No player uses
+this worker. Run the offline checks with
+`cargo test --locked --offline --lib stream::preview`.
+
+1. Construct one cache per approved device, library, publication and visit.
+   Use the trusted host's absolute monotonic deadline, at most 300 seconds away.
+   The device, library
+   and visit each use 1 to 64 ASCII letters, digits or hyphens. Pin the
+   publication by its SHA-256. The host must authenticate the source and
+   independently authorize each exact row before calling `admit`, including
+   external covers and repeated images. Never take approval from a reply.
+2. Each row binds a 32-digit lowercase hexadecimal track ID, recording
+   version, embedded or external origin, source image digest, pixel digest,
+   width and height. Use 64 lowercase hexadecimal digits for the version and
+   all SHA-256 values. Missing approval, art or provenance leaves a placeholder.
+   Reuse requires the same origin, source and pixel digests and dimensions
+   within a visit.
+3. Keep the returned tile for that admission. Cancel it on reuse or removal.
+   The worker accepts 16 live tiles. A visible tile can displace the oldest
+   nearby tile. Dispatch visible misses first and stop dispatching if audio
+   needs the bandwidth. Two transfers may be outstanding, including cancelled
+   work until acknowledged. Check `active` before sending. Interrupt cancelled
+   transfers and return each completion once via `finish`.
+4. Bound the response before buffering it. Accept exactly one tightly packed
+   top-down sRGB RGB8 raster with both dimensions in 1–128 pixels. Pass
+   independently parsed reply fields, the pixels and a trusted SHA-256
+   function to `Fetch::check` outside the cache owner. Use `Fetch::failed`
+   on transport failure or cancellation. A malformed response needs fresh
+   admission. No fallback fetch of the original recording is permitted.
+5. Serialize admission, cancellation, completion, presentation and retirement.
+   Use `present` for synchronous assignment only. On a miss clear the tile.
+   At expiry, withdrawal, a source or publication change, suspension or restart,
+   retire the cache, clear visible pixels, cancel and drain outstanding work.
+   The worker checks expiry on use. The host schedules the actual cutoff.
+   Obtain fresh approval and a new cache even when the identifiers repeat.
+
+The 16 resident images hold at most 786,432 pixel bytes. Two checked
+completions can add 98,304 bytes. These bounds exclude caller buffers,
+handles, allocator overhead and display memory. The synthetic tests use
+independent digest constants for known byte arrays. They establish neither
+physical rendering nor live authorization.
+
+### Embedded front cover after selection
+
+For a **selected** FLAC, the host can retain up to `MAX_FLAC_PREFIX`
+(2 MiB) of contiguous, verified recording bytes starting at byte zero,
+already obtained during the authorized read. Discard that prefix on a
+gap, replacement, invalidation or expiry. Do not issue extra reads, scan
+audio or use another file. Once the complete metadata chain is present,
+`flac_front_cover` can identify the encoded byte range of a single type 3
+picture. Bytes following the last metadata block do not count as a second
+picture. The locator recognizes JPEG and PNG signatures. It does not decode
+or guarantee a valid image. Ambiguous fronts, unsupported MIME types,
+links and malformed lengths return no cover.
+
+Independently bound the actual decoded image before allocation. Ignore
+declared picture dimensions. Apply the platform image policy, then recheck
+the current authorized selection, version and attempt before assigning.
+Clear stale work and use the local fallback on failure. This never makes
+a cover available for a different recording or grants shelf access.
+
+### Ordered display fields
+
+The optional `Cache::present_display` check takes a typed schema 1 reply.
+The host supplies the authenticated visit and zero-based page slot outside
+the document. In this synthetic slot 0 example the same artist has two
+positions, one performer is named and three roles are unavailable. The
+recording has no title tag. The version hash identifies the recording.
+The release version is a label.
+
+```json
+{
+  "schema": 1,
+  "track": "123456789abcdef0123456789abcdef0",
+  "version": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "source": "embedded",
+  "title": null,
+  "album": "Volume I",
+  "edition": null,
+  "releaseVersion": "First",
+  "date": null,
+  "originalDate": null,
+  "year": null,
+  "discNumber": null,
+  "trackNumber": "2/9",
+  "credits": [
+    {"role":"artist","position":1,"label":"A & B, Jr.","source":"embedded"},
+    {"role":"artist","position":2,"label":"A & B, Jr.","source":"embedded"},
+    {"role":"performer","position":1,"label":"Délta","source":"embedded"}
+  ],
+  "unavailable": ["albumArtist", "composer", "arranger"],
+  "art": null
+}
+```
+
+Bound the UTF-8 document to 32 KiB before decoding. The host must reject
+missing, unexpected, duplicate or mistyped fields and unknown roles.
+Convert integers without truncation. Map art to `Some(Picture)` only after
+checking `format` equals `rgb8-srgb` and `bytes` equals three times the
+bounded width and height. Only explicit null means no artwork. Keep role
+groups in artist, albumArtist, performer, composer and arranger order.
+Positions start at one per group. Preserve repetitions, punctuation and
+nulls. Keep personal display choices separate from source fields.
+
+Pass the measured document length, typed reply and a callback returning
+the independently approved **complete** display for the current selection.
+Return `None` on cancellation or loss of approval. Serialize both callbacks
+with changes of selection and withdrawal. Clear stale text and pixels on
+refusal. Only assign synchronously. Image delivery still requires separate
+tile admission. This helper supplies no parser, grant or transport.
+
+### Compare an exact MPX document
+
+Use `Cache::present_document` when a trusted host already has the complete
+approved `Display` for the current selection. Pass the independently
+authenticated visit and zero-based page slot for this response separately.
+Read one complete document of 1 to 32,768 bytes. Enforce that limit before
+buffering and exclude transport framing.
+
+The worker compares the received bytes with the MPX schema 1 encoding
+of the approved fields. It walks the bounded typed values and compares
+each part in place. No JSON tree or second document is needed. The
+formatted example above illustrates field meanings. On the wire, MPX
+sends one compact UTF-8 object with keys sorted lexically at every level.
+It escapes quotes, backslashes and Unicode line and paragraph separators.
+Alternate spellings, extra whitespace, trailing bytes, missing or
+duplicate fields and reordered keys all fail the comparison. Keep the
+original publisher bytes intact.
+
+The host supplies a callback that returns the current independently
+approved display. The worker calls it before comparison and again before
+a successful assignment. Return `None` on cancellation or withdrawal.
+Keep selection changes, retirement, the last check and the synchronous
+assignment serialized. On failure clear stale text and images. Artwork
+still requires separate approval and verified pixels. This helper
+cannot establish authenticity or retrieve an unknown display by itself.
+
+Use `cargo test --locked --offline --lib stream::preview::canonical`
+for the synthetic comparison cases.
+
 ## Listener v1 development contract
 
 The [session controller](../src/listener.rs) works on typed replies. The
