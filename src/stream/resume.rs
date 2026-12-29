@@ -120,6 +120,12 @@ impl Stop {
 // Reader also validates origin, source, MPX1 framing and payload integrity.
 struct Bound<'a, C>(C, Grant<'a>);
 
+impl<'a, C: Authorized<'a>> Bound<'a, C> {
+    fn bound(&self) -> bool {
+        self.0.grant() == self.1 && self.0.source() == self.1.selection.detail.source
+    }
+}
+
 impl<'a, C: Authorized<'a>> Channel<'a> for Bound<'a, C> {
     fn source(&self) -> super::Source<'a> {
         self.0.source()
@@ -130,11 +136,11 @@ impl<'a, C: Authorized<'a>> Channel<'a> for Bound<'a, C> {
         request: Arc<Request<'a>>,
         frame: &mut [u8],
     ) -> io::Result<(Arc<Request<'a>>, usize)> {
-        if self.0.grant() != self.1 {
+        if !self.bound() {
             return Err(ErrorKind::PermissionDenied.into());
         }
         let result = self.0.exchange(request, frame);
-        if self.0.grant() != self.1 {
+        if !self.bound() {
             return Err(ErrorKind::PermissionDenied.into());
         }
         // Only a transport EOF, never a parser EOF, can trigger a restart.
@@ -145,7 +151,7 @@ impl<'a, C: Authorized<'a>> Channel<'a> for Bound<'a, C> {
     }
 
     fn verify(&self, request: &Request<'a>, payload: &[u8]) -> bool {
-        self.0.verify(request, payload) && self.0.grant() == self.1
+        self.0.verify(request, payload) && self.bound()
     }
 }
 
@@ -435,7 +441,7 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
         let visit = self.visit.as_mut().ok_or(Error::Disconnected)?;
         let format = visit.wave.format();
         let batch = quantum(format) * visit.blocks;
-        self.staged.resize(batch * format.frame_bytes(), 0);
+        prepare_staging(&mut self.staged, batch * format.frame_bytes());
         let start = Instant::now();
         let frames = match visit.wave.read_frames(&mut self.staged) {
             Ok(n) => n,
@@ -513,6 +519,14 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
     }
 }
 
+// A fast to slow handoff can change four blocks into six. Ordinary
+// geometric growth would then reserve eight blocks in this buffer.
+fn prepare_staging(staged: &mut Vec<u8>, bytes: usize) {
+    debug_assert!(staged.is_empty() && bytes <= MAX_BYTES);
+    staged.reserve_exact(bytes);
+    staged.resize(bytes, 0);
+}
+
 fn quantum(format: Format) -> usize {
     format.sample_rate as usize / 10
 }
@@ -541,6 +555,18 @@ fn adapt(format: Format, blocks: usize, elapsed: Duration) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn larger_refill_does_not_double_staging_on_reconnect() {
+        let mut bytes = Vec::new();
+        for size in [70_560, 105_840, 17_640, MAX_BYTES] {
+            bytes.clear();
+            prepare_staging(&mut bytes, size);
+            assert!(bytes.capacity() <= MAX_BYTES);
+            assert_eq!(bytes.len(), size);
+            assert!(bytes.iter().all(|b| *b == 0));
+        }
+    }
 
     #[test]
     fn adjust_after_slow_and_fast_reads_without_exceeding_limits() {

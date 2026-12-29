@@ -534,3 +534,138 @@ fn withdrawal_denial_and_budget_exhaustion_end_automatic_recovery() {
         assert_eq!(worker.recover(|_| panic!()).err(), Some(Error::Revoked));
     }
 }
+
+mod recovery_regression {
+    use super::*;
+
+    // The original fixture keeps reporting a stable grant. Change only the
+    // separately observed source, coincident with a failed exchange.
+    enum Behavior {
+        Ordinary,
+        ChangedSourceAndLoss,
+    }
+
+    struct Controlled<'a> {
+        inner: Peer<'a>,
+        observed: Source<'static>,
+        behavior: Behavior,
+    }
+
+    impl<'a> Controlled<'a> {
+        fn new(fixture: &'a Fixture, serial: u64, behavior: Behavior) -> Self {
+            Self {
+                inner: fixture.peer(serial, Fault::None),
+                observed: fixture.selection().detail.source,
+                behavior,
+            }
+        }
+    }
+
+    impl Authorized<'static> for Controlled<'_> {
+        fn grant(&self) -> Grant<'static> {
+            self.inner.grant()
+        }
+    }
+
+    impl Channel<'static> for Controlled<'_> {
+        fn source(&self) -> Source<'static> {
+            self.observed
+        }
+
+        fn exchange(
+            &mut self,
+            request: Arc<Request<'static>>,
+            frame: &mut [u8],
+        ) -> io::Result<(Arc<Request<'static>>, usize)> {
+            let audio = request.offset >= 44;
+            let response = self.inner.exchange(request, frame)?;
+            if audio {
+                match self.behavior {
+                    Behavior::Ordinary => {}
+                    Behavior::ChangedSourceAndLoss => {
+                        self.observed.library = "other";
+                        return Err(ErrorKind::ConnectionReset.into());
+                    }
+                }
+            }
+            Ok(response)
+        }
+
+        fn verify(&self, request: &Request<'static>, payload: &[u8]) -> bool {
+            self.inner.verify(request, payload)
+        }
+    }
+
+    #[test]
+    fn changed_source_takes_precedence_over_transport_loss() {
+        let fixture = Fixture::new(8_000, 16, 64);
+        let (mut worker, _) = Worker::new(fixture.selection());
+        worker
+            .connect(Controlled::new(&fixture, 1, Behavior::ChangedSourceAndLoss))
+            .unwrap();
+        assert_eq!(worker.stage().err(), Some(Error::Rejected));
+        assert_eq!(worker.confirmed(), 0);
+        assert_eq!(
+            worker.recover(|_| panic!("unexpected open")).err(),
+            Some(Error::Revoked)
+        );
+        assert_eq!(
+            worker.connect(Controlled::new(&fixture, 2, Behavior::Ordinary)),
+            Err(Error::Revoked)
+        );
+        assert_eq!(&*fixture.calls.lock().unwrap(), &[(0, 64), (44, 256)]);
+    }
+
+    #[test]
+    fn confirmed_progress_allows_a_new_recovery_at_the_exact_cursor() {
+        let fixture = Fixture::new(8_000, 16, 640);
+        let (mut worker, _) = Worker::new(fixture.selection());
+        worker.connect(fixture.peer(1, Fault::None)).unwrap();
+        worker.disconnect().unwrap();
+        let (_, batch) = worker
+            .recover(|_| Ok((fixture.peer(2, Fault::None), Duration::ZERO)))
+            .unwrap();
+        let batch = batch.unwrap();
+        let mut output = vec![0; batch.bytes()];
+        let old = worker.commit(&batch, &mut output).unwrap();
+        worker.confirm(&old, 73).unwrap();
+        worker.disconnect().unwrap();
+        let (_, resumed) = worker
+            .recover(|_| Ok((fixture.peer(3, Fault::None), Duration::ZERO)))
+            .unwrap();
+        let resumed = resumed.unwrap();
+        assert_eq!(worker.confirm(&old, 74), Err(Error::Invalid));
+        let mut tail = vec![0; resumed.bytes()];
+        let ticket = worker.commit(&resumed, &mut tail).unwrap();
+        assert_eq!(ticket.frames(), 73..640);
+        assert_eq!(&tail, &fixture.media[44 + 73 * 4..]);
+        worker.confirm(&ticket, 640).unwrap();
+        assert_eq!(worker.confirmed(), 640);
+        assert!(worker.stage().unwrap().is_none());
+    }
+
+    #[test]
+    fn insufficient_time_preserves_the_output_and_pending_cursor() {
+        let fixture = Fixture::new(8_000, 16, 4_800);
+        let (mut worker, _) = Worker::new(fixture.selection());
+        let mut peer = fixture.peer(1, Fault::None);
+        // Six blocks cover 600 ms. A single frame still fits the deadline.
+        peer.grant.deadline = Instant::now() + Duration::from_millis(500);
+        worker
+            .connect_measured(peer, Duration::from_millis(100))
+            .unwrap();
+        let batch = worker.stage().unwrap().unwrap();
+        assert_eq!(batch.bytes(), 4_800 * 4);
+        let mut output = vec![0x5a; batch.bytes()];
+        assert_eq!(
+            worker.commit(&batch, &mut output).err(),
+            Some(Error::InsufficientTime)
+        );
+        assert!(output.iter().all(|&byte| byte == 0x5a));
+        assert_eq!(worker.confirmed(), 0);
+        let first = worker.commit(&batch, &mut output[..4]).unwrap();
+        assert_eq!(first.frames(), 0..1);
+        assert_eq!(&output[..4], &fixture.media[44..48]);
+        assert!(output[4..].iter().all(|&byte| byte == 0x5a));
+    }
+}
