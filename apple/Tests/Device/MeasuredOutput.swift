@@ -1,5 +1,14 @@
 import Foundation
 
+nonisolated func trialFits(_ rows: Int, process: Int, simulatorFree: Int? = nil) -> Bool {
+    guard (0...1_000_000).contains(rows) else { return false }
+    let reserve = 192 * 1024 * 1024 + rows * 256
+    if let free = simulatorFree {
+        return free > reserve && (process == 0 || process > reserve)
+    }
+    return process > reserve
+}
+
 // Test-only event evidence. A queue change or a remote Next is not proof of
 // a natural finish. Keep a bounded history of the actual adapter callbacks.
 @MainActor
