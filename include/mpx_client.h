@@ -3,6 +3,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// Filter one current visit. All inputs are borrowed, disjoint UTF-8, already
+// case folded. Table holds three NUL-terminated fields (title, artist, album)
+// per row. Supply 1..2112 initialized, exclusive bytes at matches. Results are
+// per-row masks (1 title, 2 artist, 4 album). Returns 0 on success. 1 means
+// incomplete/invalid regex, 2 too complex, 3 invalid input. Never authorizes.
+uint8_t mpx_search_matches(const uint8_t *query, uint32_t query_bytes, bool regex,
+                           const uint8_t *table, uint32_t table_bytes,
+                           uint8_t *matches, uint32_t rows);
+
 // Handles and IDs are nonzero. Indices are zero based. Calls may block.
 // Use from the control or preparation thread. Only mpx_stream_* and
 // mpx_preview_flac_decode call back.
@@ -162,6 +171,17 @@ bool mpx_stream_flac_available(void);
 bool mpx_stream_flac_probe(uint64_t server, const char *library, const char *track,
                            const char *sha256, uint64_t bytes, void *context,
                            mpx_range_exchange exchange, mpx_flac_layout *layout);
+// As above. Only during a successful probe, an optional callback can
+// borrow one encoded embedded front (at most 2 MiB) for the duration of
+// the callback. Copy it if needed. Never reenter the reader or decode in
+// the callback. A missing or unsuitable picture does not affect playback.
+// The host must validate the image and the active selection before display.
+typedef void (*mpx_selected_front)(void *capture, const uint8_t *image, uint32_t length);
+bool mpx_stream_flac_probe_front(uint64_t server, const char *library, const char *track,
+                                  const char *sha256, uint64_t bytes, void *context,
+                                  mpx_range_exchange exchange, mpx_flac_layout *layout,
+                                  void *capture, mpx_selected_front front);
+
 // Synchronously accept all frames or return false. frame is the absolute
 // source position. pcm holds frames * 2 * (bits / 8) signed interleaved LE
 // bytes (at most 16384), borrowed only until return. Never retain it.

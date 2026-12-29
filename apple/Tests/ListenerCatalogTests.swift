@@ -603,6 +603,81 @@ enum ListenerCatalogTests {
         check(both, .artists, source: UUID())
         print("PASS incremental shelf order, title ties, filters and refreshed row identities")
 
+        var index = GalleryIndex()
+        func find(_ text: String, regex: Bool = false) -> GalleryHits {
+            let input = GalleryQuery(visit: visit, revision: results.revision, text: text, regex: regex)
+            let hits = index.find(input, in: results.tracks)!
+            precondition(hits.query == input)
+            return hits
+        }
+        check(both, .albums, source: visit)
+        let literal = find("ete")
+        precondition(!literal.rows.isEmpty && literal.suggestions.count <= 4)
+        precondition(literal.rows.map(\.id) == results.tracks.filter {
+            $0.title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil) == "ete"
+        }.map(\.id))
+        precondition(find("^é.t", regex: true).rows.isEmpty)
+        precondition(find("^(ÉTÉ|suite [0-9]+)$", regex: true).rows.count ==
+            results.tracks.filter { $0.title != "Night" }.count)
+        precondition(find("Suite [").rows.isEmpty && find("Suite [").problem == nil)
+        precondition(find("Suite [", regex: true).problem != nil)
+        precondition(find(#"\D"#, regex: true).problem != nil)
+        precondition(find(String(repeating: "a", count: 257)).problem != nil)
+        precondition(find("album 1").rows.contains { !$0.playable })
+        precondition(find("album 1").suggestions.allSatisfy { $0 != "Album 1" })
+        precondition(find("sui").suggestions.contains("Suite 2"))
+        precondition(results.current(both) && !results.current([refreshedBatch, secondBatch]))
+        // Identical selections may share rows, but each spelling must
+        // keep its own completions and pattern mode.
+        let completion = find("Suite 2")
+        let precise = find("^Suite 2$", regex: true)
+        precondition(!precise.rows.isEmpty && precise.suggestions.contains("Suite 2"))
+        precondition(!completion.suggestions.contains("Suite 2"))
+        precondition(find("Suite 2").suggestions == completion.suggestions)
+        precondition(find("^Suite 2$", regex: true).suggestions == precise.suggestions)
+        for i in 0..<40 { _ = find("No result \(i)") }
+        precondition(find("Suite 2").rows.map(\.id) == completion.rows.map(\.id))
+        let priorHits = find("suite")
+        let refined = find("suite 2")
+        precondition(results.canRetain(priorHits.query, for: refined.query))
+        precondition(!results.canShow(priorHits.query, for: refined.query))
+        // Tapping a suggestion can change capitalization as well as length.
+        let partial = find("sui")
+        let choice = find("Suite 2")
+        precondition(results.canRetain(partial.query, for: choice.query, options: partial.suggestions))
+        precondition(!results.canShow(partial.query, for: choice.query))
+        precondition(!results.canRetain(priorHits.query, for: find("song").query))
+        precondition(!results.canRetain(priorHits.query, for: find("suite", regex: true).query))
+        let nextVisit = GalleryQuery(visit: UUID(), revision: results.revision, text: "suite", regex: false)
+        precondition(!results.canRetain(priorHits.query, for: nextVisit))
+        let freshVisit = index.find(nextVisit, in: [])
+        precondition(freshVisit?.rows.isEmpty == true && freshVisit?.suggestions.isEmpty == true)
+        precondition(find("suite").rows.map(\.id) == priorHits.rows.map(\.id))
+        check([refreshedBatch, secondBatch], .albums, source: visit)
+        let new = find("suite")
+        precondition(!results.canRetain(priorHits.query, for: new.query))
+        precondition(priorHits.query != new.query && priorHits.rows.map(\.id) != new.rows.map(\.id))
+        precondition(!new.rows.contains { $0.id == firstRow.id })
+        check(both, .tracks, playable: true, source: visit)
+        precondition(find("album").rows.allSatisfy(\.playable))
+        check([firstBatch], .albums, sorted: false, source: visit)
+        let firstHits = find("suite")
+        precondition(!results.current(both) && results.current(both, includingAppend: true))
+        precondition(!results.current([refreshedBatch, secondBatch], includingAppend: true))
+        check(both, .albums, sorted: false, source: visit)
+        let appended = find("suite")
+        precondition(results.canShow(firstHits.query, for: appended.query))
+        precondition(!results.canShow(firstHits.query, for: find("other").query))
+        precondition(!results.canShow(firstHits.query, for: find("suite", regex: true).query))
+        precondition(!results.canShow(nextVisit, for: appended.query))
+        check([refreshedBatch, secondBatch], .albums, sorted: false, source: visit)
+        precondition(!results.canShow(appended.query, for: find("suite").query))
+        check([firstBatch], .albums, source: visit)
+        let sortedHits = find("suite")
+        check(both, .albums, source: visit)
+        precondition(!results.canShow(sortedHits.query, for: find("suite").query))
+        print("PASS live literal, expressions, options, playable filter and replaced visit rows")
+
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in
             let end = 32 * (n + 1)
