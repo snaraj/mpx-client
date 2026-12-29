@@ -69,6 +69,17 @@ final class Playback {
         else changed.run();
     }
 
+    void previous() {
+        Shelf.Entry entry = shelf.previous();
+        if (entry == null) return;
+        boolean resume = active();
+        release();
+        shelf.select(entry);
+        phase = Phase.PAUSED;
+        if (resume) start();
+        else changed.run();
+    }
+
     void next() {
         if (shelf.selected == null) return;
         boolean resume = active();
