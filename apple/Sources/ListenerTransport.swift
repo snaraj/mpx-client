@@ -202,7 +202,10 @@ struct ListenerRangeTiming {
     private var armed = false
     private var permission: RangePermission?
     private var dispatch: ContinuousClock.Instant?
+    private var callback: Duration?
     private var arrival: Duration?
+    private var pickup: ContinuousClock.Instant?
+    private var tail: Duration?
     private var wait: Duration?
     private var requested = false
     private var server: UInt32?
@@ -224,13 +227,19 @@ struct ListenerRangeTiming {
         return Data(#"{"diagnostics_v1":true,"#.utf8) + message.dropFirst()
     }
 
-    mutating func receiveReady(at now: ContinuousClock.Instant) {
-        if let dispatch, arrival == nil { arrival = dispatch.duration(to: now) }
+    mutating func receiveReady(at now: ContinuousClock.Instant, entered: ContinuousClock.Instant? = nil) {
+        guard requested, let dispatch, arrival == nil else { return }
+        if let entered {
+            guard entered >= dispatch, entered <= now else { return }
+            callback = dispatch.duration(to: entered)
+        }
+        arrival = dispatch.duration(to: now)
     }
 
     mutating func received(at now: ContinuousClock.Instant) {
         if let dispatch {
             wait = dispatch.duration(to: now)
+            if requested { pickup = now }
             self.dispatch = nil
         }
     }
@@ -238,7 +247,8 @@ struct ListenerRangeTiming {
     // Strip only the requested, canonical extension from the successful
     // bounded trailer. Rust still compares every byte of the normal frame
     // against the outstanding range. Malformed or surplus fields stay put.
-    mutating func normalize(_ frame: inout Data, payload: UInt32) {
+    mutating func normalize(_ frame: inout Data, payload: UInt32, at now: ContinuousClock.Instant = .now) {
+        if let pickup, now >= pickup, tail == nil { tail = pickup.duration(to: now) }
         let offset = 8 + Int(payload)
         guard requested, payload > 0, frame.count > offset, frame.count <= offset + 512 else { return }
         let start = frame.startIndex + offset
@@ -261,7 +271,9 @@ struct ListenerRangeTiming {
         }
         var split: RangeSplit?
         if requested, accepted, let arrival, arrival >= .zero, arrival <= wait {
-            split = RangeSplit(wait: micros(wait), arrival: micros(arrival), server: server)
+            let boundedTail = tail.flatMap { $0 <= .seconds(30) - wait ? micros($0) : nil }
+            split = RangeSplit(wait: micros(wait), arrival: micros(arrival), server: server,
+                               callback: callback.map(micros), tail: boundedTail)
         }
         return (RangeClock.milliseconds(wait), split)
     }
@@ -472,14 +484,15 @@ final class ListenerTransport: TimedListenerChannel, @unchecked Sendable {
     // pause or output drain retires the player. Never queue two fragments.
     private func receive() {
         wire.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, eof, error in
+            // One receive can be outstanding before a timing request is armed.
+            // Read the clock before waiting. Only bind it after validation.
+            let entered = ContinuousClock.now
             guard let self else { return }
             self.condition.lock()
             guard error == nil, !eof, let data, (1...32768).contains(data.count),
                   self.live, self.phase == .sending || self.phase == .receiving, self.chunk == nil
             else { self.condition.unlock(); self.cancel(); return }
-            // Earliest point that binds this callback to an authorized
-            // read. Includes delivery to the queue and acquiring condition.
-            self.timing?.receiveReady(at: .now)
+            self.timing?.receiveReady(at: .now, entered: entered)
             self.chunk = data
             self.condition.signal()
             self.condition.unlock()
