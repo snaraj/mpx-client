@@ -1,4 +1,4 @@
-//! Offline, opt-in PCM WAVE recovery for a serial decoder worker.
+//! Offline, opt-in PCM WAVE and FLAC recovery for a serial decoder worker.
 //! The host authenticates each fresh channel and drives output and cancellation.
 //! No transport, persistence or device playback lives here.
 
@@ -8,6 +8,10 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::num::NonZeroU64;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+#[cfg(any(test, mpx_local_flac))]
+#[path = "flac_resume.rs"]
+pub mod flac;
 
 /// At most six 100 ms blocks per read. Only one 192 kHz stereo PCM24 block fits.
 pub const MAX_BYTES: usize = 115_200;
@@ -28,6 +32,25 @@ pub struct Grant<'a> {
     pub selection: Selection<'a>,
     pub serial: NonZeroU64,
     pub deadline: Instant,
+}
+
+fn validate(grant: Grant<'_>, s: Selection<'_>, previous: u64) -> Result<(), Error> {
+    if grant.selection != s
+        || grant.serial.get() <= previous
+        || !(1..=8).contains(&s.session)
+        || !digest(s.publication)
+        || !digest(s.version)
+    {
+        return Err(Error::Rejected);
+    }
+    let now = Instant::now();
+    if grant.deadline <= now {
+        return Err(Error::Expired);
+    }
+    if grant.deadline.duration_since(now) > Duration::from_secs(300) {
+        return Err(Error::Rejected);
+    }
+    Ok(())
 }
 
 pub trait Authorized<'a>: Channel<'a> {
@@ -375,20 +398,8 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
         drop(self.stop.check()?);
         let grant = channel.grant();
         let s = self.selection;
-        if grant.selection != s
-            || grant.serial.get() <= self.serial
-            || !(1..=8).contains(&s.session)
-            || !digest(s.publication)
-            || !digest(s.version)
-        {
-            return Err(self.discard(Error::Rejected));
-        }
-        let now = Instant::now();
-        if grant.deadline <= now {
-            return Err(self.discard(Error::Expired));
-        }
-        if grant.deadline.duration_since(now) > Duration::from_secs(300) {
-            return Err(self.discard(Error::Rejected));
+        if let Err(reason) = validate(grant, s, self.serial) {
+            return Err(self.discard(reason));
         }
         self.serial = grant.serial.get();
         let (mut reader, retire) = RangeReader::sequential(

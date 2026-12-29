@@ -8,6 +8,9 @@
 - See a supported FLAC’s embedded front cover while it plays in a
   connected Apple library. The player and current album use the image
   from the selected recording without fetching additional audio.
+- Add opt-in Rust recovery for a selected FLAC after transport loss.
+  The local decoder uses a fresh authorized reader and resumes at the
+  last confirmed sample. Player and network behavior are unchanged.
 - Add an offline Rust worker for separately approved cover previews.
   It checks ordered credits and discards late replies. A separate locator
   finds a front cover in verified bytes of a selected FLAC. The player and

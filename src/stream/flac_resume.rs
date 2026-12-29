@@ -1,0 +1,512 @@
+//! Opt-in FLAC recovery for the local MPX decoder. The adapter stops and
+//! flushes output before replacing a lost transport. No compressed seek,
+//! retained PCM or implicit grant renewal.
+use super::super::{DecodeSession, PendingDrain};
+use super::{
+    AudioFormat, Authorized, Bound, Channel, Error, Format, MAX_BYTES, Request, Selection, Stop,
+    Ticket, quantum, validate,
+};
+use std::io::{self, ErrorKind, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+// The sequential decoder can collapse both I/O and validation failures to
+// the same error. Only the authenticated exchange can report a transport loss.
+struct Attempt {
+    replay: AtomicBool,
+    remaining: AtomicU64,
+    lost: AtomicBool,
+    exhausted: AtomicBool,
+}
+
+struct Input<'a, C> {
+    bound: Bound<'a, C>,
+    attempt: Arc<Attempt>,
+}
+
+impl<'a, C: Authorized<'a>> Channel<'a> for Input<'a, C> {
+    fn source(&self) -> super::super::Source<'a> {
+        self.bound.source()
+    }
+
+    fn exchange(
+        &mut self,
+        request: Arc<Request<'a>>,
+        frame: &mut [u8],
+    ) -> io::Result<(Arc<Request<'a>>, usize)> {
+        if self.attempt.replay.load(Relaxed) {
+            let left = self.attempt.remaining.load(Relaxed);
+            let Some(next) = left.checked_sub(u64::from(request.count)) else {
+                self.attempt.exhausted.store(true, Relaxed);
+                return Err(ErrorKind::InvalidData.into());
+            };
+            self.attempt.remaining.store(next, Relaxed);
+        }
+        let reply = self.bound.exchange(request, frame);
+        if let Err(e) = &reply {
+            self.attempt.lost.store(
+                matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::NetworkDown
+                        | ErrorKind::NetworkUnreachable
+                        | ErrorKind::TimedOut
+                ),
+                Relaxed,
+            );
+        }
+        reply
+    }
+
+    fn verify(&self, request: &Request<'a>, payload: &[u8]) -> bool {
+        self.bound.verify(request, payload)
+    }
+}
+
+/// One immutable recording. Keep the worker alive through output drain.
+/// On withdrawal call Stop::revoke, cancel I/O and discard pending audio.
+pub struct Worker<'a, C> {
+    selection: Selection<'a>,
+    format: Format,
+    frames: u64,
+    remaining: u64,
+    serial: u64,
+    last_loss: Option<u64>,
+    ready: bool,
+    stop: Stop,
+    drain: Option<PendingDrain<'a, Input<'a, C>>>,
+}
+
+impl<C> Drop for Worker<'_, C> {
+    fn drop(&mut self) {
+        self.stop.revoke();
+    }
+}
+
+impl<'a, C: Authorized<'a>> Worker<'a, C> {
+    /// Supply the approved format, exact frame count and cumulative budget
+    /// for prefix requests through the first new PCM of each replacement.
+    pub fn new(
+        selection: Selection<'a>,
+        format: Format,
+        frames: u64,
+        max_replay_bytes: u64,
+    ) -> Result<(Self, Stop), Error> {
+        if !(1..1 << 36).contains(&frames)
+            || format.channels != 2
+            || !matches!(format.bits, 16 | 24)
+            || !(8000..=192000).contains(&format.sample_rate)
+        {
+            return Err(Error::Invalid);
+        }
+        let stop = Stop(Arc::default());
+        Ok((
+            Self {
+                selection,
+                format,
+                frames,
+                remaining: max_replay_bytes,
+                serial: 0,
+                last_loss: None,
+                ready: true,
+                stop: stop.clone(),
+                drain: None,
+            },
+            stop,
+        ))
+    }
+
+    pub fn confirmed(&self) -> u64 {
+        self.stop
+            .0
+            .gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .confirmed
+    }
+
+    /// Start or resume after a transport loss only. The callback paces
+    /// delivery and serializes scheduling with withdrawal. Report rendered
+    /// frames with Stop::confirm. A rejected callback ends this worker.
+    #[cfg(mpx_local_flac)]
+    pub fn play(
+        &mut self,
+        channel: C,
+        consume: impl FnMut(Ticket, &[u8]) -> bool,
+    ) -> Result<(), Error> {
+        const _: () = assert!(mpx_flac::API_VERSION == 1);
+        let format = self.format;
+        let frames = self.frames;
+        self.run(
+            channel,
+            |input, output| {
+                let decoder = mpx_flac::Decoder::new(input).map_err(|_| ErrorKind::InvalidData)?;
+                if decoder.format() != (format.sample_rate, u32::from(format.bits), 2)
+                    || decoder.total_frames() != Some(frames)
+                {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+                mpx_flac::decode_frames(decoder, output).map_err(|_| ErrorKind::InvalidData.into())
+            },
+            consume,
+        )
+    }
+
+    fn run(
+        &mut self,
+        channel: C,
+        decode: impl FnOnce(&mut dyn Read, &mut dyn Write) -> io::Result<u64>,
+        mut consume: impl FnMut(Ticket, &[u8]) -> bool,
+    ) -> Result<(), Error> {
+        let cursor = self.stop.check()?.confirmed;
+        if !self.ready || cursor == self.frames {
+            return Err(Error::Invalid);
+        }
+        self.ready = false;
+        let grant = channel.grant();
+        validate(grant, self.selection, self.serial)?;
+        let attempt = Arc::new(Attempt {
+            replay: AtomicBool::new(self.serial != 0),
+            remaining: AtomicU64::new(self.remaining),
+            lost: AtomicBool::new(false),
+            exhausted: AtomicBool::new(false),
+        });
+        self.serial = grant.serial.get();
+        let input = Input {
+            bound: Bound(channel, grant),
+            attempt: attempt.clone(),
+        };
+        let (session, retire) = DecodeSession::new(
+            self.selection.detail,
+            input,
+            AudioFormat::Flac,
+            grant.deadline,
+        )
+        .map_err(|_| Error::Rejected)?;
+        self.stop.check()?.reader = Some(retire.clone());
+        let format = self.format;
+        let stride = format.frame_bytes();
+        let mut position = 0;
+        let mut failure = Error::Rejected;
+        let result = session.native_flac(cursor, format.sample_rate).run(
+            2,
+            format.bits as u8,
+            Some(self.frames),
+            decode,
+            |block| {
+                let next = position + (block.len() / stride) as u64;
+                let mut start = position.max(cursor);
+                if next > start {
+                    let skip = (start - position) as usize * stride;
+                    attempt.replay.store(false, Relaxed);
+                    for bytes in block[skip..].chunks(quantum(format) * stride) {
+                        let end = start + (bytes.len() / stride) as u64;
+                        let gate = self.stop.check().map_err(|_| ErrorKind::BrokenPipe)?;
+                        retire.check()?;
+                        let queued = end - gate.confirmed;
+                        if queued > (4 * quantum(format)).min(MAX_BYTES / stride) as u64 {
+                            failure = Error::QueueFull;
+                            return Err(ErrorKind::BrokenPipe.into());
+                        }
+                        let span = Duration::from_nanos(
+                            (queued * 1_000_000_000).div_ceil(u64::from(format.sample_rate)),
+                        );
+                        if grant.deadline.saturating_duration_since(Instant::now()) <= span {
+                            failure = Error::InsufficientTime;
+                            return Err(ErrorKind::BrokenPipe.into());
+                        }
+                        let ticket = Ticket {
+                            reader: retire.clone(),
+                            start,
+                            end,
+                        };
+                        drop(gate);
+                        if !consume(ticket, bytes) {
+                            return Err(ErrorKind::BrokenPipe.into());
+                        }
+                        retire.check()?;
+                        start = end;
+                    }
+                }
+                position = next;
+                Ok(())
+            },
+        );
+        self.remaining = attempt.remaining.load(Relaxed);
+        // Checking a drain calls the channel. Never hold the gate across
+        // adapter code, including a source check or dropping the connection.
+        let drain = result
+            .ok()
+            .filter(|d| d.check().ok() == Some(self.frames) && position == self.frames);
+        let mut gate = self.stop.check()?;
+        if Instant::now() >= grant.deadline {
+            failure = Error::Expired;
+        } else if let Some(drain) = drain {
+            self.drain = Some(drain);
+            return Ok(());
+        } else if attempt.exhausted.load(Relaxed) {
+            failure = Error::Exhausted;
+        } else if attempt.lost.load(Relaxed) {
+            if self.last_loss == Some(gate.confirmed) || self.remaining == 0 {
+                failure = Error::Exhausted;
+            } else {
+                self.last_loss = Some(gate.confirmed);
+                self.ready = true;
+                failure = Error::Disconnected;
+            }
+        }
+        gate.reader = None;
+        Err(failure)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playlist::{Prepared, Source};
+    use crate::stream::resume::Grant;
+    use std::num::NonZeroU64;
+    const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const FRAMES: u64 = 16384;
+    const FORMAT: Format = Format {
+        sample_rate: 44100,
+        channels: 2,
+        bits: 16,
+    };
+    enum Fault {
+        None,
+        Lost,
+        Deny,
+        Short,
+        Change,
+        Withdraw(Stop),
+    }
+    struct Peer {
+        grant: Grant<'static>,
+        fault: Fault,
+    }
+    fn peer(serial: u64, fault: Fault) -> Peer {
+        let selection = Selection {
+            device: NonZeroU64::MIN,
+            session: 1,
+            publication: HASH,
+            version: HASH,
+            detail: Prepared {
+                source: Source {
+                    server: NonZeroU64::MIN,
+                    library: "test",
+                },
+                track: "selected",
+                sha256: HASH,
+                bytes: 4 * FRAMES,
+            },
+        };
+        Peer {
+            grant: Grant {
+                selection,
+                serial: NonZeroU64::new(serial).unwrap(),
+                deadline: Instant::now() + Duration::from_secs(60),
+            },
+            fault,
+        }
+    }
+    impl Authorized<'static> for Peer {
+        fn grant(&self) -> Grant<'static> {
+            self.grant
+        }
+    }
+    impl Channel<'static> for Peer {
+        fn source(&self) -> Source<'static> {
+            self.grant.selection.detail.source
+        }
+        fn exchange(
+            &mut self,
+            req: Arc<Request<'static>>,
+            frame: &mut [u8],
+        ) -> io::Result<(Arc<Request<'static>>, usize)> {
+            let offset = req.offset;
+            let count = req.count;
+            assert_eq!(count, 32768);
+            let mut out = &mut frame[..];
+            out.write_all(b"\0MPX")?;
+            out.write_all(&count.to_be_bytes())?;
+            for i in offset..offset + u64::from(count) {
+                out.write_all(&[(i % 251) as u8])?;
+            }
+            writeln!(
+                out,
+                r#"{{"ok":true,"result":{{"mime":"audio/flac","offset":{offset},"sha256":"{HASH}","size":65536,"track":"selected"}}}}"#
+            )?;
+            let left = out.len();
+            let n = frame.len() - left;
+            if offset != 0 {
+                match &self.fault {
+                    Fault::None => (),
+                    Fault::Lost => return Err(ErrorKind::UnexpectedEof.into()),
+                    Fault::Short => return Ok((req, n - 1)),
+                    Fault::Deny => return Err(ErrorKind::PermissionDenied.into()),
+                    Fault::Change => {
+                        self.grant.serial = NonZeroU64::new(90).unwrap();
+                        return Err(ErrorKind::ConnectionReset.into());
+                    }
+                    Fault::Withdraw(stop) => {
+                        stop.revoke();
+                        return Err(ErrorKind::ConnectionReset.into());
+                    }
+                }
+            }
+            Ok((req, n))
+        }
+        fn verify(&self, request: &Request<'static>, bytes: &[u8]) -> bool {
+            bytes.iter().copied().eq((request.offset..)
+                .take(request.count as usize)
+                .map(|x| (x % 251) as u8))
+        }
+    }
+
+    // The portable tests exercise input framing and the output cursor without
+    // linking a decoder. The optional MPX decoder is qualified separately.
+    fn copy_frames(input: &mut dyn Read, output: &mut dyn Write) -> io::Result<u64> {
+        let mut b = [0; 16384];
+        for _ in 0..4 {
+            input.read_exact(&mut b)?;
+            output.write_all(&b)?;
+        }
+        Ok(FRAMES)
+    }
+    fn worker(limit: u64) -> (Worker<'static, Peer>, Stop) {
+        Worker::new(peer(1, Fault::None).grant.selection, FORMAT, FRAMES, limit).unwrap()
+    }
+
+    #[test]
+    fn replace_after_loss_at_exact_confirmation() {
+        let (mut w, stop) = worker(65536);
+        let mut joined = vec![];
+        let mut stale = None;
+        assert_eq!(
+            w.run(peer(1, Fault::Lost), copy_frames, |ticket, b| {
+                if ticket.frames().start == 0 {
+                    stop.confirm(&ticket, 4095).unwrap();
+                    joined.extend_from_slice(&b[..4095 * 4]);
+                    stale = Some(ticket);
+                }
+                true
+            }),
+            Err(Error::Disconnected)
+        );
+        assert_eq!(w.confirmed(), 4095);
+        w.run(peer(2, Fault::None), copy_frames, |t, b| {
+            assert_eq!(t.frames().start as usize * 4, joined.len());
+            assert_eq!(
+                stop.confirm(stale.as_ref().unwrap(), 4096),
+                Err(Error::Invalid)
+            );
+            joined.extend_from_slice(b);
+            stop.confirm(&t, t.frames().end).unwrap();
+            true
+        })
+        .unwrap();
+        assert_eq!(w.confirmed(), FRAMES);
+        assert!(
+            joined
+                .into_iter()
+                .eq((0..FRAMES * 4).map(|x| (x % 251) as u8))
+        );
+        assert_eq!(
+            w.run(peer(3, Fault::None), copy_frames, |_, _| panic!()),
+            Err(Error::Invalid)
+        );
+    }
+
+    #[test]
+    fn only_transport_loss_allows_replacement() {
+        for fault in [Fault::Deny, Fault::Short, Fault::Change] {
+            let (mut w, _) = worker(65536);
+            assert_eq!(
+                w.run(peer(1, fault), copy_frames, |_, _| true),
+                Err(Error::Rejected)
+            );
+            assert_eq!(
+                w.run(peer(2, Fault::None), copy_frames, |_, _| panic!()),
+                Err(Error::Invalid)
+            );
+        }
+        let (mut w, stop) = worker(65536);
+        assert_eq!(
+            w.run(peer(1, Fault::Withdraw(stop)), copy_frames, |_, _| true),
+            Err(Error::Revoked)
+        );
+        let (mut w, _) = worker(65536);
+        let error = w.run(
+            peer(1, Fault::None),
+            |_, _| Err(ErrorKind::ConnectionReset.into()),
+            |_, _| panic!(),
+        );
+        assert_eq!(error, Err(Error::Rejected));
+        let (mut w, _) = worker(65536);
+        assert_eq!(
+            w.run(peer(1, Fault::None), copy_frames, |_, _| false),
+            Err(Error::Rejected)
+        );
+    }
+
+    #[test]
+    fn replacement_limits_and_binding() {
+        for case in 0..6 {
+            let (mut w, _) = worker(if case == 0 { 32767 } else { 65536 });
+            assert_eq!(
+                w.run(peer(1, Fault::Lost), copy_frames, |_, _| true),
+                Err(Error::Disconnected)
+            );
+            let mut next = peer(2, Fault::Lost);
+            let expected = match case {
+                0 | 1 => Error::Exhausted,
+                2 => {
+                    next.grant.serial = NonZeroU64::MIN;
+                    Error::Rejected
+                }
+                3 => {
+                    next.grant.selection.device = NonZeroU64::new(2).unwrap();
+                    Error::Rejected
+                }
+                4 => {
+                    next.grant.deadline = Instant::now();
+                    Error::Expired
+                }
+                _ => {
+                    next.grant.selection.version =
+                        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+                    Error::Rejected
+                }
+            };
+            assert_eq!(w.run(next, copy_frames, |_, _| case == 1), Err(expected));
+        }
+    }
+
+    #[test]
+    fn bounded_pending_output_and_drain() {
+        let (mut w, stop) = worker(65536);
+        let mut last = None;
+        w.run(peer(1, Fault::None), copy_frames, |t, _| {
+            if t.frames().end == FRAMES {
+                last = Some(t);
+            } else {
+                stop.confirm(&t, t.frames().end).unwrap();
+            }
+            true
+        })
+        .unwrap();
+        let last = last.unwrap();
+        stop.confirm(&last, FRAMES - 1).unwrap();
+        drop(w);
+        assert_eq!(stop.confirm(&last, FRAMES), Err(Error::Revoked));
+        let (mut w, _) = worker(65536);
+        w.format.sample_rate = 8000;
+        assert_eq!(
+            w.run(peer(1, Fault::None), copy_frames, |_, _| true),
+            Err(Error::QueueFull)
+        );
+    }
+}
