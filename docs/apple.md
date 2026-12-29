@@ -380,10 +380,16 @@ to clear sorting and any active filter.
 Feed groups neighboring tracks with the same artist and album, keeping
 playback in the order you see. Albums and Matrix
 group matching tracks across all loaded results. Tap an album or artist
-to see its tracks. After listening, minimize the player and tap the back arrow above
-the tracks to return to the same spot in **Albums**, **Artists** or
-**Matrix**. You can also choose **Library view** in the expanded player’s
-wizard menu to change the view you’ll see when you minimize.
+to see its tracks. To return to the same spot, use the back arrow above
+the tracks. On iPhone you can also swipe inward from the starting edge
+(left in a left-to-right layout, right in a right-to-left layout).
+Reverse before releasing to stay in the detail view. This also works
+inside a playlist. Tap **Forward** in the library to reopen that
+detail in the same visit. Changing views, editing the search or
+leaving the library clears the shortcut.
+
+Choose **Library view** in the expanded player’s wizard menu to change
+the view you’ll see when you minimize.
 
 Albums and Matrix show empty sleeves while the library opens. If the
 host offers reconnection, tap **Connect** below the message to return
@@ -443,10 +449,16 @@ changed search once. In a listening visit, a changed catalog ends the visit.
 
 Use the slider to seek. On tracks longer than ten seconds, ten-second
 jumps appear when the player has no previous and next track controls.
-Minimize the player to see this visit’s results. During playback, search
-filters loaded titles, albums and artists on this device. Selecting an
-earlier title keeps later results in view. A single-use approval allows one
-selection. Use the wizard to disconnect and return to local music.
+Use **Minimize player** to see this visit’s results. Tap the mini player’s
+title to reopen **Now playing**. On iPhone, drag the **Now playing**
+heading down to minimize or the mini player’s title up to expand.
+Move back to the starting point before lifting your finger to cancel.
+Scroll over the artwork. Dragging the title and using Back or Forward
+leave the current song and playback state alone.
+
+During playback, search filters loaded titles, albums and artists on
+this device. Selecting an earlier title keeps later results in view.
+A single-use approval allows one selection. Use the wizard to disconnect and return to local music.
 
 If the host supports changing tracks during a visit, tap another title
 or use **Previous track** and **Next track** in the player. These controls
@@ -624,6 +636,18 @@ switching. Check the expected pixels on the current release only. Compare
 media requests with the same selection without preview extraction. Repeat
 on a small screen at large text sizes and in Matrix. Refresh these captures
 whenever search or cover presentation changes. Keep them outside Git.
+
+On iPhone, scroll midway through a filtered album shelf. Open a release,
+start a track and pause it. Reverse a short pull on the player heading,
+then minimize, expand from the title and minimize again. Cancel an edge
+swipe, complete one and use **Forward**. Compare the album, track,
+position, filter, keyboard and VoiceOver focus and visible scroll anchor
+with the starting view. Repeat while playing, with large text, right-to-left
+layout and Reduce Motion. Check that seeking, scrolling and a pending
+playlist edit stay separate. Leave and rejoin the library to verify
+the old detail cannot reopen. Record the build, device, input, first
+visual response, frame gaps, completion and output continuity separately.
+Keep simulator and physical results distinct.
 
 For a connected playlist check, use a synthetic library and a host that
 can change tracks. Capture the empty view, the picker after adding A, B,

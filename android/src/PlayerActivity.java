@@ -24,6 +24,7 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -33,6 +34,7 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
@@ -51,23 +53,28 @@ public final class PlayerActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private final AtomicReference<Shelf> pending = new AtomicReference<>();
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Rows rows = new Rows();
+    private final Rows rows = new Rows(false), queueRows = new Rows(true), albumRows = new Rows(false);
+    private final ArrayList<Transport> transports = new ArrayList<>();
+    private Panels panels;
+    private Panels.Page queuePage, albumPage;
+    private TextView queueTitle, albumTitle;
+    private ListView albumList;
+    private Shelf.Track release;
     private Storage storage;
     private Shelf shelf;
     private Playback audio;
-    private Shelf.Entry dragging;
-    private Button library, queue, add, toggle, next, settings;
+    private final Navigation.Scrub scrub = new Navigation.Scrub();
+    private Button library, queue, add, settings;
     private AlertDialog evidence;
     private final Runnable expiry = this::disableDiagnostics;
-    private TextView status, time, title, empty;
+    private final ArrayList<TextView> notices = new ArrayList<>();
+    private TextView empty;
     private EditText search;
-    private LinearLayout controls;
     private ListView list;
     private final Foreground foreground = new Foreground();
-    private boolean showingQueue, importing, saveFailed;
+    private boolean importing, saveFailed;
     private String notice = "";
     private Uri picked;
-    private SeekBar seek;
     private int ticks;
 
     @Override public void onCreate(Bundle state) {
@@ -87,6 +94,7 @@ public final class PlayerActivity extends Activity {
                     rows.titles = shelf.libraryTitles();
                     audio = new Playback(this, saved, main, this::changed);
                     build();
+                    updateRows();
                     refresh();
                     if (picked != null) accept(picked);
                 });
@@ -113,7 +121,11 @@ public final class PlayerActivity extends Activity {
 
     @Override protected void onPause() {
         foreground.resumed = false;
-        dragging = null;
+        if (scrub.busy()) {
+            scrub.cancel();
+            progress(true);
+        }
+        if (panels != null) panels.cancel();
         main.removeCallbacks(tick);
         unregisterReceiver(noisy);
         if (audio != null) audio.pause();
@@ -126,7 +138,7 @@ public final class PlayerActivity extends Activity {
             if (!foreground.resumed) return;
             if (audio != null && audio.phase() == Playback.Phase.PLAYING) {
                 audio.sample();
-                progress();
+                progress(false);
                 if (++ticks >= 20) { ticks = 0; save(); }
             }
             main.postDelayed(this, 250);
@@ -201,7 +213,7 @@ public final class PlayerActivity extends Activity {
                     rows.titles = shelf.libraryTitles();
                     say("Saved on this device.");
                     search.setText("");
-                    showingQueue = false;
+                    if (release != null) fillAlbum(release);
                     changed();
                     list.setSelection(0);
                 });
@@ -216,15 +228,28 @@ public final class PlayerActivity extends Activity {
         });
     }
 
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (panels == null || !panels.back()) super.onBackPressed();
+    }
+
+    private ListView recordings() {
+        ListView view = new ListView(this);
+        view.setItemsCanFocus(true);
+        view.setDivider(null);
+        view.setPadding(dp(16), 0, dp(16), 0);
+        return view;
+    }
+
+    private boolean compact() {
+        Configuration c = getResources().getConfiguration();
+        return c.screenHeightDp < 620 || c.screenWidthDp < 350 || c.fontScale > 1.3f;
+    }
+
     private void build() {
         LinearLayout root = column();
         root.setBackgroundColor(INK);
-        root.setFitsSystemWindows(true);
-        root.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
-        list = new ListView(this);
-        list.setItemsCanFocus(true);
-        list.setDivider(null);
-        list.setPadding(dp(16), 0, dp(16), 0);
+        list = recordings();
         LinearLayout header = column();
         header.setPadding(dp(16), dp(12), dp(16), 0);
         LinearLayout top = line();
@@ -238,18 +263,18 @@ public final class PlayerActivity extends Activity {
         add = button("Save WAV", "Save WAV offline", true, this::pick);
         top.addView(add);
         header.addView(top);
-        LinearLayout tabs = line();
-        library = button("Library", "Library", false, () -> tab(false));
-        queue = button("Queue", "Queue", false, () -> tab(true));
+        LinearLayout tabs = compact() ? column() : line();
+        library = button("Library", "Library, scroll to start", false, () -> list.setSelection(0));
+        library.setSelected(true);
+        library.setTextColor(GOLD);
+        queue = button("Queue", "Queue", false, () -> panels.open(queuePage, queue));
         tabs.setPadding(0, dp(8), 0, dp(6));
-        tabs.addView(library, weight());
-        tabs.addView(queue, weight());
+        action(tabs, library);
+        action(tabs, queue);
         settings = button("Settings", "Settings", false, this::diagnostics);
-        tabs.addView(settings, weight());
+        action(tabs, settings);
         header.addView(tabs);
-        status = label("", 15, GOLD);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        header.addView(status);
+        header.addView(noticeLabel());
         search = new EditText(this);
         search.setHint("Search titles, artists, albums");
         search.setTextColor(PAPER);
@@ -271,23 +296,52 @@ public final class PlayerActivity extends Activity {
         empty = label("", 17, MUTED);
         empty.setPadding(dp(6), dp(20), dp(6), dp(20));
         header.addView(empty);
-        buildTransport();
+        Transport full = new Transport(true);
+        LinearLayout player = column();
+        player.setBackgroundColor(INK);
+        Button minimize = button("Minimize player", "Minimize player", false, null);
+        player.addView(minimize);
+        ScrollView body = new ScrollView(this);
+        body.addView(full);
+        player.addView(body);
+        panels = new Panels(this, new Panels.Page(root, library, "Library"),
+                new Panels.Page(player, minimize, "Now playing"), () -> foreground.resumed && !scrub.busy());
+        panels.handle(minimize, false);
+        layout(root, header, list, rows);
+        queueTitle = label("", 20, PAPER);
+        queuePage = collection("Queue", queueTitle, recordings(), queueRows);
+        albumTitle = label("", 20, PAPER);
+        albumList = recordings();
+        albumPage = collection("Recording details", albumTitle, albumList, albumRows);
+        setContentView(panels);
+    }
 
-        Configuration config = getResources().getConfiguration();
-        if (config.screenHeightDp < 540 || config.fontScale > 1.3f) {
-            LinearLayout scrolling = column();
+    private Panels.Page collection(String name, TextView heading, ListView records, Rows adapter) {
+        LinearLayout page = column();
+        page.setBackgroundColor(INK);
+        Button close = button("Back to library", "Back to library", false, null);
+        panels.handle(close, false);
+        page.addView(close);
+        heading.setPadding(0, dp(12), 0, dp(6));
+        records.addHeaderView(heading, null, false);
+        records.addHeaderView(noticeLabel(), null, false);
+        layout(page, column(), records, adapter);
+        return new Panels.Page(page, close, name);
+    }
+
+    private void layout(LinearLayout page, LinearLayout header, ListView records, Rows adapter) {
+        Transport mini = new Transport(false);
+        if (compact()) {
             header.setPadding(0, dp(12), 0, 0);
-            scrolling.addView(header);
-            scrolling.addView(controls);
-            list.addHeaderView(scrolling, null, false);
-            root.addView(list);
+            header.addView(mini);
+            records.addHeaderView(header);
+            page.addView(records);
         } else {
-            root.addView(header);
-            root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
-            root.addView(controls);
+            page.addView(header);
+            page.addView(records, new LinearLayout.LayoutParams(-1, 0, 1));
+            page.addView(mini);
         }
-        list.setAdapter(rows);
-        setContentView(root);
+        records.setAdapter(adapter);
     }
 
     private void disableDiagnostics() {
@@ -341,96 +395,203 @@ public final class PlayerActivity extends Activity {
         });
     }
 
-    private void buildTransport() {
-        controls = column();
-        controls.setPadding(dp(16), dp(12), dp(16), dp(6));
-        controls.setBackgroundColor(PANEL);
-        title = label("", 17, PAPER);
-        controls.addView(title);
-        LinearLayout actions = line();
-        toggle = button("Play", "Play", true, audio::toggle);
-        next = button("Next", "Next", false, audio::next);
-        actions.addView(toggle, weight());
-        actions.addView(next, weight());
-        time = label("", 14, MUTED);
-        actions.addView(time);
-        controls.addView(actions);
-        seek = new SeekBar(this);
-        seek.setProgressTintList(ColorStateList.valueOf(GOLD));
-        seek.setThumbTintList(ColorStateList.valueOf(GOLD));
-        seek.setContentDescription("Playback position");
+    private final class PositionBar extends SeekBar
+            implements SeekBar.OnSeekBarChangeListener, Navigation.Scrub.Target {
+        private boolean stopped;
 
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onStartTrackingTouch(SeekBar bar) { dragging = shelf.selected; }
-            @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
-                if (user && foreground.resumed && dragging == null) audio.seek(value);
+        PositionBar() {
+            super(PlayerActivity.this);
+            setProgressTintList(ColorStateList.valueOf(GOLD));
+            setThumbTintList(ColorStateList.valueOf(GOLD));
+            setContentDescription("Playback position");
+            setOnSeekBarChangeListener(this);
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            long down = event.getDownTime();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (!isEnabled() || !panels.accepts(this)
+                        || !scrub.begin(this, down, shelf.selected, audio.phase())) return false;
+                stopped = false;
             }
-            @Override public void onStopTrackingTouch(SeekBar bar) {
-                Shelf.Entry entry = dragging;
-                dragging = null;
-                if (foreground.resumed && entry != null && entry == shelf.selected) audio.seek(bar.getProgress());
-                progress();
+            if (action == MotionEvent.ACTION_CANCEL) {
+                // A parent can synthesize cancellation with a new timestamp.
+                scrub.abandon(this);
+                progress(true);
+                return true;
             }
-        });
-        controls.addView(seek, new LinearLayout.LayoutParams(-1, dp(48)));
+            // Once invalidated, do not offer the rest of this stream to a
+            // re-enabled widget, even if the next entry is another copy of A.
+            if (!scrub.owns(this, down)) return true;
+            if (!isEnabled() || event.getPointerCount() != 1) {
+                scrub.cancel();
+                progress(true);
+                return true;
+            }
+            boolean handled = super.dispatchTouchEvent(event);
+            if (!handled || action == MotionEvent.ACTION_UP) {
+                boolean seek = scrub.finish(this, down, shelf.selected, audio.phase(),
+                        handled && action == MotionEvent.ACTION_UP && stopped);
+                if (seek && panels.accepts(this)) audio.seek(getProgress());
+                else progress(true);
+            }
+            return handled;
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            scrub.abandon(this);
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void cancelTouch(long down) {
+            MotionEvent cancel = MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_CANCEL, 0, 0, 0);
+            try { super.dispatchTouchEvent(cancel); }
+            finally { cancel.recycle(); }
+        }
+
+        @Override public void onStartTrackingTouch(SeekBar bar) {}
+        @Override public void onStopTrackingTouch(SeekBar bar) { stopped = true; }
+        @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
+            // Outside a touch stream, keyboard and accessibility commands
+            // seek directly. Touch can commit only after a matching UP.
+            if (user && !scrub.busy() && isEnabled() && panels.accepts(this)) audio.seek(value);
+        }
     }
 
-    private void tab(boolean showQueue) {
-        showingQueue = showQueue;
-        refresh();
-        list.setSelection(0);
+    private final class Transport extends LinearLayout {
+        private final TextView title, time;
+        private final Button toggle, previous, next;
+        private final SeekBar seek;
+        private final Print cover;
+
+        Transport(boolean expanded) {
+            super(PlayerActivity.this);
+            transports.add(this);
+            setOrientation(VERTICAL);
+            setPadding(dp(16), dp(12), dp(16), dp(6));
+            setBackgroundColor(PANEL);
+            title = label("", expanded ? 24 : 17, PAPER);
+            if (expanded) {
+                cover = new Print();
+                LayoutParams art = new LayoutParams(dp(156), dp(156));
+                art.gravity = Gravity.CENTER_HORIZONTAL;
+                art.bottomMargin = dp(14);
+                addView(cover, art);
+                addView(title);
+                addView(noticeLabel());
+                previous = button("Previous", "Previous queue item", false, audio::previous);
+            } else {
+                cover = null;
+                previous = null;
+                LinearLayout row = line();
+                title.setMaxLines(2);
+                title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                row.addView(title, weight());
+                Button expand = button("Expand", "Expand player", false, null);
+                panels.handle(expand, true);
+                row.addView(expand);
+                addView(row);
+            }
+            LinearLayout actions = expanded && compact() ? column() : line();
+            toggle = button("Play", "Play", true, audio::toggle);
+            next = button("Next", "Next", false, audio::next);
+            if (previous != null) action(actions, previous);
+            action(actions, toggle);
+            action(actions, next);
+            time = label("", 14, MUTED);
+            addView(actions);
+            addView(time);
+            seek = new PositionBar();
+            addView(seek, new LayoutParams(-1, dp(48)));
+        }
+
+        void update() {
+            setVisibility(shelf.entries.isEmpty() ? GONE : VISIBLE);
+            if (shelf.entries.isEmpty()) return;
+            Shelf.Entry display = shelf.selected == null ? shelf.entries.get(0) : shelf.selected;
+            Shelf.Track track = display.track;
+            String name = audio.phase().label + " · " + track.title + legacyNote(track);
+            if (cover != null) {
+                cover.seed = track.id.hashCode();
+                cover.invalidate();
+                if (!track.artist.isEmpty()) name += "\n" + track.artist;
+                if (!track.album.isEmpty()) name += "\n" + track.album;
+                name += (shelf.selected == null ? "\nPlay starts at item 1" :
+                        "\nQueue item " + (shelf.entries.indexOf(display) + 1)) + " of " + shelf.entries.size();
+                previous.setEnabled(shelf.entries.indexOf(shelf.selected) > 0);
+            }
+            title.setText(name);
+            String action = audio.active() ? "Pause" : "Play";
+            toggle.setText(action);
+            toggle.setContentDescription(action);
+            next.setEnabled(shelf.selected != null);
+            seek.setVisibility(shelf.selected == null ? GONE : VISIBLE);
+            seek.setEnabled(audio.phase() != Playback.Phase.PREPARING);
+        }
+
+        @Override protected void onVisibilityChanged(View changed, int visibility) {
+            super.onVisibilityChanged(changed, visibility);
+            if (seek != null && visibility == VISIBLE && isShown()) position(timecode());
+        }
+
+        void position(String value) {
+            if (!value.contentEquals(time.getText())) time.setText(value);
+            if (!scrub.busy() && shelf.selected != null) {
+                seek.setMax(shelf.selected.track.duration);
+                seek.setKeyProgressIncrement(10_000);
+                seek.setProgress(shelf.position);
+            }
+        }
+    }
+
+    private TextView noticeLabel() {
+        TextView status = label("", 15, GOLD);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        notices.add(status);
+        return status;
     }
 
     private void say(String message) { notice = message; showNotice(); }
     private void showNotice() {
-        status.setText(saveFailed ? "Changes are in memory only. Check free space." : notice);
-        status.setVisibility(status.length() == 0 ? View.GONE : View.VISIBLE);
+        String message = saveFailed ? "Changes are in memory only. Check free space." : notice;
+        for (TextView status : notices) {
+            if (!message.contentEquals(status.getText())) status.setText(message);
+            status.setVisibility(message.isEmpty() ? View.GONE : View.VISIBLE);
+        }
     }
 
     private void refresh() {
+        // Cancel before update() hides or disables the native control.
+        scrub.changed(shelf.selected, audio.phase());
         showNotice();
-        library.setSelected(!showingQueue);
-        queue.setSelected(showingQueue);
-        library.setTextColor(showingQueue ? MUTED : GOLD);
-        queue.setTextColor(showingQueue ? GOLD : MUTED);
         String count = "Queue · " + shelf.entries.size();
         queue.setText(count);
         queue.setContentDescription(count);
-        search.setVisibility(showingQueue || shelf.tracks.isEmpty() ? View.GONE : View.VISIBLE);
-        updateRows();
-        controls.setVisibility(shelf.entries.isEmpty() ? View.GONE : View.VISIBLE);
-        if (shelf.entries.isEmpty()) return;
-        Shelf.Entry display = shelf.selected == null ? shelf.entries.get(0) : shelf.selected;
-        title.setText(audio.phase().label + " · " + display.track.title + legacyNote(display.track));
-        String action = audio.active() ? "Pause" : "Play";
-        toggle.setText(action);
-        toggle.setContentDescription(action);
-        next.setEnabled(shelf.selected != null);
-        seek.setVisibility(shelf.selected == null ? View.GONE : View.VISIBLE);
-        seek.setEnabled(audio.phase() != Playback.Phase.PREPARING);
-        progress();
+        queueTitle.setText(shelf.entries.isEmpty() ? "Queue is empty. Choose Queue beside a recording." : count);
+        search.setVisibility(shelf.tracks.isEmpty() ? View.GONE : View.VISIBLE);
+        queueRows.notifyDataSetChanged();
+        for (Transport control : transports) control.update();
+        progress(true);
     }
 
-    private void progress() {
-        if (shelf.selected == null) { time.setText(""); return; }
-        int total = shelf.selected.track.duration;
-        if (dragging == null) {
-            seek.setMax(total);
-            seek.setKeyProgressIncrement(10_000);
-            seek.setProgress(shelf.position);
-        }
-        time.setText(clock(shelf.position) + " / " + clock(total));
+    private String timecode() {
+        return shelf.selected == null ? "" : clock(shelf.position) + " / " + clock(shelf.selected.track.duration);
+    }
+
+    private void progress(boolean all) {
+        String value = timecode();
+        for (Transport control : transports)
+            if (all || control.isShown()) control.position(value);
     }
 
     private void updateRows() {
         rows.visible.clear();
-        if (!showingQueue) {
-            String query = search.getText().toString().toLowerCase(Locale.ROOT);
-            for (Shelf.Track track : shelf.tracks) if (track.matches(query)) rows.visible.add(track);
-        }
+        String query = search.getText().toString().toLowerCase(Locale.ROOT);
+        for (Shelf.Track track : shelf.tracks) if (track.matches(query)) rows.visible.add(track);
         empty.setVisibility(rows.getCount() == 0 ? View.VISIBLE : View.GONE);
-        empty.setText(showingQueue ? "Choose Queue beside a recording to add it here."
-                : shelf.tracks.isEmpty() ? "Save a local 16-bit PCM WAV to listen offline. Keep the original."
+        empty.setText(shelf.tracks.isEmpty() ? "Save a local 16-bit PCM WAV to listen offline. Keep the original."
                 : "No recordings match this search.");
         rows.notifyDataSetChanged();
     }
@@ -447,29 +608,45 @@ public final class PlayerActivity extends Activity {
         return track.legacy() ? " · Unverified copy" : "";
     }
 
-    private void details(Shelf.Track track) {
+    private String metadata(Shelf.Track track) {
         String artist = track.artist.isEmpty() ? "Artist unavailable" : track.artist;
         String album = track.album.isEmpty() ? "Album unavailable" : track.album;
         String format = "PCM 16-bit  ·  " + track.rate + " Hz  ·  " + (track.channels == 1 ? "Mono" : "Stereo");
-        new AlertDialog.Builder(this).setTitle(track.title).setMessage(artist + "\n" + album
+        return artist + "\n" + album
                 + "\n\n" + format + "\n" + clock(track.duration) + "  ·  Saved on this device"
-                + (track.legacy() ? "\n\nUnverified copy. Save the original again to check the new copy on restore." : ""))
-                .setPositiveButton("Done", null).show();
+                + (track.legacy() ? "\n\nUnverified copy. Save the original again to check the new copy on restore." : "");
+    }
+
+    private void fillAlbum(Shelf.Track track) {
+        albumRows.visible.clear();
+        for (Shelf.Track copy : shelf.tracks)
+            if (track.sharesAlbum(copy)) albumRows.visible.add(copy);
+        albumRows.notifyDataSetChanged();
+    }
+
+    private void details(Shelf.Track track, View opener) {
+        if (track != release) {
+            release = track;
+            albumTitle.setText(track.title + "\n" + metadata(track));
+            fillAlbum(track);
+            albumList.setSelection(0);
+        }
+        panels.open(albumPage, opener);
     }
 
     private final class Rows extends BaseAdapter {
+        private final boolean queued;
+        Rows(boolean queued) { this.queued = queued; }
         final ArrayList<Shelf.Track> visible = new ArrayList<>();
         IdentityHashMap<Shelf.Track, String> titles;
-        @Override public int getCount() { return showingQueue ? shelf.entries.size() : visible.size(); }
+        @Override public int getCount() { return queued ? shelf.entries.size() : visible.size(); }
         @Override public Shelf.Track getItem(int i) {
-            return showingQueue ? shelf.entries.get(i).track : visible.get(i);
+            return queued ? shelf.entries.get(i).track : visible.get(i);
         }
         @Override public long getItemId(int i) { return i; }
-        @Override public int getViewTypeCount() { return 2; }
-        @Override public int getItemViewType(int position) { return showingQueue ? 1 : 0; }
         @Override public View getView(int i, View reuse, ViewGroup parent) {
-            Tile tile = reuse == null ? new Tile(showingQueue) : (Tile) reuse;
-            tile.bind(getItem(i), showingQueue ? shelf.entries.get(i) : null, i);
+            Tile tile = reuse == null ? new Tile(queued, this == albumRows) : (Tile) reuse;
+            tile.bind(getItem(i), queued ? shelf.entries.get(i) : null, i);
             return tile;
         }
     }
@@ -482,7 +659,7 @@ public final class PlayerActivity extends Activity {
         private Shelf.Track track;
         private Shelf.Entry entry;
 
-        Tile(boolean queued) {
+        Tile(boolean queued, boolean inAlbum) {
             super(PlayerActivity.this);
             setOrientation(VERTICAL);
             setPadding(0, dp(14), 0, dp(8));
@@ -499,10 +676,12 @@ public final class PlayerActivity extends Activity {
             info.setFocusable(true);
             info.setOnClickListener(click(() -> {
                 if (entry != null) audio.select(entry);
-                else details(track);
+                else if (inAlbum) new AlertDialog.Builder(PlayerActivity.this).setTitle(track.title)
+                        .setMessage(metadata(track)).setPositiveButton("Done", null).show();
+                else details(track, info);
             }));
             addView(info);
-            LinearLayout actions = line();
+            LinearLayout actions = compact() ? column() : line();
             actions.setPadding(0, dp(6), 0, 0);
             if (queued) {
                 first = button("Up", "", false, () -> shift(-1));
@@ -515,9 +694,9 @@ public final class PlayerActivity extends Activity {
                 second = button("Play", "", true, () -> enqueue(track, true));
                 third = null;
             }
-            actions.addView(first, weight());
-            actions.addView(second, weight());
-            if (third != null) actions.addView(third, weight());
+            action(actions, first);
+            action(actions, second);
+            if (third != null) action(actions, third);
             addView(actions);
         }
 
@@ -609,7 +788,14 @@ public final class PlayerActivity extends Activity {
         return view;
     }
     private View.OnClickListener click(Runnable action) {
-        return view -> foreground.invoke(action);
+        return view -> {
+            if (panels != null && panels.accepts(view)) foreground.invoke(action);
+        };
+    }
+
+    private void action(LinearLayout actions, Button button) {
+        if (actions.getOrientation() == LinearLayout.VERTICAL) actions.addView(button);
+        else actions.addView(button, weight());
     }
 
     private Button button(String text, String description, boolean primary, Runnable action) {
@@ -617,6 +803,7 @@ public final class PlayerActivity extends Activity {
         button.setText(text);
         button.setContentDescription(description);
         button.setAllCaps(false);
+        button.setSingleLine(false);
         button.setTextSize(15);
         button.setMinWidth(0);
         button.setMinHeight(dp(48));
@@ -629,7 +816,7 @@ public final class PlayerActivity extends Activity {
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 ColorStateList.valueOf(0x44ffffff),
                 new android.graphics.drawable.InsetDrawable(shape, dp(2), 0, dp(2), 0), null));
-        button.setOnClickListener(click(action));
+        if (action != null) button.setOnClickListener(click(action));
         return button;
     }
 }
