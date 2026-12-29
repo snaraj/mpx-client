@@ -100,6 +100,9 @@ struct GalleryIndex {
         var bytes = [UInt8]()
         var count = 0
     }
+    // Match a repeated label once, then project that answer back onto
+    // every copy in display order. Three fields share each Rust mask.
+    private var slots = [(title: Int, artist: Int, album: Int)]()
     private var blocks = [Block]()
     private var visit: UUID?
     private var revision: UUID?
@@ -151,25 +154,42 @@ struct GalleryIndex {
             recent.removeAll(keepingCapacity: true)
             blocks.removeAll()
             revision = nil
+            slots.removeAll(keepingCapacity: true)
+            var unique = [Data: Int]()
             var next = Block()
+            func slot(_ label: String) -> Int {
+                // Swift string equality ignores some differences in scalars.
+                // Keep them distinct until normalization, as for the query.
+                let key = Data(label.utf8)
+                if let slot = unique[key] { return slot }
+                let index = unique.count
+                unique[key] = index
+                next.bytes.append(contentsOf: Self.folded(label).utf8)
+                next.bytes.append(0)
+                if index % 3 == 2 {
+                    next.count += 1
+                    if next.bytes.count >= 96 * 1024 {
+                        blocks.append(next)
+                        next = Block()
+                    }
+                }
+                return index
+            }
             for row in rows {
                 if Task.isCancelled { return nil }
-                for label in [row.title, row.artist, row.album] {
-                    next.bytes.append(contentsOf: Self.folded(label).utf8)
-                    next.bytes.append(0)
-                }
+                let fields = (slot(row.title), slot(row.artist), slot(row.album))
+                slots.append(fields)
+            }
+            // Complete the last triple. An empty shelf must still check syntax.
+            let used = unique.count % 3
+            if used != 0 || rows.isEmpty {
+                next.bytes.append(contentsOf: repeatElement(0, count: 3 - used))
                 next.count += 1
-                if next.bytes.count >= 96 * 1024 {
-                    blocks.append(next)
-                    next = Block()
-                }
             }
             if next.count > 0 { blocks.append(next) }
-            // Still check syntax on an empty catalog, without creating a hit.
-            if rows.isEmpty { blocks.append(Block(bytes: [0, 0, 0], count: 1)) }
             revision = query.revision
         }
-        var offset = 0
+        var masks = [UInt8]()
         for block in blocks {
             if Task.isCancelled { return nil }
             var matches = [UInt8](repeating: 0, count: block.count)
@@ -181,22 +201,27 @@ struct GalleryIndex {
                     "Try a shorter, simpler pattern."
                 return hits
             }
-            if rows.isEmpty { return hits }
-            guard block.count <= rows.count - offset else { return nil }
-            for (i, mask) in matches.enumerated() where mask != 0 {
-                let row = rows[offset + i]
-                hits.rows.append(row)
-                if hits.suggestions.count >= 4 { continue }
-                for (bit, label) in [(2, row.artist), (4, row.album), (1, row.title)] where
-                    mask & UInt8(bit) != 0 && !label.isEmpty && ListenerCatalog.accepts(label) &&
-                    !hits.suggestions.contains(label) && hits.suggestions.count < 4 &&
-                    Self.folded(label) != text {
-                    hits.suggestions.append(label)
-                }
-            }
-            offset += block.count
+            masks.append(contentsOf: matches)
         }
-        guard offset == rows.count, !Task.isCancelled else { return nil }
+        guard slots.count == rows.count, !Task.isCancelled else { return nil }
+        func matched(_ index: Int) -> Bool {
+            masks[index / 3] & (1 << (index % 3)) != 0
+        }
+        for (i, fields) in slots.enumerated() {
+            let mask = (matched(fields.title) ? 1 : 0) | (matched(fields.artist) ? 2 : 0) |
+                (matched(fields.album) ? 4 : 0)
+            guard mask != 0 else { continue }
+            let row = rows[i]
+            hits.rows.append(row)
+            if hits.suggestions.count >= 4 { continue }
+            for (bit, label) in [(2, row.artist), (4, row.album), (1, row.title)] where
+                mask & bit != 0 && !label.isEmpty && ListenerCatalog.accepts(label) &&
+                !hits.suggestions.contains(label) && hits.suggestions.count < 4 &&
+                Self.folded(label) != text {
+                hits.suggestions.append(label)
+            }
+        }
+        guard !Task.isCancelled else { return nil }
         // Many adjacent prefixes select identical rows. Share that array
         // while keeping each edit's suggestions and matching mode separate.
         let edit = (query, hits.suggestions)
@@ -336,11 +361,34 @@ private struct Sleeve: View {
     }
 }
 
+// Dense grids reuse these small drawings across body updates. This cache
+// holds only generated illustrations. It never sees artwork or row metadata.
+@MainActor
+private final class SleeveTiles {
+    private let images = NSCache<NSNumber, CGImage>()
+    init() {
+        images.countLimit = 96
+        images.totalCostLimit = 16 * 1024 * 1024
+    }
+
+    func image(_ seed: UInt32) -> CGImage? {
+        let key = NSNumber(value: seed)
+        if let image = images.object(forKey: key) { return image }
+        let renderer = ImageRenderer(content: Sleeve(seed: seed).saturation(0.78)
+            .frame(width: 208, height: 208))
+        renderer.isOpaque = true
+        guard let image = renderer.cgImage else { return nil }
+        images.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        return image
+    }
+}
+
 // A front may describe only the active selection, never another copy
 // with a matching title, artist, album or sequence.
 private struct SelectedSleeve: View {
     let row: GalleryTrack
     let image: CGImage?
+    var tiles: SleeveTiles?
 
     var body: some View {
         if let image {
@@ -349,6 +397,9 @@ private struct SelectedSleeve: View {
             }.accessibilityElement(children: .ignore)
                 .accessibilityLabel("Embedded front cover")
                 .accessibilityIdentifier("listener.front")
+        } else if let tile = tiles?.image(row.sleeve) {
+            Image(decorative: tile, scale: 1).resizable().aspectRatio(1, contentMode: .fit)
+                .accessibilityElement(children: .ignore).accessibilityLabel("MPX illustration")
         } else { Sleeve(seed: row.sleeve).saturation(0.78) }
     }
 }
@@ -783,6 +834,7 @@ struct ListenerShelf: View {
     @ViewState private var added: (list: UUID, entry: UUID, name: String)?
     @ViewState private var listRows = [ListenerRow.PlaylistKey: GalleryTrack]()
     @ViewState private var results = GalleryResults()
+    @ViewState private var tiles = SleeveTiles()
     @ViewState private var cover: (selection: UUID, image: CGImage)?
 
     private var activeFront: CGImage? {
@@ -884,6 +936,7 @@ struct ListenerShelf: View {
             }
             .onChange(of: source) {
                 cover = nil
+                tiles = SleeveTiles()
                 lookup = GalleryLookup()
                 pending = nil
                 hits = nil
@@ -1220,6 +1273,23 @@ struct ListenerShelf: View {
         search(text)
     }
 
+    private func suggestions(_ hits: GalleryHits) -> some View {
+        ForEach(hits.suggestions, id: \.self) { suggestion in
+            Button {
+                guard visible(hits.query) else { return }
+                regex = false
+                draft = suggestion
+                focused = true
+            } label: {
+                Label { Text(verbatim: suggestion) } icon: { Image(systemName: "arrow.up.left") }
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(tint)
+                .accessibilityHint("Use this as the search text.")
+                .accessibilityIdentifier("listener.suggestion")
+        }
+    }
+
     private func loadedResults(_ request: GalleryQuery) -> some View {
         let current = hits.map { results.canShow($0.query, for: request) } == true
         return ScrollView {
@@ -1241,23 +1311,11 @@ struct ListenerShelf: View {
                         }
                     } else {
                         if !hits.suggestions.isEmpty {
-                            ScrollView(.horizontal) {
-                                HStack(spacing: 16) {
-                                    ForEach(hits.suggestions, id: \.self) { suggestion in
-                                        Button {
-                                            guard visible(hits.query) else { return }
-                                            regex = false
-                                            draft = suggestion
-                                            focused = true
-                                        } label: {
-                                            Label { Text(verbatim: suggestion) } icon: { Image(systemName: "arrow.up.left") }
-                                                .lineLimit(1).frame(minHeight: 44).contentShape(Rectangle())
-                                        }.buttonStyle(.plain).foregroundStyle(tint)
-                                            .accessibilityHint("Use this as the search text.")
-                                            .accessibilityIdentifier("listener.suggestion")
-                                    }
-                                }
-                            }.scrollIndicators(.hidden)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 16) { suggestions(hits) }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: 2) { suggestions(hits) }
+                            }
                         }
                         let more = player.pages.last.map { $0.hasNext && $0.number < 66 } == true &&
                             player.stream == nil && !localSearch && !replacing
@@ -1659,7 +1717,7 @@ struct ListenerShelf: View {
                     } ?? false
                     Button { self.selectedGroup = group.key } label: {
                         VStack(alignment: .leading, spacing: 7) {
-                            art(group.lead, group: group).overlay(alignment: .bottomTrailing) {
+                            art(group.lead, group: group, thumbnail: !type.isAccessibilitySize).overlay(alignment: .bottomTrailing) {
                                 if current && layout == .matrix && !type.isAccessibilitySize {
                                     Image(systemName: "waveform").font(.system(size: 16, weight: .semibold))
                                         .foregroundStyle(ivory).padding(6)
@@ -1685,13 +1743,13 @@ struct ListenerShelf: View {
         }
     }
 
-    @ViewBuilder private func art(_ row: GalleryTrack, group: GalleryGroup? = nil) -> some View {
+    @ViewBuilder private func art(_ row: GalleryTrack, group: GalleryGroup? = nil, thumbnail: Bool = false) -> some View {
         let selected = (replacing ? outgoing?.track.id : player.stream?.recording.row.id).map { id in
             row.id == id || group?.tracks.contains { $0.id == id } == true
         } ?? false
         if replacing && selected { ChangingSleeve() }
         else {
-            SelectedSleeve(row: row, image: selected ? activeFront : nil)
+            SelectedSleeve(row: row, image: selected ? activeFront : nil, tiles: thumbnail ? tiles : nil)
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
     }
@@ -1838,7 +1896,11 @@ struct ListenerShelf: View {
                     }.accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: row.title).font(.body.weight(.medium)).foregroundStyle(current ? tint : ivory)
+                    // Search reserves accent text for completions. Keep the
+                    // playing row distinct with its waveform and font weight.
+                    Text(verbatim: row.title)
+                        .font(.body.weight(current && request != nil ? .semibold : .medium))
+                        .foregroundStyle(current && request == nil ? tint : ivory)
                     if detail {
                         Text(verbatim: [row.artist, row.album].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(ivory.opacity(0.82))

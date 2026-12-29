@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.3
 
+- Keep search suggestions readable at large text sizes, match repeated
+  labels once per edit and reuse illustrated sleeves in dense Apple grids.
 - On a Mac, grant one trusted local reader up to two minutes of new
   playback events. Revoke sharing without stopping local capture.
 - With a compatible MPX listener, ask once for the first audio range's

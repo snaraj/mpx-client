@@ -693,6 +693,44 @@ enum ListenerCatalogTests {
         precondition(!results.canShow(sortedHits.query, for: find("suite").query))
         print("PASS live literal, expressions, options, playable filter and replaced visit rows")
 
+        // A repeated name can be any of the three fields. Exercise triple
+        // packing across blocks, trailing padding and a later replacement.
+        let label = String(repeating: "x", count: 240)
+        let packed = try (0..<16).map { batch in
+            let items: [Fields] = (1...32).map { i in
+                let n = batch * 32 + i
+                var entry = item(n)
+                entry["title"] = label + String(n)
+                entry["artist"] = n % 2 == 0 ? "Silver" : "Amber"
+                entry["album"] = n % 3 == 0 ? "Amber" : ""
+                return entry
+            }
+            return try makePage(items, next: (batch + 1) * 32)
+        }
+        let names = try ListenerCatalog(channel: CatalogScript(handshake + packed))
+        var labelPage = try names.load(.search(""))
+        var many = labelPage.rows.map(GalleryTrack.init)
+        for _ in 1..<16 {
+            labelPage = try names.load(.next(labelPage))
+            many.append(contentsOf: labelPage.rows.map(GalleryTrack.init))
+        }
+        let snapshot = UUID()
+        for (text, regex) in [("^amber$", true), ("sil", false), ("x512$", true), ("^$", true)] {
+            let q = GalleryQuery(visit: visit, revision: snapshot, text: text, regex: regex)
+            let found = index.find(q, in: many)!
+            let expected = many.filter { row in
+                [row.title, row.artist, row.album].contains { name in
+                    let options: String.CompareOptions = regex ? [.caseInsensitive, .regularExpression] : [.caseInsensitive]
+                    return name.isEmpty ? text == "^$" : name.range(of: text, options: options) != nil
+                }
+            }
+            precondition(found.rows.map(\.id) == expected.map(\.id) && !expected.isEmpty)
+            if text == "sil" { precondition(found.suggestions == ["Silver"]) }
+        }
+        let none = GalleryQuery(visit: visit, revision: UUID(), text: "[", regex: true)
+        precondition(index.find(none, in: [])?.problem != nil)
+        print("PASS repeated folded labels across multiple search blocks")
+
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in
             let end = 32 * (n + 1)

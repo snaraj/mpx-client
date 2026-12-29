@@ -413,7 +413,8 @@ variants keep the illustration.
 ### Search while you browse
 
 Tap the magnifying glass and start typing. Results update after each edit.
-Tap a suggested title, artist or album to complete the search, or tap a
+Tap a suggested title, artist or album to complete the search. When the
+choices do not fit side by side, they stack above the matches. Tap a
 recording to play it. **×** returns to browsing. Ordinary text ignores
 case and accents. Punctuation in names such as **A+B** is literal.
 
