@@ -37,6 +37,7 @@ pub trait Host<'a> {
 
     /// Copy or render this exact frame interval. Serialize with withdrawal.
     /// Confirm contiguous actual output through Stop, never mere enqueueing.
+    /// For graph-relative progress, use Stop::admit on every ticket.
     /// Return false on any doubt. Never retain a borrowed slice.
     fn schedule(&mut self, stop: &Stop, ticket: Ticket, pcm: &[u8]) -> bool;
 
@@ -67,7 +68,8 @@ pub fn play<'a, H: Host<'a>>(
                 if worker.layout != Some((format, frames)) {
                     return Err(Error::Rejected);
                 }
-                let window = worker.visit.as_ref().ok_or(Error::Invalid)?.queue_blocks;
+                let window =
+                    worker.visit.as_ref().ok_or(Error::Invalid)?.queue_blocks * quantum(format);
                 let stride = format.frame_bytes();
                 let bytes = quantum(format) * stride;
                 block.resize(bytes, 0);
@@ -76,9 +78,9 @@ pub fn play<'a, H: Host<'a>>(
                     while left > 0 {
                         let pcm = &mut block[..bytes.min(left)];
                         let end = worker.scheduled + (pcm.len() / stride) as u64;
-                        output.wait(end.saturating_sub((window * quantum(format)) as u64))?;
+                        output.wait(end.saturating_sub(window as u64))?;
                         let ticket = worker.commit(&pending, pcm)?;
-                        output.send(ticket, pcm)?;
+                        output.send(ticket, pcm, format, window)?;
                         left -= pcm.len();
                     }
                 }
@@ -119,7 +121,9 @@ pub(super) fn play_flac<'a, H: Host<'a>>(
         let mut accepted = Ok(());
         let result = decode(&mut worker, channel, &mut |ticket, pcm| {
             let through = ticket.end.saturating_sub((window - block) as u64);
-            accepted = output.send(ticket, pcm).and_then(|()| output.wait(through));
+            accepted = output
+                .send(ticket, pcm, format, window)
+                .and_then(|()| output.wait(through));
             accepted.is_ok()
         });
         accepted.and(result)
@@ -133,17 +137,43 @@ struct Output<'s, H> {
 }
 
 impl<H> Output<'_, H> {
-    fn send<'a>(&mut self, ticket: Ticket, pcm: &[u8]) -> Result<(), Error>
+    fn send<'a>(
+        &mut self,
+        ticket: Ticket,
+        pcm: &[u8],
+        format: Format,
+        window: usize,
+    ) -> Result<(), Error>
     where
         H: Host<'a>,
     {
-        drop(self.stop.check()?);
-        ticket.reader.check().map_err(|_| Error::Expired)?;
+        let tracking = {
+            let mut gate = self.stop.check()?;
+            gate.reader_for(&ticket)?
+                .check()
+                .map_err(|_| Error::Expired)?;
+            if self.first_by.is_some() {
+                gate.ledger = Some(super::ledger::Ledger::new(gate.confirmed, format, window));
+            }
+            gate.ledger.is_some()
+        };
         if self.first_by.is_some_and(|end| Instant::now() >= end) {
             return Err(Error::Exhausted);
         }
+        let end = ticket.end;
         if !self.host.schedule(self.stop, ticket, pcm) {
             return Err(Error::Rejected);
+        }
+        if tracking {
+            let mut gate = self.stop.check()?;
+            if gate.ledger.as_ref().ok_or(Error::Invalid)?.admitted != end {
+                // A raw first callback selects absolute confirmation for
+                // this visit. An omitted admission later is a host error.
+                if self.first_by.is_none() {
+                    return Err(Error::Invalid);
+                }
+                gate.ledger = None;
+            }
         }
         if self
             .first_by

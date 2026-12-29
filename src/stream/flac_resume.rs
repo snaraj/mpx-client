@@ -463,6 +463,84 @@ mod tests {
     }
 
     #[test]
+    fn host_reports_short_decoder_intervals_across_a_reset() {
+        use super::super::host::{Host, OpenError, play_flac};
+
+        #[derive(Default)]
+        struct Sink {
+            visits: u64,
+            cursor: u64,
+            pending: Vec<super::super::RenderTicket>,
+        }
+        impl Host<'static> for Sink {
+            type Reader = Peer;
+            fn open(&mut self, _: &Stop, _: Instant) -> Result<(Peer, Duration), OpenError> {
+                self.visits += 1;
+                let fault = if self.visits == 1 {
+                    Fault::Lost
+                } else {
+                    Fault::None
+                };
+                Ok((peer(self.visits, fault), Duration::ZERO))
+            }
+            fn schedule(&mut self, stop: &Stop, ticket: Ticket, pcm: &[u8]) -> bool {
+                let span = stop.admit(ticket).unwrap();
+                assert_eq!(span.window_frames(), 17_640);
+                let r = span.frames();
+                assert!(
+                    pcm.iter()
+                        .copied()
+                        .eq((r.start * 4..r.end * 4).map(|i| (i % 251) as u8))
+                );
+                if self.visits == 1 {
+                    // Retain many short intervals. The frame bound still holds.
+                    if r.start == 0 {
+                        stop.report(&span, 255, FORMAT.sample_rate).unwrap();
+                        self.cursor = 255;
+                    }
+                    self.pending.push(span);
+                } else {
+                    assert_eq!(r.start, self.cursor);
+                    assert_eq!(span.origin(), 255);
+                    stop.report(&span, r.end - 255, FORMAT.sample_rate).unwrap();
+                    self.cursor = r.end;
+                }
+                true
+            }
+            fn flush(&mut self) -> bool {
+                assert_eq!(self.pending.len(), 32);
+                self.pending.clear();
+                true
+            }
+        }
+
+        let mut host = Sink::default();
+        play_flac(
+            peer(1, Fault::None).grant.selection,
+            FORMAT,
+            FRAMES,
+            32768,
+            &mut host,
+            |worker, channel, consume| {
+                worker.run(
+                    channel,
+                    |input, output| {
+                        let mut block = [0; 1024];
+                        for _ in 0..64 {
+                            input.read_exact(&mut block)?;
+                            output.write_all(&block)?;
+                        }
+                        Ok(FRAMES)
+                    },
+                    consume,
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!((host.visits, host.cursor), (2, FRAMES));
+    }
+
+    #[test]
     fn replace_after_loss_at_exact_confirmation() {
         let (mut w, stop) = worker(65536);
         let mut joined = vec![];

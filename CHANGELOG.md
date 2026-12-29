@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- Let a Rust playback host confirm source frames from a clock that restarts
+  at zero on each new visit. Late reports and cancellation from an earlier
+  visit cannot change the replacement. Existing players are unchanged.
 - See separate covers on one Apple album tile when the artist and album
   names match and every displayed edition has an approved cover. Opening
   the album keeps the original song order.
