@@ -5,6 +5,7 @@ enum DiagnosticsTests {
     static func run() async throws {
         try livePipe()
         separateJournals()
+        try await ListenerStreamTests.midPlayDiagnostics()
         var instant = ContinuousClock.now
         let recorder = PlaybackJournal(now: { instant })
         precondition(recorder.mode == .off && recorder.snapshot() == nil && recorder.begin() == nil)
@@ -69,7 +70,8 @@ enum DiagnosticsTests {
         precondition(recorder.snapshot()?.jsonLines() == export && recorder.begin() == nil)
         instant += .seconds(300)
         precondition(recorder.snapshot() == nil && !recorder.current(report))
-        recorder.start(inProgress: true)
+        recorder.start()
+        _ = recorder.begin()
         recorder.allowTiming(for: source)
         let expiring = recorder.permission!
         instant += .seconds(301)
@@ -114,6 +116,7 @@ enum DiagnosticsTests {
         second.grantLive()
         let one = first.begin()!, two = second.begin()!
         precondition(first.epoch == second.epoch && one != two)
+        precondition(second.continuing(one) == nil && second.continuing(two) == two)
         let source = UUID()
         second.offerTiming(for: source)
         second.allowTiming(for: source)
@@ -163,6 +166,20 @@ enum DiagnosticsTests {
         _ = noPipe.begin()
         precondition(noPipe.live.state == .unavailable && ftell(file) == 0)
         noPipe.disable()
+        // A live grant covers future events even if the underlying operation
+        // began earlier. Never replay the earlier row to the new reader.
+        do {
+            let journal = PlaybackJournal()
+            let reader = openPipe(journal)
+            defer { journal.disable(); close(reader) }
+            journal.start()
+            let underway = journal.begin()!
+            journal.grantLive()
+            journal.add(underway, .route, .unavailable)
+            let rows = readPipe(reader)
+            precondition(rows.contains("live.begin") && rows.contains("output.route"))
+            precondition(!rows.contains("play.requested"))
+        }
         var now = ContinuousClock.now
         for stop in 0..<5 {
             let journal = PlaybackJournal(now: { now })

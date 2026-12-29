@@ -7,11 +7,17 @@ storage, queue and output. The host build works entirely offline.
 
 ## Playback diagnostics
 
-If pressing Play produces silence, collect just the failed attempt.
+To diagnose a problem that starts during playback, turn on **Developer
+mode** while the recording plays. The report starts at `play.in_progress`.
+Look on that same attempt for later events such as an output failure or
+interruption. Earlier events cannot be recovered. The marker alone does
+not confirm that the engine started or that you could hear the recording.
+
+If pressing Play produces silence, capture startup too.
 
 1. Open **Settings** from Library or Queue. In a connected library,
    tap the wizard and choose **Settings**. Turn on **Developer mode**.
-   The Diagnostics sheet opens. It can only observe new work.
+   The Diagnostics sheet opens and starts recording new events.
 2. Close both sheets with **Done**. Press Play once. Return to **Settings →
    Diagnostics** and choose **Stop** to freeze the list. You can also read
    the list while recording. Selecting a track or resuming starts an attempt.
@@ -23,8 +29,9 @@ If pressing Play produces silence, collect just the failed attempt.
    Check it, then choose **Copy events** or **Export JSON Lines** to save
    a file. Share the snapshot with a person or a tool only if you choose.
    A clipboard can sync, and recipients can keep copies.
-5. **Clear** discards events and starts an empty window if recording
-   continues. Switching off **Developer mode** clears and stops capture.
+5. **Clear** discards events. While recording, the window stays empty
+   until the next event, even if playback continues. **Stop** freezes the
+   report. Switching off **Developer mode** clears and stops capture.
    Delete any saved copies separately.
 
 The last five minutes can hold up to 512 records, including a short
@@ -55,6 +62,7 @@ queries, device names or audio. Even relative times can reveal activity.
 | decode.first_pcm | The decoder supplied samples |
 | output.start | The engine started. The queue depth, when present, is in blocks. |
 | queue.empty before drain | The main actor observed no scheduled blocks left before the end. A pending refill may explain the wait. |
+| render.progress | The first block completion observed for this attempt in this recording window |
 | output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
 
 For a connected selection, follow one `op` from `selection.accepted`
@@ -95,7 +103,8 @@ trusted offline reader and synthetic media for a first trial.
 2. In the running app, open **Settings → Developer mode**. Choose
    **Share live events…** and confirm **Share for 2 minutes**. You can
    start sharing during playback. The reader receives future events for
-   all attempts, regardless of your search or report filter.
+   all attempts, including those already underway. Your search and report
+   filters do not limit sharing. The reader receives no earlier events.
 3. Press **Play** and **Pause**. Look for `live.begin`, the playback
    stages and `play.paused`. **Stop sharing** closes the pipe and keeps
    your local report. **Stop**, **Clear**, switching off Developer mode
@@ -459,7 +468,9 @@ variants keep the illustration.
 ### Separately approved previews
 
 Look for the MPX signature in the lower corner of larger illustrations.
-The app leaves original cover artwork unmarked.
+The app leaves original cover artwork unmarked. In Artists the button
+identifies the playing song’s embedded front while that cover is visible,
+even when another song comes first in the list.
 
 The standard listening connection cannot fetch unselected covers or credits.
 An Apple host with a separate, active display visit can show approved previews
@@ -475,6 +486,23 @@ names the recording when several tracks share the screen. Different copies
 of the same title can have different credits. Expiry or withdrawal removes that
 visit’s previews and credits. An active recording can still supply its own
 embedded cover.
+
+The library keeps illustrations until a trusted host supplies a complete
+approved page. If you allow only artwork, the display visit adds no labels
+or credits. Pairing or playing a recording never grants a display visit.
+
+For an integration, call `ListenerPlayer.prepareDisplay(page:rows:)` with
+1–16 visible recording IDs from one current page. This returns a local
+request handle. Independently authenticate the display connection, device,
+publication, catalog generation, one-time challenge, ordered scope and
+deadline. Keep the complete decision and its row bindings outside the
+response. Call `previews.commit` once on the main actor with that handle,
+the approved identities and all the matching handoffs from the validating
+worker. Recheck the same live decision in the supplied callback. Keep
+network and decoder work off this actor. Call `previews.retire` with the
+original handle on denial, loss or withdrawal, and cancel the transport.
+Changing pages or stopping the player invalidates any affected request.
+The standard listening connection supplies none of these permissions.
 
 A grouped album can show another track’s cover only if the publisher verifies
 the exact release and separately approves that complete group in one visit.

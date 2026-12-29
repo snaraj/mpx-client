@@ -128,7 +128,7 @@ protocol ListenerOutput: AnyObject {
 }
 
 @MainActor
-final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
+final class Output: PlaybackOutput, ListenerOutput, PreviewOutput, PlaybackCaptureTarget {
     enum Event { case started(String), ended, failed }
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
@@ -145,9 +145,19 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
     private var rate: UInt32 = 1
     private var frames: UInt64 = 0
     private var event: ((Event) -> Void)?
-    var attempt: PlaybackAttempt?
     private var observedProgress = false
     private var observedLow = false
+    var attempt: PlaybackAttempt? {
+        didSet {
+            observedProgress = false
+            observedLow = false
+        }
+    }
+
+    func attachCapture(for token: UUID, make: () -> PlaybackAttempt?) {
+        guard id == token else { return }
+        attempt = make()
+    }
 
     var position: Double? {
         guard let node, let sample = Self.renderedSample(node.lastRenderTime,
@@ -220,8 +230,8 @@ final class Output: PlaybackOutput, ListenerOutput, PreviewOutput {
         let token = UUID()
         id = token
         event = notify
-        observedProgress = false
-        observedLow = false
+        // The standalone FLAC preview has no queue or listener attempt owner.
+        if preview != nil { PlaybackJournal.shared.follow(self, playback: token) }
         attempt?.record(.open, .pending)
         rate = format.rate
         frames = format.frames

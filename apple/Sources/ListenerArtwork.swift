@@ -330,6 +330,11 @@ final class ShelfDisplay {
         let permissions: [UUID: Fields]
     }
 
+    fileprivate var valid: Bool {
+        guard let visit else { return false }
+        return ContinuousClock.now < visit.deadline
+    }
+
     private var visit: Visit?
     private var entries: [UUID: Entry] = [:]
     @ObservationIgnored private var timer: Task<Void, Never>?
@@ -415,14 +420,14 @@ final class ShelfDisplay {
     // A missing callback clears even a previously visible warm response.
     @discardableResult
     func present(_ id: UUID, row: UUID, originals: Originals? = nil,
-                 admitted: () -> (Data, Data)?) -> Bool {
+                 picturesOnly: Bool = false, admitted: () -> (Data, Data)?) -> Bool {
         // A delayed result from another visit cannot clear its successor.
         // A row outside this visit's approval invalidates the current page.
         guard let current = visit, id == current.id else { return false }
         guard let key = current.rows[row], ContinuousClock.now < current.deadline,
               Self.permitted(originals, for: row, key: key, in: current),
               let (bytes, pixels) = admitted(),
-              let entry = Self.entry(key, document: bytes, pixels: pixels, originals: originals),
+              let entry = Self.entry(key, document: bytes, pixels: pixels, originals: originals, picturesOnly: picturesOnly),
               visit?.id == id, ContinuousClock.now < current.deadline else {
             if visit?.id == id { withdraw() }
             return false
@@ -495,7 +500,7 @@ final class ShelfDisplay {
     }
 
     private static func entry(_ key: ListenerRow.PlaylistKey, document: Data, pixels: Data,
-                              originals: Originals?) -> Entry? {
+                              originals: Originals?, picturesOnly: Bool) -> Entry? {
         guard document.count <= 32 * 1024, pixels.count <= 128 * 128 * 3,
               let doc = try? JSONDecoder().decode(Document.self, from: document),
               doc.schema == 1, doc.source == "embedded", key.matches(track: doc.track, version: doc.version),
@@ -511,6 +516,7 @@ final class ShelfDisplay {
         }
         let tags = [originals?.catalogNumber, originals?.medium, doc.title, doc.album, doc.discNumber, doc.trackNumber, doc.edition,
                     doc.releaseVersion, doc.date, doc.year, doc.originalDate].compactMap { $0 }
+        if picturesOnly && (!tags.isEmpty || !doc.credits.isEmpty || originals != nil) { return nil }
         guard (tags + doc.credits.map(\.label)).allSatisfy({ text in
             text.utf8.prefix(481).count <= 480 &&
                 !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -537,5 +543,129 @@ final class ShelfDisplay {
                      title: doc.title, album: doc.album, discNumber: doc.discNumber, trackNumber: doc.trackNumber,
                      edition: doc.edition, releaseVersion: doc.releaseVersion, date: doc.date,
                      originalDate: doc.originalDate, year: doc.year)
+    }
+}
+
+// A display host first obtains a local handle for the visible page, then
+// authenticates its own attachment and decision. A handle carries no rights.
+// Never ask the listening connection for a decision, tags, pictures or bytes.
+@MainActor @Observable
+final class ShelfAttachment {
+    struct Request: Equatable {
+        fileprivate let id = UUID()
+        fileprivate let source, page: UUID
+        fileprivate let rows: [UUID]
+    }
+
+    struct Approval {
+        let track, version: String
+        let picturesOnly: Bool
+        let fields: ShelfDisplay.Fields?
+    }
+
+    // Copied synchronously from the independently verified worker. The
+    // nullable reply inside an approved field callback differs from no call.
+    struct Handoff {
+        struct Extra {
+            let track, version: String
+            let catalogNumber, medium: String?
+        }
+        let request: Request
+        let slot: Int
+        let document, pixels: Data
+        let extra: Extra?
+    }
+
+    private var pending: Request?
+    private var committed: Request?
+    private var published: ShelfDisplay?
+    var display: ShelfDisplay? {
+        guard let published, published.valid else { return nil }
+        return published
+    }
+
+    // Changing the page of interest retires its prior decision immediately.
+    // The host must cancel its transport as well as retiring the local handle.
+    func prepare(source: UUID, page: ListenerPage, rows: [UUID]) -> Request? {
+        clear()
+        guard page.playlistScope != nil, (1...16).contains(rows.count),
+              Set(rows).count == rows.count, Set(rows).isSubset(of: page.rows.map(\.id)) else { return nil }
+        let request = Request(source: source, page: page.id, rows: rows)
+        pending = request
+        return request
+    }
+
+    func retire(_ request: Request) {
+        if request == pending || request == committed { clear() }
+    }
+
+    func clear() {
+        pending = nil
+        committed = nil
+        published?.withdraw()
+        published = nil
+    }
+
+    func update(source: UUID, pages: [ListenerPage]) {
+        guard let current = pending ?? committed else { return }
+        guard current.source == source, pages.contains(where: { $0.id == current.page }) else {
+            clear()
+            return
+        }
+        published?.update(source: source, pages: pages)
+    }
+
+    // Call once with the complete ordered decision and the entire admitted
+    // page. Authenticate the peer, publication, generation, challenge, expiry
+    // and record bindings outside the view. Recheck that same decision before
+    // making any entry visible. Never assemble a page from separate visits.
+    func commit(_ request: Request, player: ListenerPlayer, approved: [Approval],
+                handoffs: [Handoff], albums: [ShelfDisplay.Album] = [],
+                editions: [ShelfDisplay.Edition] = [], until deadline: ContinuousClock.Instant,
+                current: () -> Bool) -> Bool {
+        guard pending == request else { return false }
+        let candidate = ShelfDisplay()
+        var accepted = false
+        defer {
+            if !accepted {
+                candidate.withdraw()
+                retire(request)
+            }
+        }
+        guard player.previews === self, player.displaySource == request.source,
+              let page = player.pages.first(where: { $0.id == request.page }),
+              approved.count == request.rows.count, handoffs.count == approved.count,
+              deadline > .now, deadline <= .now + .seconds(300), current(),
+              pending == request else { return false }
+        let keys = Dictionary(uniqueKeysWithValues: page.rows.map { ($0.id, $0.playlistKey) })
+        var permissions = [UUID: ShelfDisplay.Fields]()
+        for (index, row) in request.rows.enumerated() {
+            let approval = approved[index]
+            guard keys[row]?.matches(track: approval.track, version: approval.version) == true,
+                  !approval.picturesOnly || approval.fields == nil else { return false }
+            permissions[row] = approval.fields
+        }
+        guard let id = candidate.begin(source: request.source, page: page, approved: request.rows,
+                                       albums: albums, editions: editions, permissions: permissions,
+                                       until: deadline) else { return false }
+        for (index, row) in request.rows.enumerated() {
+            let value = handoffs[index]
+            let originals = value.extra.map {
+                ShelfDisplay.Originals(visit: id, row: row, track: $0.track, version: $0.version,
+                                       catalogNumber: $0.catalogNumber, medium: $0.medium)
+            }
+            guard value.request == request, value.slot == index,
+                  candidate.present(id, row: row, originals: originals,
+                                    picturesOnly: approved[index].picturesOnly,
+                                    admitted: { (value.document, value.pixels) }) else { return false }
+        }
+        guard current(), pending == request, player.displaySource == request.source else { return false }
+        candidate.update(source: request.source, pages: player.pages)
+        guard candidate.valid else { return false }
+        pending = nil
+        committed = request
+        published = candidate
+        accepted = true
+        return true
     }
 }

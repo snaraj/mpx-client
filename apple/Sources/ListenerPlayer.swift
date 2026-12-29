@@ -8,7 +8,7 @@ import AVFoundation
 /// Foreground player for one explicit, preauthorized observer. No local
 /// checkpoint, control grant, speculative selection or implicit fallback.
 @MainActor @Observable
-final class ListenerPlayer {
+final class ListenerPlayer: PlaybackCaptureTarget {
     enum Phase: String {
         case idle = "Disconnected", browsing = "Searching", results = "Choose a recording"
         case preparing = "Checking recording", buffering = "Buffering", playing = "Playing"
@@ -179,7 +179,22 @@ final class ListenerPlayer {
 
     // Keep only the current search, bounded by the supported cursor chain.
     // A tap during a page fetch is coalesced to the most recent visible row.
-    private(set) var pages = [ListenerPage]()
+    private(set) var pages = [ListenerPage]() {
+        didSet { previews.update(source: generation, pages: pages) }
+    }
+    let previews = ShelfAttachment()
+    var displaySource: UUID? { channel?.active == true ? generation : nil }
+
+    // The host chooses an exact subset of a currently loaded page. The
+    // request is a local freshness check, never an authorization.
+    func prepareDisplay(page id: UUID, rows: [UUID]) -> ShelfAttachment.Request? {
+        guard let source = displaySource, let page = pages.first(where: { $0.id == id }) else {
+            previews.clear()
+            return nil
+        }
+        return previews.prepare(source: source, page: page, rows: rows)
+    }
+
     private struct PendingTap {
         let id: UUID
         let attempt: PlaybackAttempt?
@@ -329,13 +344,21 @@ final class ListenerPlayer {
         }
     }
 
+    func attachCapture(for token: UUID, make: () -> PlaybackAttempt?) {
+        guard playback == token, active else { return }
+        attempt = make()
+        (output as? Output)?.attempt = attempt
+    }
+
     func play() {
         guard let stream, phase == .preparing || phase == .paused || phase == .ended else { return }
-        if phase != .preparing { attempt = PlaybackJournal.shared.begin(.resume) }
+        let journal = PlaybackJournal.shared
+        attempt = phase == .preparing ? journal.continuing(attempt) : journal.begin(.resume)
         guard stream.recording.active else { attempt?.record(.session, .unavailable); stop(.failed); return }
         if position >= stream.format.seconds { position = 0 }
         let key = UUID()
         playback = key
+        journal.follow(self, playback: key)
         phase = .buffering
         (output as? Output)?.attempt = attempt
         output.play(stream: stream, seconds: position) { [weak self] event in
