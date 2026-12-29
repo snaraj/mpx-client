@@ -311,8 +311,11 @@ final class ShelfDisplay {
     // A missing callback clears even a previously visible warm response.
     @discardableResult
     func present(_ id: UUID, row: UUID, admitted: () -> (Data, Data)?) -> Bool {
-        guard let current = visit, id == current.id, let key = current.rows[row] else { return false }
-        guard ContinuousClock.now < current.deadline, let (bytes, pixels) = admitted(),
+        // A delayed result from another visit cannot clear its successor.
+        // A row outside this visit's approval invalidates the current page.
+        guard let current = visit, id == current.id else { return false }
+        guard let key = current.rows[row], ContinuousClock.now < current.deadline,
+              let (bytes, pixels) = admitted(),
               let entry = Self.entry(key, document: bytes, pixels: pixels),
               visit?.id == id, ContinuousClock.now < current.deadline else {
             if visit?.id == id { withdraw() }

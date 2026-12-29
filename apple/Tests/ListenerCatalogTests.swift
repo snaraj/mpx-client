@@ -756,6 +756,13 @@ enum ListenerCatalogTests {
         precondition(display.entry(for: blue, source: visit) != nil)
         display.update(source: visit, pages: [refreshedBatch])
         precondition(display.entry(for: blue, source: visit) == nil)
+        let single = display.begin(source: visit, page: firstBatch, approved: [blue.id], until: expiry)!
+        precondition(display.present(single, row: blue.id) { (doc, pixels) })
+        precondition(!display.present(old, row: amber.id) { preconditionFailure() })
+        precondition(display.entry(for: blue, source: visit) != nil)
+        precondition(!display.present(single, row: amber.id) { preconditionFailure() })
+        let retiredAfterMismatch = display.entry(for: blue, source: visit)
+        precondition(retiredAfterMismatch == nil)
         let cancelled = beginDisplayVisit()
         precondition(!display.present(cancelled, row: blue.id) {
             display.withdraw()
