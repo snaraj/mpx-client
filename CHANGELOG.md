@@ -4,6 +4,11 @@
 
 - Keep the iPhone player protected from extra taps when a drag reverses
   past its starting point.
+- Let an Apple host present separately approved library images, recording
+  credits, original titles, albums, disc and track numbers and release labels.
+  Include catalog numbers and media labels only with separate approval.
+  Confirm a complete album across pages before showing its shared cover.
+  The listening connection alone cannot supply these previews.
 - Mark a cancelled preparation or format check as cancelled through
   the end of that playback attempt, including late callbacks.
 - Keep playback attempts, server timing permission and report previews
@@ -11,6 +16,10 @@
   long the first callback took to hand off data and how much longer
   the first range took to assemble.
 
+- Keep search suggestions readable at large text sizes, match repeated
+  labels once per edit and reuse illustrated sleeves in dense Apple grids.
+  Wrap long queries and keep the mini player legible as the keyboard closes.
+  Keep edits local, including pasted line breaks, until you submit a search.
 - Let an opt-in Rust host resume WAV or FLAC after transport loss
   with a fresh approved visit and confirmed output. Existing players
   and listening permissions are unchanged.
