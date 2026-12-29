@@ -5,6 +5,12 @@ struct MPX: App {
     @ViewState private var player: Player?
     @ViewState private var failure: String?
 
+    #if os(macOS)
+    init() {
+        PlaybackJournal.shared.live.prepare(Array(CommandLine.arguments.dropFirst()))
+    }
+    #endif
+
     var body: some Scene {
         #if os(macOS)
         Window("MPX", id: "library") {

@@ -1,12 +1,20 @@
 # Changelog
 
-## Unreleased · 0.1.0-alpha.2
+## Unreleased · 0.1.0-alpha.3
+
+- On a Mac, grant one trusted local reader up to two minutes of new
+  playback events. Revoke sharing without stopping local capture.
+- With a compatible MPX listener, ask once for the first audio range's
+  server handling time. The Apple report separates it from the remaining
+  wait and from the delay between receipt and the protocol reader.
 
 - Add opt-in Rust recovery for a selected FLAC after transport loss.
   The local decoder uses a fresh authorized reader and resumes at the
   last confirmed sample. Player and network behavior are unchanged.
 - Measure manual Next separately from automatic advance in the Apple
   test player and the offline browser trial.
+## Earlier development · 0.1.0-alpha.2
+
 - Inspect playback events on Mac and iPhone in **Settings → Developer
   mode**. Preview and copy one attempt or save a JSON Lines report.
   Events stay in memory until cleared or expired. Capture starts off.

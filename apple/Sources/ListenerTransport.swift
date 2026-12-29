@@ -196,10 +196,88 @@ final class ListeningHandshake<Evidence: ListeningChallenge>: Sendable {
     func close() { gate.withLock { $0.close() } }
 }
 
+// One authenticated exchange is outstanding, so its trailer is the join.
+// No identifier, extra request or clock synchronization crosses the wire.
+struct ListenerRangeTiming {
+    private var armed = false
+    private var permission: RangePermission?
+    private var dispatch: ContinuousClock.Instant?
+    private var arrival: Duration?
+    private var wait: Duration?
+    private var requested = false
+    private var server: UInt32?
+
+    mutating func arm(_ permission: RangePermission?) {
+        self = Self()
+        armed = true
+        self.permission = permission
+    }
+
+    // Only after ListenerRequest has validated all six fields and the range.
+    mutating func sending(_ message: Data, _ operation: ListenerRequest,
+                          at now: ContinuousClock.Instant) -> Data {
+        guard armed, operation.payload > 0 else { return message }
+        armed = false
+        dispatch = now
+        guard message.first == 123, permission?.claim(at: now) == true else { return message }
+        requested = true
+        return Data(#"{"diagnostics_v1":true,"#.utf8) + message.dropFirst()
+    }
+
+    mutating func receiveReady(at now: ContinuousClock.Instant) {
+        if let dispatch, arrival == nil { arrival = dispatch.duration(to: now) }
+    }
+
+    mutating func received(at now: ContinuousClock.Instant) {
+        if let dispatch {
+            wait = dispatch.duration(to: now)
+            self.dispatch = nil
+        }
+    }
+
+    // Strip only the requested, canonical extension from the successful
+    // bounded trailer. Rust still compares every byte of the normal frame
+    // against the outstanding range. Malformed or surplus fields stay put.
+    mutating func normalize(_ frame: inout Data, payload: UInt32) {
+        let offset = 8 + Int(payload)
+        guard requested, payload > 0, frame.count > offset, frame.count <= offset + 512 else { return }
+        let start = frame.startIndex + offset
+        let prefix = #"{"diagnostics_v1":{"server_us":"#.utf8
+        let trailer = frame[start...]
+        guard trailer.starts(with: prefix) else { return }
+        let digits = trailer.dropFirst(prefix.count).prefix(while: { (48...57).contains($0) })
+        guard (1...8).contains(digits.count), digits.count == 1 || digits.first != 48,
+              frame[digits.endIndex...].starts(with: #"},"ok":true,"result":{"#.utf8),
+              let value = UInt32(String(decoding: digits, as: UTF8.self)), value <= 30_000_000 else { return }
+        frame.removeSubrange((start + 1)..<(digits.endIndex + 2))
+        server = value
+    }
+
+    func sample(accepted: Bool) -> (milliseconds: Int, split: RangeSplit?)? {
+        guard let wait, wait >= .zero, wait <= .seconds(30) else { return nil }
+        func micros(_ time: Duration) -> UInt32 {
+            let parts = time.components
+            return UInt32(parts.seconds * 1_000_000 + parts.attoseconds / 1_000_000_000_000)
+        }
+        var split: RangeSplit?
+        if requested, accepted, let arrival, arrival >= .zero, arrival <= wait {
+            split = RangeSplit(wait: micros(wait), arrival: micros(arrival), server: server)
+        }
+        return (RangeClock.milliseconds(wait), split)
+    }
+}
+
+// Only the restricted listener implements timing. Local sources and
+// ordinary observer adapters have no capability to send this extension.
+protocol TimedListenerChannel: ListenerChannel {
+    func measureFirstRange(_ permission: RangePermission?)
+    func finishMeasurement(accepted: Bool) -> (milliseconds: Int, split: RangeSplit?)?
+}
+
 // A channel belongs to one signed grant. The blocking side runs on the
 // listener worker only. Network callbacks never wait for the worker, and
 // cancel wakes an outstanding operation without acquiring its serial queue.
-final class ListenerTransport: ListenerChannel, @unchecked Sendable {
+final class ListenerTransport: TimedListenerChannel, @unchecked Sendable {
     let profile = ListenerProbe.Profile.listening
     let server: UInt64
     let library: String
@@ -227,19 +305,19 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
     // Armed only for the first authorized range during an explicit capture.
     // Observe dispatch to the first fragment taken by the protocol reader,
     // including scheduling. This cannot identify a one-way network delay.
-    private var measureRange = false
-    private var dispatched: ContinuousClock.Instant?
-    private var firstFragment: Duration?
+    private var timing: ListenerRangeTiming?
 
-    func measureFirstRange() {
-        condition.withLock { measureRange = true }
+    func measureFirstRange(_ permission: RangePermission?) {
+        condition.withLock {
+            timing = ListenerRangeTiming()
+            timing?.arm(permission)
+        }
     }
 
-    func finishMeasurement() -> Int? {
+    func finishMeasurement(accepted: Bool) -> (milliseconds: Int, split: RangeSplit?)? {
         condition.withLock {
-            defer { measureRange = false; dispatched = nil; firstFragment = nil }
-            guard let parts = firstFragment?.components else { return nil }
-            return Int(parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000)
+            defer { timing = nil }
+            return timing?.sample(accepted: accepted)
         }
     }
 
@@ -399,6 +477,9 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
             guard error == nil, !eof, let data, (1...32768).contains(data.count),
                   self.live, self.phase == .sending || self.phase == .receiving, self.chunk == nil
             else { self.condition.unlock(); self.cancel(); return }
+            // Earliest point that binds this callback to an authorized
+            // read. Includes delivery to the queue and acquiring condition.
+            self.timing?.receiveReady(at: .now)
             self.chunk = data
             self.condition.signal()
             self.condition.unlock()
@@ -410,10 +491,7 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         while live && phase == .receiving && chunk == nil { condition.wait() }
         guard live, phase == .receiving, let fragment = chunk, fragment.count <= capacity
         else { condition.unlock(); return -1 }
-        if let dispatched {
-            firstFragment = dispatched.duration(to: .now)
-            self.dispatched = nil
-        }
+        timing?.received(at: .now)
         chunk = nil
         condition.unlock()
         fragment.copyBytes(to: bytes, count: fragment.count)
@@ -459,11 +537,8 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         guard live, phase == .idle, chunk == nil else { condition.unlock(); throw ListenerCatalogError.retired }
         phase = .sending
         limit(operation.seconds)
-        if measureRange && operation.payload > 0 {
-            dispatched = .now
-            measureRange = false
-        }
-        wire.send(content: request, completion: .contentProcessed { [weak self] error in
+        let content = timing?.sending(request, operation, at: .now) ?? request
+        wire.send(content: content, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
             self.condition.lock()
             guard error == nil, self.live, self.phase == .sending
@@ -486,6 +561,7 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         guard count > 0, count <= capacity, live, phase == .receiving, chunk == nil
         else { throw ListenerCatalogError.retired }
         reply.count = Int(count)
+        if content.count != request.count { timing?.normalize(&reply, payload: operation.payload) }
         step = operation.next
         phase = .idle
         limit(60)
