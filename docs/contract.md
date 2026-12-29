@@ -314,6 +314,92 @@ bytes so even a 100 ms block at 192 kHz stereo PCM24 (115,200 bytes)
 fits a single exchange. Both readers clip at EOF. An empty buffer or EOF
 dispatches nothing.
 
+### Recover a selected WAV in an isolated worker
+
+The optional [Rust recovery worker](../src/stream/resume.rs) takes an
+already authorized channel for one selected WAV. It has no network or
+device adapter. The existing Apple player and single-channel failure rules
+are unchanged. The host owns pairing, the current publication, authentication,
+revocation and an independent integrity check for every range.
+
+1. Create a `Worker` for the approved device, server, library, session,
+   publication digest, recording version and prepared copy. Keep its
+   `Stop` handle on the control side. Use local opaque identifiers.
+2. Negotiate a new selected channel, including the capabilities, state,
+   eligible search page and prepared detail. Supply the checked identity,
+   a strictly increasing local grant serial and a conservative monotonic
+   deadline at most 300 seconds away through `Authorized`. Never relabel
+   an old channel. The serial only detects reuse within this worker. The
+   host must reject old approvals even after a restart.
+3. Call `connect` to probe the WAV and seek to the confirmed frame.
+   Call `stage` on a serial worker outside the output callback. It can
+   hold one verified batch while up to four blocks are scheduled by default.
+   A block has the sample rate divided by ten, rounded down, in frames.
+   A batch starts at four blocks or as many as fit in 115,200 bytes.
+   If the host measured setup round trips locally, it may instead call
+   `connect_measured` with their mean for this negotiation. At 100 ms
+   or longer, use up to six blocks, still within 115,200 bytes per read.
+   Only if five or six blocks fit, allow that many scheduled blocks
+   and hold this larger batch size until disconnect. At 44.1 kHz stereo
+   PCM16 this reserves up to 105,840 bytes each for scheduling and
+   staging, excluding transport and decoder buffers. Extra coverage
+   costs startup time and can waste bytes on a skip. For smaller batches,
+   when a read takes at most a quarter of its nominal duration, the next
+   batch shrinks by one block down to one. At three quarters or more,
+   it returns to the largest allowed batch. Smaller reads limit waste
+   on interruption and can increase request counts. This policy needs
+   qualification on real links.
+4. Use the returned `Pending` to `commit` whole frames into caller
+   storage, one open slot at a time or as a group. Retry a full queue
+   after earlier frames play. Track the successful byte counts through
+   `Pending::bytes()`. Each commit returns a ticket for its interval.
+   The worker checks the scheduled duration against the deadline. The
+   host must also budget for dispatch and device latency, serialize
+   scheduling with withdrawal and enforce the deadline during drain.
+   End of input still requires a complete drain.
+5. Report only contiguous rendered frames through `confirm`. Use
+   `Stop::confirm` from the host control queue during a pending read.
+   Pass the first frame after the rendered prefix. A confirmed position
+   can lag actual playback if a callback is delayed, so exact continuity
+   depends on the host supplying an accurate cursor before retirement.
+
+After a transport loss, flush the old output and close its transport.
+A planned route change calls `disconnect` after stopping output.
+On `Disconnected`, negotiate a fresh channel for the same selection
+and repeat from step 2. The worker discards unconfirmed data and probes
+again. It never joins partial replies. A transport EOF reported as
+`UnexpectedEof` can lead to a fresh negotiation. A short frame reported
+as a successful exchange, an authorization denial or a changed binding
+ends recovery. Do not classify withdrawal or malformed input as transport
+loss. On expiry or cancellation, stop. On withdrawal call `Stop::revoke`
+even between visits, interrupt blocked I/O and discard all queued audio.
+A new grant cannot override this cancellation.
+
+After flushing a disconnected visit the host may instead call `recover`
+on a serial background worker. The first attempt is immediate. Subsequent
+delays are 125, 250, 375, 750 and 1,500 ms. Call `Stop::path_changed`
+on a host-observed route change to interrupt a delay. Only transport
+loss allows another attempt. Every attempt must independently authorize a
+fresh channel for the paired identity. Return the channel with the measured
+mean setup time, or zero if unknown. No credentials enter this worker.
+On success the worker returns the format and first pending batch. Confirm
+rendered frames normally. A second automatic recovery without confirmed
+progress ends playback. Never retry after denial or expiry.
+
+The five-second budget spans the entire sequence, including the first read.
+The host must enforce the remaining time in negotiation and all I/O and
+interrupt outstanding work on cancellation. This worker can reject a late
+result but cannot preempt a blocked host callback. Retry limits bound
+request bursts and time without progress. They do not imply measured
+recovery on a mobile path.
+
+Run `cargo test --offline --locked --test resume` for generated samples,
+interrupted exchanges, a thousand replacements and late callbacks.
+Run `cargo test --offline --locked --lib stream::resume` for the grouping
+thresholds. These tests simulate render confirmations and transport
+events. They establish no audible output, mobile reachability or grant
+authority.
+
 ### Sequential decoder input
 
 For decoders that consume tiny fragments, `RangeReader::sequential` takes
