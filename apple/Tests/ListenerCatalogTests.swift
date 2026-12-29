@@ -96,8 +96,52 @@ enum ListenerCatalogTests {
         }
     }
 
+    private static func sourceSearch() {
+        for browsing in [false, true] {
+            var input = GallerySearchDraft()
+            input.text = "Blue"
+            for edit in ["\nBlue", "Bl\nue", "Blue\n", "Bl\r\nue", "B\r lue", "Bl\u{2028}ue"] {
+                precondition(!input.edit(edit))
+                precondition(!input.pending && input.resume(local: false) == nil)
+                precondition(input.edit("Blue"))
+            }
+            precondition(!input.edit("Blue\nMoon") && input.text == "Blue Moon")
+            precondition(input.edit("Blue"))
+            precondition(input.submit(local: false, browsing: true) == nil && input.pending)
+            precondition(!input.edit("Bl\nue") && input.text == "Blue" && !input.pending)
+            precondition(input.resume(local: false) == nil)
+            for edit in ["\nBlue", "Bl\nue", "Blue\n", "Bl\r\nue", "B\rue", "Blues"] {
+                input.text = edit
+                precondition(input.text == edit && !input.pending)
+                precondition(input.resume(local: false) == nil)
+                input.text = "Blue"
+            }
+            precondition(input.submit(local: true, browsing: browsing) == nil && !input.pending)
+            let now = input.submit(local: false, browsing: browsing)
+            precondition(input.pending == browsing)
+            let later = input.resume(local: false)
+            precondition([now, later].compactMap { $0 } == ["Blue"])
+            precondition(!input.pending && input.resume(local: false) == nil)
+        }
+
+        var input = GallerySearchDraft()
+        input.text = "Blue"
+        precondition(input.submit(local: false, browsing: true) == nil && input.pending)
+        input.text = "Bl\nue"
+        precondition(!input.pending && input.submit(local: false, browsing: false) == nil)
+        input.text = "Blue"
+        precondition(input.resume(local: false) == nil)
+        input.text = "é"
+        precondition(input.submit(local: false, browsing: true) == nil && input.pending)
+        input.text = "e\u{301}"
+        precondition(input.resume(local: false) == nil)
+        precondition(input.submit(local: false, browsing: true) == nil)
+        precondition(input.resume(local: true) == nil && !input.pending)
+    }
+
     static func run() throws {
         playerGestures()
+        sourceSearch()
         func transcript(_ name: String) throws -> [Data] {
             let url = URL(fileURLWithPath: "fixtures/" + name + "-v1.jsonl")
             return try Data(contentsOf: url).split(separator: 10).map { line in
@@ -742,6 +786,72 @@ enum ListenerCatalogTests {
         check(both, .albums, source: visit)
         precondition(!results.canShow(sortedHits.query, for: find("suite").query))
         print("PASS live literal, expressions, options, playable filter and replaced visit rows")
+
+        // A repeated name can be any of the three fields. Exercise triple
+        // packing across blocks, trailing padding and a later replacement.
+        let label = String(repeating: "x", count: 240)
+        let packed = try (0..<16).map { batch in
+            let items: [Fields] = (1...32).map { i in
+                let n = batch * 32 + i
+                var entry = item(n)
+                entry["title"] = label + String(n)
+                entry["artist"] = n % 2 == 0 ? "Silver" : "Amber"
+                entry["album"] = n % 3 == 0 ? "Amber" : ""
+                return entry
+            }
+            return try makePage(items, next: (batch + 1) * 32)
+        }
+        let names = try ListenerCatalog(channel: CatalogScript(handshake + packed))
+        var labelPage = try names.load(.search(""))
+        var many = labelPage.rows.map(GalleryTrack.init)
+        for _ in 1..<16 {
+            labelPage = try names.load(.next(labelPage))
+            many.append(contentsOf: labelPage.rows.map(GalleryTrack.init))
+        }
+        let snapshot = UUID()
+        for (text, regex) in [("^amber$", true), ("sil", false), ("x512$", true), ("^$", true)] {
+            let q = GalleryQuery(visit: visit, revision: snapshot, text: text, regex: regex)
+            let found = index.find(q, in: many)!
+            let expected = many.filter { row in
+                [row.title, row.artist, row.album].contains { name in
+                    let options: String.CompareOptions = regex ? [.caseInsensitive, .regularExpression] : [.caseInsensitive]
+                    return name.isEmpty ? text == "^$" : name.range(of: text, options: options) != nil
+                }
+            }
+            precondition(found.rows.map(\.id) == expected.map(\.id) && !expected.isEmpty)
+            if text == "sil" { precondition(found.suggestions == ["Silver"]) }
+        }
+        let none = GalleryQuery(visit: visit, revision: UUID(), text: "[", regex: true)
+        precondition(index.find(none, in: [])?.problem != nil)
+        print("PASS repeated folded labels across multiple search blocks")
+
+        // Cross the row limit with unique labels that still fit in 96 KiB.
+        let shortPages = try (0..<67).map { batch in
+            let items: [Fields] = (1...32).map { offset in
+                let n = batch * 32 + offset
+                var row = item(n)
+                row["title"] = "T\(n)"
+                row["artist"] = "A\(n)"
+                row["album"] = "B\(n)"
+                return row
+            }
+            return try makePage(items, next: (batch + 1) * 32)
+        }
+        let shortCatalog = try ListenerCatalog(channel: CatalogScript(handshake + shortPages))
+        var shortPage = try shortCatalog.load(.search(""))
+        var shortRows = shortPage.rows.map(GalleryTrack.init)
+        for _ in 1..<67 {
+            shortPage = try shortCatalog.load(.next(shortPage))
+            shortRows.append(contentsOf: shortPage.rows.map(GalleryTrack.init))
+        }
+        let shortSnapshot = UUID()
+        for (text, regex) in [("B2144", false), ("^a(2112|2113|2144)$", true)] {
+            let input = GalleryQuery(visit: visit, revision: shortSnapshot, text: text, regex: regex)
+            let tail = index.find(input, in: shortRows)!
+            let orders: [UInt64] = regex ? [2112, 2113, 2144] : [2144]
+            precondition(tail.problem == nil && tail.rows.map(\.order) == orders)
+        }
+        print("PASS short labels spanning the native search row limit")
 
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in

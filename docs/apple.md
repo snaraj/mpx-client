@@ -442,7 +442,11 @@ variants keep the illustration.
 ### Search while you browse
 
 Tap the magnifying glass and start typing. Results update after each edit.
-Tap a suggested title, artist or album to complete the search, or tap a
+If a new search needs a moment, dim rows stand in for results. They
+cannot start playback. Long searches can wrap onto three lines. Tap anywhere in the field
+to edit the same query after you minimize the player.
+Tap a suggested title, artist or album to complete the search. When the
+choices do not fit side by side, they stack above the matches. Tap a
 recording to play it. **×** returns to browsing. Ordinary text ignores
 case and accents. Punctuation in names such as **A+B** is literal.
 
@@ -459,9 +463,11 @@ and 16 levels of grouping.
 **Matches so far** counts results in the batches already checked.
 MPX searches the visible collection on the device. It can fetch more
 batches of the current results as you browse. During playback it checks
-only music already loaded. Patterns stay on this device. Before playback,
-press **Search** on the keyboard in plain text mode to request a fresh
-search across the source. This uses the server’s matching rules.
+only music already loaded. Patterns stay on this device. **Done** closes
+the keyboard. Before playback, tap **Search library** by the match count
+in plain text mode to send the words to the connected library. This uses
+the server’s matching rules. Editing a queued search cancels that request.
+Pasting text with line breaks keeps the search on this device.
 
 Tap a title to listen. If the recording came from an earlier batch, MPX
 rechecks that batch with the server first. A general observer can restart a
