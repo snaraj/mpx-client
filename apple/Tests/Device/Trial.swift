@@ -276,30 +276,36 @@ nonisolated private func freeHostBytes() -> Int {
 }
 #endif
 
-nonisolated private func sufficientResources(_ count: Int) -> Bool {
+// Use one observation for the decision and its failure report.
+nonisolated private func resourceHold(_ count: Int) -> String? {
+    guard !Task.isCancelled else { return "cancelled" }
     let thermal = ProcessInfo.processInfo.thermalState
-    guard !Task.isCancelled, thermal == .nominal || thermal == .fair else { return false }
+    guard thermal == .nominal || thermal == .fair else { return "thermal" }
     let remaining = os_proc_available_memory()
     #if targetEnvironment(simulator)
     // A simulator can report zero for the app limit. Always require free host memory.
-    return trialFits(count, process: remaining, simulatorFree: freeHostBytes())
+    let free = freeHostBytes()
+    guard trialFits(count, process: remaining, simulatorFree: free) else {
+        return "memory process_bytes=\(remaining) host_free_bytes=\(free)"
+    }
     #else
-    return trialFits(count, process: remaining)
+    guard trialFits(count, process: remaining) else { return "memory" }
     #endif
+    return nil
 }
 
 nonisolated private func benchmark(_ count: Int, format: Format, report: Report) async throws -> Bool {
     let prefix = "rows=\(count)"
-    guard sufficientResources(count) else {
-        try await report.record("\(prefix) skipped=memory_or_thermal")
+    if let hold = resourceHold(count) {
+        try await report.record("\(prefix) skipped=memory_or_thermal reason=\(hold)")
         return false
     }
     try await report.record("\(prefix) preparing")
     var rows: [Track] = []
     rows.reserveCapacity(count)
     for i in 0..<count {
-        if i % 16384 == 0 && !sufficientResources(0) {
-            try await report.record("\(prefix) stopped=memory_or_thermal")
+        if i % 16384 == 0, let hold = resourceHold(0) {
+            try await report.record("\(prefix) stopped=memory_or_thermal reason=\(hold)")
             return false
         }
         rows.append(Track(id: UUID(), title: "Song \(i)", artist: "Artist \(i % 173)",
@@ -318,7 +324,7 @@ nonisolated private func benchmark(_ count: Int, format: Format, report: Report)
         var values: [Double] = []
         var mismatches = 0
         for _ in 0...20 {
-            guard sufficientResources(0), elapsed(window) < 10_000 else {
+            guard resourceHold(0) == nil, elapsed(window) < 10_000 else {
                 try await report.record("\(prefix) field=\(field) incomplete=\(values.count) " +
                                         "reason=budget_or_pressure mismatches=\(mismatches)")
                 guard mismatches == 0 else { throw BenchError.search }

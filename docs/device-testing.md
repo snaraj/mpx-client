@@ -89,7 +89,10 @@ These stress sizes do not raise the local import limit. A memory reserve
 of 192 MiB plus 256 bytes per row is checked before construction. The phone
 requires a process budget above that reserve. The simulator checks free
 host pages excluding speculative pages and also enforces any nonzero
-process budget. A missing host reading stops the simulator trial. Keep
+process budget. A missing host reading stops the simulator trial. On a
+memory hold during preparation, read `process_bytes` and `host_free_bytes`
+in the simulator report. Zero host bytes can also mean the reading failed.
+Allow the simulator to finish starting before a new trial. Keep
 simulator measurements separate from device results. Thermal pressure,
 insufficient headroom or the ten-second per-query budget can
 leave the run incomplete. The budget is checked between calls.
