@@ -442,7 +442,9 @@ variants keep the illustration.
 ### Separately approved previews
 
 Look for the MPX signature in the lower corner of larger illustrations.
-The app leaves original cover artwork unmarked.
+The app leaves original cover artwork unmarked. In Artists the button
+identifies the playing song’s embedded front while that cover is visible,
+even when another song comes first in the list.
 
 The standard listening connection cannot fetch unselected covers or credits.
 An Apple host with a separate, active display visit can show approved previews
@@ -458,6 +460,23 @@ names the recording when several tracks share the screen. Different copies
 of the same title can have different credits. Expiry or withdrawal removes that
 visit’s previews and credits. An active recording can still supply its own
 embedded cover.
+
+The library keeps illustrations until a trusted host supplies a complete
+approved page. If you allow only artwork, the display visit adds no labels
+or credits. Pairing or playing a recording never grants a display visit.
+
+For an integration, call `ListenerPlayer.prepareDisplay(page:rows:)` with
+1–16 visible recording IDs from one current page. This returns a local
+request handle. Independently authenticate the display connection, device,
+publication, catalog generation, one-time challenge, ordered scope and
+deadline. Keep the complete decision and its row bindings outside the
+response. Call `previews.commit` once on the main actor with that handle,
+the approved identities and all the matching handoffs from the validating
+worker. Recheck the same live decision in the supplied callback. Keep
+network and decoder work off this actor. Call `previews.retire` with the
+original handle on denial, loss or withdrawal, and cancel the transport.
+Changing pages or stopping the player invalidates any affected request.
+The standard listening connection supplies none of these permissions.
 
 A grouped album can show another track’s cover only if the publisher verifies
 the exact release and separately approves that complete group in one visit.

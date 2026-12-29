@@ -2,6 +2,11 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- Connect separately approved pages to the Apple library. Show a complete
+  page together and remove it when the visit ends. A picture-only approval
+  adds no metadata labels. The listening profile remains unchanged.
+  Keep the Artists button’s spoken description in sync with the visible
+  cover when a later song plays.
 - Let a Rust playback host confirm source frames from a clock that restarts
   at zero on each new visit. Late reports and cancellation from an earlier
   visit cannot change the replacement. Existing players are unchanged.
