@@ -906,6 +906,31 @@ private struct PlayerPresentation<Shelf: View, Panel: View>: View, Animatable {
     }
 }
 
+// A multiline text change (including paste or dictation) can cancel a
+// queued search, but it can never authorize a source request.
+struct GallerySearchDraft {
+    var text = "" {
+        didSet {
+            if pending && !text.utf8.elementsEqual(oldValue.utf8) { pending = false }
+        }
+    }
+    private(set) var pending = false
+
+    mutating func cancel() { pending = false }
+
+    mutating func submit(local: Bool, browsing: Bool) -> String? {
+        pending = false
+        guard !local, ListenerCatalog.accepts(text) else { return nil }
+        pending = browsing
+        return browsing ? nil : text
+    }
+
+    mutating func resume(local: Bool) -> String? {
+        guard pending else { return nil }
+        return submit(local: local, browsing: false)
+    }
+}
+
 /// A source host supplies a foreground visit. Only the host can grant another
 /// selection. The single-selection path never acquires that capability.
 struct ListenerShelf: View {
@@ -925,7 +950,8 @@ struct ListenerShelf: View {
     @ViewState private var showingIcons = false
     @ViewState private var pendingForget = false
     @ViewState private var searching = false
-    @ViewState private var draft = ""
+    @ViewState private var input = GallerySearchDraft()
+    private var draft: String { input.text }
     @FocusState private var focused: Bool
     @ViewState private var playableOnly = false
     @ViewState private var selectedGroup: GalleryGroup.Key?
@@ -971,7 +997,6 @@ struct ListenerShelf: View {
     private var replacing: Bool { outgoing?.source == source && player.connected }
     @ViewState private var localSearch = false
     @ViewState private var regex = false
-    @ViewState private var pending: String?
     @ViewState private var hits: GalleryHits?
     @ViewState private var lookup = GalleryLookup()
     @ViewState private var scrollAnchor: UInt64?
@@ -983,10 +1008,6 @@ struct ListenerShelf: View {
     private var tint: Color { icon.highlight }
     private var query: String { player.pages.last?.query ?? "" }
     private var queryChanged: Bool { !query.utf8.elementsEqual(draft.utf8) }
-    private var staleSubmission: Bool {
-        guard let pending else { return false }
-        return !pending.utf8.elementsEqual(draft.utf8)
-    }
     private var source: UUID { player.generation }
     private var playing: GalleryTrack? { player.stream.map { GalleryTrack($0.recording.row) } }
 
@@ -1092,12 +1113,10 @@ struct ListenerShelf: View {
                 preserveShelf = false
                 forward = nil
             }
-            .onChange(of: staleSubmission) {
-                if staleSubmission { pending = nil }
-            }
             .onChange(of: player.phase) {
-                guard player.phase == .results, let pending, !staleSubmission else { return }
-                submit(pending)
+                if player.phase == .results, let text = input.resume(local: searchLocally) {
+                    search(text)
+                }
             }
             .onChange(of: source) {
                 cover = nil
@@ -1110,14 +1129,14 @@ struct ListenerShelf: View {
                 focused = false
                 playerFocus = nil
                 lookup = GalleryLookup()
-                pending = nil
+                input.cancel()
                 hits = nil
                 regex = false
                 book = VisitPlaylists()
                 sheet = nil
                 added = nil
                 listRows.removeAll()
-                draft = ""
+                input.text = ""
                 searching = false
                 selectedGroup = nil
                 expanded = false
@@ -1138,7 +1157,7 @@ struct ListenerShelf: View {
             .onChange(of: player.stream?.recording.row.id, initial: true) {
                 if player.stream != nil && searching && !localSearch {
                     focused = false
-                    pending = nil
+                    input.cancel()
                     // A committed library filter still owns its open album.
                     // Switch to local matches only when that text changes.
                     preserveShelf = !regex && !queryChanged
@@ -1148,7 +1167,7 @@ struct ListenerShelf: View {
                 if player.stream == nil && !replacing && localSearch {
                     localSearch = false
                     regex = false
-                    draft = query
+                    input.text = query
                     searching = !query.isEmpty
                 }
                 if !replacing { expanded = player.stream != nil }
@@ -1216,44 +1235,24 @@ struct ListenerShelf: View {
         }
     }
 
-    // Let a long query wrap without swapping the editor that owns focus.
-    // Some multiline text services deliver Return as a text insertion.
-    private var queryText: Binding<String> {
-        Binding(get: { draft }, set: { value in
-            if value.utf8.count == draft.utf8.count + 1, let lineBreak = value.firstIndex(of: "\n") {
-                var text = value
-                text.remove(at: lineBreak)
-                if text.utf8.elementsEqual(draft.utf8) {
-                    finishTyping()
-                    return
-                }
-            }
-            draft = value
-        })
-    }
-
-    private func finishTyping() {
-        if localSearch || regex { focused = false } else { submit(draft) }
-    }
-
     private func header(playing: Bool, height: CGFloat) -> some View {
         HStack(spacing: 9) {
             WizardButton(icon: icon, connected: player.connected) { showingOptions = true }
             if searching && !playing {
                 forwardButton
-                TextField(regex ? "Pattern" : "Search music", text: queryText,
+                TextField(regex ? "Pattern" : "Search music", text: $input.text,
                           prompt: Text(regex ? "Pattern" : "Search").foregroundColor(mist),
                           axis: .vertical)
                     .lineLimit(1...3)
                     .textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
-                    .submitLabel(.search).onSubmit { finishTyping() }
+                    .submitLabel(.search).onSubmit { submit() }
                     .accessibilityLabel(regex ? "Search by regular expression" : "Search music")
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 44).contentShape(Rectangle())
                     .onTapGesture { focused = true }
                     .accessibilityIdentifier("listener.query")
                 Button {
-                    pending = nil
+                    input.cancel()
                     regex.toggle()
                     focused = true
                 } label: {
@@ -1548,23 +1547,22 @@ struct ListenerShelf: View {
         regex = false
         hits = nil
         if localSearch || player.stream != nil {
-            draft = query
+            input.text = query
         } else {
-            draft = ""
-            if !query.isEmpty || player.phase == .browsing { submit("") }
+            input.text = ""
+            if !query.isEmpty || player.phase == .browsing { submit() }
         }
         localSearch = false
         preserveShelf = false
     }
 
-    // Never cancel a channel read to supersede a keyboard request. Only
-    // explicitly submitted plain text crosses the source boundary.
-    private func submit(_ text: String) {
-        guard !regex, !localSearch, player.stream == nil, ListenerCatalog.accepts(text) else { return }
+    private var searchLocally: Bool { regex || localSearch || player.stream != nil }
+
+    private func submit() {
         focused = false
-        if player.phase == .browsing { pending = text; return }
-        pending = nil
-        search(text)
+        if let text = input.submit(local: searchLocally, browsing: player.phase == .browsing) {
+            search(text)
+        }
     }
 
     private func suggestions(_ hits: GalleryHits) -> some View {
@@ -1572,7 +1570,7 @@ struct ListenerShelf: View {
             Button {
                 guard visible(hits.query) else { return }
                 regex = false
-                draft = suggestion
+                input.text = suggestion
                 focused = true
             } label: {
                 Label { Text(verbatim: suggestion) } icon: { Image(systemName: "arrow.up.left") }
@@ -1645,7 +1643,7 @@ struct ListenerShelf: View {
                         if more, hits.query == request, let tail = player.pages.last {
                             Color.clear.frame(height: 18).task(id: request) {
                                 do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
-                                guard !Task.isCancelled, liveQuery == request, pending == nil,
+                                guard !Task.isCancelled, liveQuery == request, !input.pending,
                                       player.phase == .results, player.page?.id == tail.id else { return }
                                 Task { await player.load(.next(tail), source: request.visit, displayed: tail.id) }
                             }
@@ -1669,8 +1667,8 @@ struct ListenerShelf: View {
         if !ListenerCatalog.accepts(draft) {
             Text("Use up to 256 characters on one line.").foregroundStyle(tint)
         } else if searching && queryChanged && player.phase == .results &&
-                    !player.pages.isEmpty && pending == nil {
-            Button("Restore search") { draft = query }.frame(minHeight: 44)
+                    !player.pages.isEmpty && !input.pending {
+            Button("Restore search") { input.text = query }.frame(minHeight: 44)
         }
     }
 
@@ -2168,7 +2166,7 @@ struct ListenerShelf: View {
                 if player.stream == nil {
                     expanded = false
                     localSearch = false
-                    draft = query
+                    input.text = query
                     searching = !query.isEmpty
                 }
             }

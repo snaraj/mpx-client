@@ -463,7 +463,9 @@ and 16 levels of grouping.
 **Matches so far** counts results in the batches already checked.
 MPX searches the visible collection on the device. It can fetch more
 batches of the current results as you browse. During playback it checks
-only music already loaded. Patterns stay on this device. Before playback,
+only music already loaded. Patterns stay on this device. Pasting a line
+break never requests a search. Editing a queued search cancels that
+request. Before playback,
 press **Search** on the keyboard in plain text mode to request a fresh
 search across the source. This uses the server’s matching rules.
 

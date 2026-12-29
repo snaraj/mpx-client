@@ -96,8 +96,42 @@ enum ListenerCatalogTests {
         }
     }
 
+    private static func sourceSearch() {
+        for browsing in [false, true] {
+            var input = GallerySearchDraft()
+            input.text = "Blue"
+            for edit in ["\nBlue", "Bl\nue", "Blue\n", "Bl\r\nue", "B\rue", "Blues"] {
+                input.text = edit
+                precondition(input.text == edit && !input.pending)
+                precondition(input.resume(local: false) == nil)
+                input.text = "Blue"
+            }
+            precondition(input.submit(local: true, browsing: browsing) == nil && !input.pending)
+            let now = input.submit(local: false, browsing: browsing)
+            precondition(input.pending == browsing)
+            let later = input.resume(local: false)
+            precondition([now, later].compactMap { $0 } == ["Blue"])
+            precondition(!input.pending && input.resume(local: false) == nil)
+        }
+
+        var input = GallerySearchDraft()
+        input.text = "Blue"
+        precondition(input.submit(local: false, browsing: true) == nil && input.pending)
+        input.text = "Bl\nue"
+        precondition(!input.pending && input.submit(local: false, browsing: false) == nil)
+        input.text = "Blue"
+        precondition(input.resume(local: false) == nil)
+        input.text = "é"
+        precondition(input.submit(local: false, browsing: true) == nil && input.pending)
+        input.text = "e\u{301}"
+        precondition(input.resume(local: false) == nil)
+        precondition(input.submit(local: false, browsing: true) == nil)
+        precondition(input.resume(local: true) == nil && !input.pending)
+    }
+
     static func run() throws {
         playerGestures()
+        sourceSearch()
         func transcript(_ name: String) throws -> [Data] {
             let url = URL(fileURLWithPath: "fixtures/" + name + "-v1.jsonl")
             return try Data(contentsOf: url).split(separator: 10).map { line in
