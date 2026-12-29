@@ -585,8 +585,20 @@ enum ListenerCatalogTests {
         check(both, .feed, playable: true, source: visit)
         check(both, .albums, sorted: false, playable: true, source: visit)
         check(both, .matrix, source: visit)
+        // A sleeve remains selected across a revalidated batch. Playback
+        // must use the new row, never the old display identity or another visit.
+        let firstRow = firstBatch.rows[0]
+        guard let key = results.groups.first(where: { group in
+            group.tracks.contains { $0.id == firstRow.id }
+        })?.key else { preconditionFailure("Missing sleeve") }
+        precondition(results.detail(key, source: visit)?.tracks.contains { $0.id == firstRow.id } == true)
+        precondition(results.detail(key, source: UUID()) == nil)
+        precondition(results.detail(nil, source: visit) == nil)
         check([refreshedBatch, secondBatch], .matrix, source: visit)
+        let freshRows = results.detail(key, source: visit)?.tracks.map(\.id) ?? []
+        precondition(!freshRows.contains(firstRow.id) && freshRows.contains(refreshedBatch.rows[0].id))
         check([], .tracks, source: UUID())
+        precondition(results.detail(key, source: visit) == nil)
         precondition(results.tracks.isEmpty && results.groups.isEmpty)
         check(both, .artists, source: UUID())
         print("PASS incremental shelf order, title ties, filters and refreshed row identities")
