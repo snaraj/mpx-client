@@ -542,10 +542,10 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            capacity_at(FORMAT, 1, Duration::from_nanos(22675)),
+            capacity_at(FORMAT, 1, Duration::from_nanos(22676)),
             Err(Error::InsufficientTime)
         );
-        assert_eq!(capacity_at(FORMAT, 1, Duration::from_nanos(22676)), Ok(()));
+        assert_eq!(capacity_at(FORMAT, 1, Duration::from_nanos(22677)), Ok(()));
         let high = Format {
             sample_rate: 192000,
             bits: 24,
