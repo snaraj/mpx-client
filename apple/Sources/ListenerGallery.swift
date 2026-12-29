@@ -1671,7 +1671,10 @@ struct ListenerShelf: View {
                     Text("Added at \(index + 1)").lineLimit(1).fixedSize()
                     Image(systemName: "checkmark")
                 }.frame(minWidth: 44, minHeight: 44)
-                    .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: added.name))
+                    .contentShape(.accessibility, Rectangle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isStaticText)
+                    .accessibilityLabel(Text(verbatim: added.name))
                     .accessibilityIdentifier("listener.added")
                 if !inline { Spacer(minLength: 0) }
                 Button {
