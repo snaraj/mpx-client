@@ -88,6 +88,25 @@ enum ListenerCatalogTests {
             precondition(pull(90, sideways: -125) == nil && pull(90, sideways: 125) == nil)
             let short = pull(28)!, committed = pull(170)!
             precondition(committed.selection == selection && committed.minimizing == minimizing)
+
+            // A second finger must not reach a row when the first crosses its origin.
+            func drag(_ y: CGFloat, from previous: GalleryPull?) -> GalleryPull? {
+                GalleryPull.tracking(selection: selection, minimizing: minimizing,
+                                     translation: CGSize(width: 4, height: sign * y), previous: previous)
+            }
+            precondition(drag(-16, from: nil) == nil)
+            for y: CGFloat in [-16, 0, 3] {
+                let reversed = drag(y, from: committed)
+                precondition(reversed?.travel == 0)
+                precondition(GalleryPull.blockNewTouches(expanded: minimizing, fraction: rest, pulling: reversed != nil))
+                precondition(reversed?.commits(height: 650, projected: sign * 200) == false)
+                precondition(drag(52, from: reversed)?.travel == 52)
+            }
+            precondition(GalleryPull.tracking(selection: UUID(), minimizing: minimizing,
+                                              translation: CGSize(width: 0, height: 0), previous: committed) == nil)
+            precondition(GalleryPull.tracking(selection: selection, minimizing: !minimizing,
+                                              translation: CGSize(width: 0, height: 0), previous: committed) == nil)
+
             precondition(!short.commits(height: 650, projected: sign * 250))
             precondition(committed.commits(height: 650, projected: sign * 180))
             precondition(!committed.commits(height: 650, projected: sign * 20))
@@ -96,8 +115,52 @@ enum ListenerCatalogTests {
         }
     }
 
-    static func run() throws {
+    private static func sourceSearch() {
+        for browsing in [false, true] {
+            var input = GallerySearchDraft()
+            input.text = "Blue"
+            for edit in ["\nBlue", "Bl\nue", "Blue\n", "Bl\r\nue", "B\r lue", "Bl\u{2028}ue"] {
+                precondition(!input.edit(edit))
+                precondition(!input.pending && input.resume(local: false) == nil)
+                precondition(input.edit("Blue"))
+            }
+            precondition(!input.edit("Blue\nMoon") && input.text == "Blue Moon")
+            precondition(input.edit("Blue"))
+            precondition(input.submit(local: false, browsing: true) == nil && input.pending)
+            precondition(!input.edit("Bl\nue") && input.text == "Blue" && !input.pending)
+            precondition(input.resume(local: false) == nil)
+            for edit in ["\nBlue", "Bl\nue", "Blue\n", "Bl\r\nue", "B\rue", "Blues"] {
+                input.text = edit
+                precondition(input.text == edit && !input.pending)
+                precondition(input.resume(local: false) == nil)
+                input.text = "Blue"
+            }
+            precondition(input.submit(local: true, browsing: browsing) == nil && !input.pending)
+            let now = input.submit(local: false, browsing: browsing)
+            precondition(input.pending == browsing)
+            let later = input.resume(local: false)
+            precondition([now, later].compactMap { $0 } == ["Blue"])
+            precondition(!input.pending && input.resume(local: false) == nil)
+        }
+
+        var input = GallerySearchDraft()
+        input.text = "Blue"
+        precondition(input.submit(local: false, browsing: true) == nil && input.pending)
+        input.text = "Bl\nue"
+        precondition(!input.pending && input.submit(local: false, browsing: false) == nil)
+        input.text = "Blue"
+        precondition(input.resume(local: false) == nil)
+        input.text = "é"
+        precondition(input.submit(local: false, browsing: true) == nil && input.pending)
+        input.text = "e\u{301}"
+        precondition(input.resume(local: false) == nil)
+        precondition(input.submit(local: false, browsing: true) == nil)
+        precondition(input.resume(local: true) == nil && !input.pending)
+    }
+
+    @MainActor static func run() throws {
         playerGestures()
+        sourceSearch()
         func transcript(_ name: String) throws -> [Data] {
             let url = URL(fileURLWithPath: "fixtures/" + name + "-v1.jsonl")
             return try Data(contentsOf: url).split(separator: 10).map { line in
@@ -351,7 +414,7 @@ enum ListenerCatalogTests {
         print("PASS listening projection, pinned catalog, current-page preparation and single range binding")
     }
 
-    private static func checkPages(_ handshake: [Data], _ page: Data, _ detail: Data) throws {
+    @MainActor private static func checkPages(_ handshake: [Data], _ page: Data, _ detail: Data) throws {
         typealias Fields = [String: Any]
         let envelope = try JSONSerialization.jsonObject(with: page) as! Fields
         let result = envelope["result"] as! Fields
@@ -742,6 +805,330 @@ enum ListenerCatalogTests {
         check(both, .albums, source: visit)
         precondition(!results.canShow(sortedHits.query, for: find("suite").query))
         print("PASS live literal, expressions, options, playable filter and replaced visit rows")
+
+        let display = ShelfDisplay()
+        let blue = GalleryTrack(firstBatch.rows[0])
+        let amber = GalleryTrack(firstBatch.rows[1])
+        let exact = [blue.id, amber.id]
+        let expiry = ContinuousClock.now + .seconds(60)
+        let pixels = Data([255, 0, 0])
+        let picture: Fields = ["width": 1, "height": 1, "bytes": 3, "format": "rgb8-srgb",
+                               "origin": "external", "revision": "7fa54a42524916a1648ec76ce75d295024840b7a3a4f4bbaf3e43155d0014767"]
+        var metadata: Fields = ["schema": 1, "source": "embedded", "art": picture, "credits": [
+            ["role": "artist", "position": 1, "label": "Iris & Co.", "source": "embedded"],
+            ["role": "artist", "position": 2, "label": "Sana", "source": "embedded"]],
+            "edition": "Live", "track": item(1)["id"]!, "version": wav["version"]!]
+        let doc = try JSONSerialization.data(withJSONObject: metadata)
+        func beginDisplayVisit() -> UUID {
+            display.begin(source: visit, page: firstBatch, approved: exact, until: expiry)!
+        }
+        let allTags: Fields = ["title": "Original song", "album": "Original album",
+            "edition": "Live", "releaseVersion": "Stereo", "date": "2020-11-05",
+            "originalDate": "1999-09-09", "year": "2021", "discNumber": "02/04", "trackNumber": "07/13"]
+        let tagged = try JSONSerialization.data(withJSONObject: metadata.merging(allTags) { _, new in new })
+        let tagVisit = beginDisplayVisit()
+        precondition(display.present(tagVisit, row: blue.id) { (tagged, pixels) })
+        let complete = display.entry(for: blue, source: visit)!
+        precondition(complete.release == ["Live", "Stereo", "2020-11-05", "2021", "1999-09-09"])
+        precondition(complete.originals(for: blue) == ["Title · Original song", "Album · Original album",
+                                                     "Disc 02/04", "Track 07/13"])
+        let fullFields = ShelfDisplay.Fields(catalogNumber: true, medium: true)
+        let oneField = ShelfDisplay.Fields(catalogNumber: false, medium: true)
+        func extraVisit(_ fields: ShelfDisplay.Fields) -> UUID {
+            display.begin(source: visit, page: firstBatch, approved: exact,
+                          permissions: [blue.id: fields], until: expiry)!
+        }
+        func extra(_ id: UUID, _ catalog: String?, _ media: String?,
+                   row: UUID? = nil, track: String? = nil, version: String? = nil) -> ShelfDisplay.Originals {
+            .init(visit: id, row: row ?? blue.id, track: track ?? (item(1)["id"] as! String),
+                  version: version ?? (wav["version"] as! String), catalogNumber: catalog, medium: media)
+        }
+        let supplement = extraVisit(fullFields)
+        let request = extra(supplement, "CT-001", "Vinyl")
+        precondition(display.present(supplement, row: blue.id, originals: request) { (tagged, pixels) })
+        let credit = display.entry(for: blue, source: visit)!
+        precondition(credit.originals(for: blue) == complete.originals(for: blue) +
+                     ["Catalog · CT-001", "Medium · Vinyl"])
+        precondition(credit.release == complete.release && credit.image != nil)
+        // A missing response differs from an explicit answer with absent tags.
+        precondition(!display.present(supplement, row: blue.id) { (tagged, pixels) })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        let narrowed = extraVisit(oneField)
+        let mediaOnly = extra(narrowed, nil, "Shellac")
+        precondition(display.present(narrowed, row: blue.id, originals: mediaOnly) { (doc, pixels) })
+        precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == ["Medium · Shellac"])
+        let wrongField = extra(narrowed, "CT-002", nil)
+        precondition(!display.present(narrowed, row: blue.id, originals: wrongField) { (tagged, pixels) })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        let regular = beginDisplayVisit()
+        let noGrant = extra(regular, "CT-002", "CD")
+        precondition(!display.present(regular, row: blue.id, originals: noGrant) { (tagged, pixels) })
+        let onlyCatalog = extraVisit(.init(catalogNumber: true, medium: false))
+        let number = extra(onlyCatalog, "001-02", nil)
+        precondition(display.present(onlyCatalog, row: blue.id, originals: number) { (doc, pixels) })
+        precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == ["Catalog · 001-02"])
+        let wrongMedium = extra(onlyCatalog, nil, "Vinyl")
+        precondition(!display.present(onlyCatalog, row: blue.id, originals: wrongMedium) { (doc, pixels) })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        for defect in 0..<9 {
+            let token = extraVisit(fullFields)
+            let missing = extra(token, nil, nil)
+            precondition(display.present(token, row: blue.id, originals: missing) { (doc, pixels) })
+            precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == [])
+            let bad = [request, extra(token, "CT-001", nil, row: amber.id),
+                       extra(token, nil, "CD", track: item(2)["id"] as? String),
+                       extra(token, "CT-001", "CD", version: String(repeating: "0", count: 64)),
+                       extra(token, "abc\nxyz", "CD"), extra(token, "CT", "  "),
+                       extra(token, nil, String(repeating: "a", count: 121)),
+                       extra(token, "A\u{202e}B", nil),
+                       extra(token, String(repeating: "💿", count: 121), nil)][defect]
+            precondition(!display.present(token, row: blue.id, originals: bad) { (tagged, pixels) })
+            precondition(display.entry(for: blue, source: visit) == nil)
+        }
+        precondition(display.begin(source: visit, page: firstBatch, approved: [blue.id],
+                                   permissions: [amber.id: fullFields], until: expiry) == nil)
+        let neither = ShelfDisplay.Fields(catalogNumber: false, medium: false)
+        precondition(display.begin(source: visit, page: firstBatch, approved: [blue.id],
+                                   permissions: [blue.id: neither], until: expiry) == nil)
+        print("PASS separate catalog and medium, omission, narrowing and changed identity")
+        for field in allTags.keys {
+            var invalid = metadata.merging(allTags) { _, new in new }
+            invalid[field] = "hidden\nline"
+            let bytes = try JSONSerialization.data(withJSONObject: invalid)
+            let next = beginDisplayVisit()
+            precondition(display.present(next, row: blue.id) { (tagged, pixels) })
+            precondition(!display.present(next, row: blue.id) { (bytes, pixels) })
+            precondition(display.entry(for: blue, source: visit) == nil)
+        }
+        // Only an independently authorized release grouping may choose
+        // another row's pixels. The recording never inherits a cover.
+        let fourth = GalleryTrack(firstBatch.rows[3])
+        let albumRows = [blue, fourth]
+        var fourthFields = metadata
+        fourthFields["track"] = item(4)["id"]!
+        let fourthBytes = try JSONSerialization.data(withJSONObject: fourthFields)
+        var firstFields = metadata
+        firstFields["art"] = NSNull()
+        let withoutPicture = try JSONSerialization.data(withJSONObject: firstFields)
+        let group = ShelfDisplay.Album(members: 3, representative: 1)
+        func grouped(_ albums: [ShelfDisplay.Album]) -> UUID? {
+            display.begin(source: visit, page: firstBatch, approved: albumRows.map(\.id),
+                          albums: albums, until: expiry)
+        }
+        // A 22-track edition spans two pages. The server nominates the
+        // only admitted slot, while the UI independently sorts the songs.
+        typealias Member = ShelfDisplay.Edition.Member
+        let members: [Member] = both.flatMap { batch in
+            batch.rows.filter { $0.album == firstBatch.rows[0].album }.map { row in
+                Member(track: item(Int(row.displayOrder))["id"] as! String,
+                       version: wav["version"] as! String, page: batch, row: row.id)
+            }
+        }
+        let editionRows = both.flatMap(\.rows).filter { $0.album == blue.album }.map(GalleryTrack.init)
+        precondition(members.count == 22 && editionRows.count == members.count)
+        func largeEdition(_ members: [Member], _ slot: Int = 0) -> UUID? {
+            display.begin(source: visit, page: firstBatch, approved: [blue.id],
+                          editions: [.init(members: members, representative: slot)], until: expiry)
+        }
+        let large = largeEdition(members)!
+        precondition(display.present(large, row: blue.id) { (doc, pixels) })
+        precondition(display.albumCover(for: editionRows.reversed(), source: visit)?.image.width == 1)
+        precondition(display.albumCover(for: Array(editionRows.dropLast()), source: visit) == nil)
+        precondition(display.albumCover(for: editionRows + [amber], source: visit) == nil)
+        precondition(display.albumCover(for: editionRows, source: UUID()) == nil)
+        precondition(display.entry(for: fourth, source: visit) == nil)
+        display.update(source: visit, pages: [firstBatch])
+        precondition(display.albumCover(for: editionRows, source: visit) == nil)
+        precondition(display.entry(for: blue, source: visit) == nil)
+        precondition(largeEdition(Array(members.prefix(16))) == nil)
+        precondition(largeEdition(members + [members[1]]) == nil)
+        precondition(largeEdition(members, 1) == nil)
+        precondition(largeEdition(Array(members.dropFirst())) == nil)
+        let earlierMember = members[1]
+        var wrong = members
+        wrong[1] = Member(track: earlierMember.track, version: String(repeating: "0", count: 64),
+                          page: earlierMember.page, row: earlierMember.row)
+        precondition(largeEdition(wrong) == nil)
+        wrong[1] = Member(track: earlierMember.track, version: earlierMember.version,
+                          page: secondBatch, row: earlierMember.row)
+        precondition(largeEdition(wrong) == nil)
+        wrong[1] = Member(track: members[0].track, version: members[0].version,
+                          page: refreshedBatch, row: refreshedBatch.rows[0].id)
+        precondition(largeEdition(wrong) == nil)
+        let ordinary = grouped([])!
+        precondition(display.present(ordinary, row: fourth.id) { (fourthBytes, pixels) })
+        precondition(display.present(ordinary, row: blue.id) { (withoutPicture, Data()) })
+        precondition(display.albumCover(for: albumRows, source: visit) == nil)
+        let allowed = grouped([group])!
+        precondition(display.present(allowed, row: fourth.id) { (fourthBytes, pixels) })
+        precondition(display.albumCover(for: albumRows, source: visit) == nil)
+        precondition(display.present(allowed, row: blue.id) { (withoutPicture, Data()) })
+        precondition(display.albumCover(for: albumRows.reversed(), source: visit)?.image.width == 1)
+        precondition(display.entry(for: blue, source: visit)?.image == nil)
+        precondition(display.albumCover(for: [fourth], source: visit) == nil)
+        precondition(display.albumCover(for: [fourth, blue, blue], source: visit) == nil)
+        precondition(display.albumCover(for: [blue, amber], source: visit) == nil)
+        precondition(display.albumCover(for: albumRows, source: UUID()) == nil)
+        var alternative = picture
+        alternative["revision"] = "ae974d4a74c2371d8cfe842b7aa4f6698de8570526eeb3db1941b0b72311d470"
+        var alternativeFields = metadata
+        alternativeFields["art"] = alternative
+        let distinct = try JSONSerialization.data(withJSONObject: alternativeFields)
+        precondition(display.present(allowed, row: blue.id) { (distinct, Data([0, 0, 255])) })
+        precondition(display.albumCover(for: albumRows, source: visit) == nil)
+        precondition(display.entry(for: blue, source: visit)?.image?.width == 1)
+        precondition(grouped([group, group]) == nil)
+        precondition(display.albumCover(for: albumRows, source: visit) == nil)
+        for invalid in [ShelfDisplay.Album(members: 0, representative: 0), .init(members: 1, representative: 1),
+                        .init(members: 5, representative: 0), .init(members: 1, representative: -1),
+                        .init(members: 3, representative: 2)] {
+            precondition(grouped([invalid]) == nil)
+        }
+        let old = beginDisplayVisit()
+        precondition(display.present(old, row: blue.id) { (doc, pixels) })
+        let shown = display.entry(for: blue, source: visit)
+        precondition(shown?.image?.width == 1 && shown?.external == true)
+        precondition(shown?.credits.map(\.label) == ["Iris & Co.", "Sana"] && shown?.release == ["Live"])
+        precondition(display.entry(for: blue, source: UUID()) == nil)
+        precondition(display.entry(for: GalleryTrack(refreshedBatch.rows[0]), source: visit) == nil)
+        precondition(!display.present(old, row: amber.id) { (doc, pixels) })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        for broken in [Data(), Data([255, 0]), Data([255, 1, 0])] {
+            let token = beginDisplayVisit()
+            precondition(display.present(token, row: blue.id) { (doc, pixels) })
+            precondition(!display.present(token, row: blue.id) { (doc, broken) })
+            precondition(display.entry(for: blue, source: visit) == nil)
+        }
+        let invalidCredit: Fields = ["role": "performer", "label": "A", "position": 2, "source": "embedded"]
+        let substitutions: [Fields] = [
+            ["source": "unknown"], ["version": String(repeating: "0", count: 64)],
+            ["credits": [invalidCredit]], ["edition": "Disc\nTwo"],
+            ["art": picture.merging(["width": 129]) { _, new in new }]
+        ]
+        for changes in substitutions {
+            let invalid = try JSONSerialization.data(withJSONObject: metadata.merging(changes) { _, new in new })
+            let current = beginDisplayVisit()
+            precondition(display.present(current, row: blue.id) { (doc, pixels) })
+            precondition(!display.present(current, row: blue.id) { (invalid, pixels) })
+            precondition(display.entry(for: blue, source: visit) == nil)
+        }
+        let detached = beginDisplayVisit()
+        precondition(display.present(detached, row: blue.id) { (doc, pixels) })
+        display.update(source: UUID(), pages: [firstBatch])
+        precondition(display.entry(for: blue, source: visit) == nil)
+        precondition(!display.present(detached, row: blue.id) { preconditionFailure() })
+        let superseded = beginDisplayVisit()
+        precondition(!display.present(superseded, row: blue.id) {
+            let newer = beginDisplayVisit()
+            precondition(display.present(newer, row: blue.id) { (doc, pixels) })
+            return nil
+        })
+        precondition(display.entry(for: blue, source: visit) != nil)
+        let replacement = beginDisplayVisit()
+        precondition(!display.present(old, row: blue.id) { preconditionFailure() })
+        precondition(display.present(replacement, row: blue.id) { (doc, pixels) })
+        display.update(source: visit, pages: [firstBatch, secondBatch])
+        precondition(display.entry(for: blue, source: visit) != nil)
+        display.update(source: visit, pages: [refreshedBatch])
+        precondition(display.entry(for: blue, source: visit) == nil)
+        let single = display.begin(source: visit, page: firstBatch, approved: [blue.id], until: expiry)!
+        precondition(display.present(single, row: blue.id) { (doc, pixels) })
+        precondition(!display.present(old, row: amber.id) { preconditionFailure() })
+        precondition(display.entry(for: blue, source: visit) != nil)
+        precondition(!display.present(single, row: amber.id) { preconditionFailure() })
+        let retiredAfterMismatch = display.entry(for: blue, source: visit)
+        precondition(retiredAfterMismatch == nil)
+        let cancelled = beginDisplayVisit()
+        precondition(!display.present(cancelled, row: blue.id) {
+            display.withdraw()
+            return (doc, pixels)
+        })
+        precondition(display.begin(source: visit, page: firstBatch, approved: exact, until: .now) == nil)
+        precondition(display.begin(source: visit, page: firstBatch, approved: exact, until: .now + .seconds(310)) == nil)
+        precondition(display.begin(source: visit, page: secondBatch, approved: exact, until: expiry) == nil)
+        precondition(display.begin(source: visit, page: firstBatch, approved: [blue.id, blue.id], until: expiry) == nil)
+        metadata.removeValue(forKey: "art")
+        let noArt = try JSONSerialization.data(withJSONObject: metadata)
+        let bare = beginDisplayVisit()
+        precondition(display.present(bare, row: blue.id) { (noArt, Data()) })
+        precondition(display.entry(for: blue, source: visit)?.image == nil)
+        precondition(display.entry(for: blue, source: visit)?.credits.count == 2)
+        precondition(display.present(bare, row: blue.id) { (tagged, pixels) })
+        var repeatedLabels = metadata
+        repeatedLabels["title"] = blue.title
+        repeatedLabels["album"] = blue.album.isEmpty ? nil : blue.album
+        let repeatedLabelsDocument = try JSONSerialization.data(withJSONObject: repeatedLabels)
+        precondition(display.present(bare, row: blue.id) { (repeatedLabelsDocument, Data()) })
+        precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == [])
+        precondition(!display.present(bare, row: blue.id) { nil })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        print("PASS exact display rows, admission, retirement and no-art credits")
+
+        // A repeated name can be any of the three fields. Exercise triple
+        // packing across blocks, trailing padding and a later replacement.
+        let label = String(repeating: "x", count: 240)
+        let packed = try (0..<16).map { batch in
+            let items: [Fields] = (1...32).map { i in
+                let n = batch * 32 + i
+                var entry = item(n)
+                entry["title"] = label + String(n)
+                entry["artist"] = n % 2 == 0 ? "Silver" : "Amber"
+                entry["album"] = n % 3 == 0 ? "Amber" : ""
+                return entry
+            }
+            return try makePage(items, next: (batch + 1) * 32)
+        }
+        let names = try ListenerCatalog(channel: CatalogScript(handshake + packed))
+        var labelPage = try names.load(.search(""))
+        var many = labelPage.rows.map(GalleryTrack.init)
+        for _ in 1..<16 {
+            labelPage = try names.load(.next(labelPage))
+            many.append(contentsOf: labelPage.rows.map(GalleryTrack.init))
+        }
+        let snapshot = UUID()
+        for (text, regex) in [("^amber$", true), ("sil", false), ("x512$", true), ("^$", true)] {
+            let q = GalleryQuery(visit: visit, revision: snapshot, text: text, regex: regex)
+            let found = index.find(q, in: many)!
+            let expected = many.filter { row in
+                [row.title, row.artist, row.album].contains { name in
+                    let options: String.CompareOptions = regex ? [.caseInsensitive, .regularExpression] : [.caseInsensitive]
+                    return name.isEmpty ? text == "^$" : name.range(of: text, options: options) != nil
+                }
+            }
+            precondition(found.rows.map(\.id) == expected.map(\.id) && !expected.isEmpty)
+            if text == "sil" { precondition(found.suggestions == ["Silver"]) }
+        }
+        let none = GalleryQuery(visit: visit, revision: UUID(), text: "[", regex: true)
+        precondition(index.find(none, in: [])?.problem != nil)
+        print("PASS repeated folded labels across multiple search blocks")
+
+        // Cross the row limit with unique labels that still fit in 96 KiB.
+        let shortPages = try (0..<67).map { batch in
+            let items: [Fields] = (1...32).map { offset in
+                let n = batch * 32 + offset
+                var row = item(n)
+                row["title"] = "T\(n)"
+                row["artist"] = "A\(n)"
+                row["album"] = "B\(n)"
+                return row
+            }
+            return try makePage(items, next: (batch + 1) * 32)
+        }
+        let shortCatalog = try ListenerCatalog(channel: CatalogScript(handshake + shortPages))
+        var shortPage = try shortCatalog.load(.search(""))
+        var shortRows = shortPage.rows.map(GalleryTrack.init)
+        for _ in 1..<67 {
+            shortPage = try shortCatalog.load(.next(shortPage))
+            shortRows.append(contentsOf: shortPage.rows.map(GalleryTrack.init))
+        }
+        let shortSnapshot = UUID()
+        for (text, regex) in [("B2144", false), ("^a(2112|2113|2144)$", true)] {
+            let input = GalleryQuery(visit: visit, revision: shortSnapshot, text: text, regex: regex)
+            let tail = index.find(input, in: shortRows)!
+            let orders: [UInt64] = regex ? [2112, 2113, 2144] : [2144]
+            precondition(tail.problem == nil && tail.rows.map(\.order) == orders)
+        }
+        print("PASS short labels spanning the native search row limit")
 
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in

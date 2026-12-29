@@ -54,6 +54,11 @@ queries, device names or audio. Even relative times can reveal activity.
 | queue.empty before drain | The main actor observed no scheduled blocks left before the end. A pending refill may explain the wait. |
 | output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
 
+If you cancel while the player checks a selection, the report marks
+preparation or the format probe and the end of that attempt as
+`cancelled`. The connection still ends. A damaged reply or an unexpected
+retirement can instead record a failure.
+
 ## Share live events on a Mac
 
 The native Mac app can send **new events only** to one local reader.
@@ -125,14 +130,32 @@ this request. Standard offline builds have no listening grant.
 | `client_us` | From accepting the first receive callback under the channel lock to the reader taking that fragment |
 | `residual_us` | The remainder, including transit, server writes, queue scheduling and callback lock acquisition |
 
+In **Preview report**, the JSON Lines for a timed read can include
+two more local measurements. Use them on the same row as the wait.
+
+- `handoff_us` measures entry to the first receive callback through
+  acceptance under the channel lock. It includes local checking and
+  scheduling. It is **part of** `residual_us` on a paired read. Subtract
+  it once to narrow the unexplained time. The difference can include
+  network transit, server writes and dispatch to the callback.
+- `frame_tail_us` measures time **after** first pickup until the
+  complete frame is ready for trailer processing. It includes copying,
+  later fragments and local assembly. Add it to `wait_us` for elapsed
+  time to that point. The row appears when the format probe finishes,
+  so its report timestamp can be later still.
+
+A missing measurement is unknown. The two local intervals require
+no additional request and may be available without a server duration.
+
 For example, a 48,250 µs wait with 45,210 µs on the server and 232 µs
-between the callback and reader leaves 2,808 µs. A long remainder alone
+between acceptance and reader pickup leaves 2,808 µs. If the handoff
+took 2,000 µs, only 808 µs remain unexplained. A long remainder alone
 cannot prove a network fault. The server's report is advisory. The
 client never subtracts wall clocks or joins by personal identifiers.
 
 Only a successfully validated probe can pair a reply with its request.
 An ordinary reply yields `timing: absent`. A reported duration longer
-than the callback wait yields `timing: inconsistent`. Neither provides
+than the time to callback entry yields `timing: inconsistent`. Neither provides
 a residual. An untimed or failed probe can still show `duration_ms`.
 Without a first fragment there is no measurement. These controls grant
 no additional access to the server or the local library.
@@ -416,10 +439,46 @@ pixels per side and 4,194,304 pixels overall. MPX renders at most 512
 pixels per side. Uncommon JPEG sampling layouts and unsupported PNG
 variants keep the illustration.
 
+### Separately approved previews
+
+Look for the MPX signature in the lower corner of larger illustrations.
+The app leaves original cover artwork unmarked.
+
+The standard listening connection cannot fetch unselected covers or credits.
+An Apple host with a separate, active display visit can show approved previews
+in the library, search results, playlists and player. Look below the release
+for the original title and album when they differ from the displayed labels.
+Disc and track numbers keep their original formatting. When separately
+approved, the catalog number and medium appear alongside them. Look for
+**Catalog** to distinguish copies with similar names and **Medium** for
+the original format, such as vinyl. The year remains
+visible if the date contains different information. Expand **Recording credits**
+in the player to read the names in each role in source order. The album view
+names the recording when several tracks share the screen. Different copies
+of the same title can have different credits. Expiry or withdrawal removes that
+visit’s previews and credits. An active recording can still supply its own
+embedded cover.
+
+A grouped album can show another track’s cover only if the publisher verifies
+the exact release and separately approves that complete group in one visit.
+A title match, a partial group or conflicting images cannot supply it. Track
+thumbnails and credits always refer to their own recording.
+
+For albums of more than 16 recordings, the host must identify every
+member of the edition in one catalog, even if only one track supplies
+the cover. The client checks the complete set across loaded pages, up to
+4,096 recordings. Sorting songs differently keeps the album cover. Losing
+one of those pages removes it. This approval leaves the limit of 16
+individual previews per visit unchanged.
+
 ### Search while you browse
 
 Tap the magnifying glass and start typing. Results update after each edit.
-Tap a suggested title, artist or album to complete the search, or tap a
+If a new search needs a moment, dim rows stand in for results. They
+cannot start playback. Long searches can wrap onto three lines. Tap anywhere in the field
+to edit the same query after you minimize the player.
+Tap a suggested title, artist or album to complete the search. When the
+choices do not fit side by side, they stack above the matches. Tap a
 recording to play it. **×** returns to browsing. Ordinary text ignores
 case and accents. Punctuation in names such as **A+B** is literal.
 
@@ -436,9 +495,11 @@ and 16 levels of grouping.
 **Matches so far** counts results in the batches already checked.
 MPX searches the visible collection on the device. It can fetch more
 batches of the current results as you browse. During playback it checks
-only music already loaded. Patterns stay on this device. Before playback,
-press **Search** on the keyboard in plain text mode to request a fresh
-search across the source. This uses the server’s matching rules.
+only music already loaded. Patterns stay on this device. **Done** closes
+the keyboard. Before playback, tap **Search library** by the match count
+in plain text mode to send the words to the connected library. This uses
+the server’s matching rules. Editing a queued search cancels that request.
+Pasting text with line breaks keeps the search on this device.
 
 Tap a title to listen. If the recording came from an earlier batch, MPX
 rechecks that batch with the server first. A general observer can restart a
@@ -451,7 +512,8 @@ jumps appear when the player has no previous and next track controls.
 Use **Minimize player** to see this visit’s results. Tap the mini player’s
 title to reopen **Now playing**. On iPhone, drag the **Now playing**
 heading down to minimize or the mini player’s title up to expand.
-Move back to the starting point before lifting your finger to cancel.
+Move back to or past the starting point and lift your finger to cancel.
+Finish the drag before tapping another control.
 Scroll over the artwork. Dragging the title and using Back or Forward
 leave the current song and playback state alone.
 
@@ -636,6 +698,13 @@ media requests with the same selection without preview extraction. Repeat
 on a small screen at large text sizes and in Matrix. Refresh these captures
 whenever search or cover presentation changes. Keep them outside Git.
 
+To check separately approved previews, use two synthetic recordings with
+different covers. Open the shelf before playing either. Check the images,
+recording names and credit order, then withdraw permission while the shelf
+is visible. Approve the other recording alone. Confirm the first illustration
+remains even if the earlier response arrives again. Capture the replacements
+and check at large text sizes. Never use listener approval for this test.
+
 On iPhone, scroll midway through a filtered album shelf. Open a release,
 start a track and pause it. Reverse a short pull on the player heading,
 then minimize, expand from the title and minimize again. Cancel an edge
@@ -655,6 +724,15 @@ back through the list. Verify the current marker after minimizing. Move a
 repeat, remove one copy and cancel an edit. Check both discard choices.
 Repeat at large text sizes. Refresh these captures after a change to the
 flow. Keep recordings and test results outside the source tree.
+
+On iPhone, pause the second copy of a song. Pull the player partway down,
+then move back past the starting point without lifting your finger.
+Try tapping a track with a second finger as you reverse. The selection
+and position should stay put. Lift your first finger and check that the
+controls respond. Repeat with an upward pull from the mini player.
+Try another pull, reverse, then continue in the original direction to
+finish opening or closing the player. Check both with Reduce Motion on
+and off.
 
 With a paused duplicate selected, search for a title and open Help. Check
 the headings, scroll to **Continue listening**, then dismiss. Verify the

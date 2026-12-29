@@ -1,13 +1,37 @@
 # Changelog
 
-## Unreleased · 0.1.0-alpha.3
+## Unreleased · 0.1.0-alpha.4
 
 - Read tracked files in one Git batch during `make verify`. Check each
   file's mode, length and object ID before running the local checks.
+- Keep the iPhone player protected from extra taps when a drag reverses
+  past its starting point.
+- Let an Apple host present separately approved library images, recording
+  credits, original titles, albums, disc and track numbers and release labels.
+  Include catalog numbers and media labels only with separate approval.
+  Confirm a complete album across pages before showing its shared cover.
+  The listening connection alone cannot supply these previews.
+- Mark a cancelled preparation or format check as cancelled through
+  the end of that playback attempt, including late callbacks.
+- Keep playback attempts, server timing permission and report previews
+  separate across diagnostic sessions. In the Apple report, see how
+  long the first callback took to hand off data and how much longer
+  the first range took to assemble.
+
+- Keep search suggestions readable at large text sizes, match repeated
+  labels once per edit and reuse illustrated sleeves in dense Apple grids.
+  Wrap long queries and keep the mini player legible as the keyboard closes.
+  Keep edits local, including pasted line breaks, until you submit a search.
+- Let an opt-in Rust host resume WAV or FLAC after transport loss
+  with a fresh approved visit and confirmed output. Existing players
+  and listening permissions are unchanged.
 - Return from an album or playlist with the iPhone edge gesture. Use
   Forward in the same visit, or drag the player heading to minimize.
 - On Android, expand the mini player and return with system Back.
   Previous and Next follow queue order, including repeated recordings.
+
+## Earlier development · 0.1.0-alpha.3
+
 - On a Mac, grant one trusted local reader up to two minutes of new
   playback events. Revoke sharing without stopping local capture.
 - With a compatible MPX listener, ask once for the first audio range's

@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import os
 #if os(iOS)
 import AVFoundation
 #endif
@@ -23,6 +24,22 @@ final class ListenerPlayer {
     #endif
     private var playback = UUID()
     @ObservationIgnored private var attempt: PlaybackAttempt?
+    // The retirement callback can reach the main actor before the cancelled
+    // task resumes. Mark the cause before cancelling only this task's source.
+    private struct SelectionTrace {
+        var stage = PlaybackStage.prepare
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+    }
+    @ObservationIgnored private var selectionTrace: SelectionTrace?
+
+    private func recordSelectionCancellation(_ explicit: Bool = false) {
+        guard let trace = selectionTrace,
+              explicit || trace.cancelled.withLock({ $0 }) else { return }
+        attempt?.record(trace.stage, .cancelled)
+        attempt?.record(.end, .cancelled)
+        attempt = nil
+        selectionTrace = nil
+    }
     private(set) var phase = Phase.idle
     private(set) var page: ListenerPage?
     var rows: [ListenerRow] { page?.rows ?? [] }
@@ -51,6 +68,7 @@ final class ListenerPlayer {
         source.onRetire { [weak self] in
             Task { @MainActor in
                 guard let self, self.generation == key else { return }
+                self.recordSelectionCancellation()
                 self.attempt?.record(.session, .unavailable)
                 self.stop(.failed)
             }
@@ -161,8 +179,9 @@ final class ListenerPlayer {
               rows.contains(where: { $0.id == row.id }) else { return }
         let key = generation
         attempt = PlaybackJournal.shared.begin()
-        var stage = PlaybackStage.prepare
-        attempt?.record(stage, .pending)
+        selectionTrace = attempt.map { _ in SelectionTrace() }
+        let cancellation = selectionTrace?.cancelled
+        attempt?.record(.prepare, .pending)
         phase = .preparing
         page = nil
         self.catalog = nil
@@ -175,8 +194,8 @@ final class ListenerPlayer {
                 guard generation == key, recording.active else { throw LocalError.file }
                 try Task.checkCancellation()
                 attempt?.record(.prepare)
-                stage = .probe
-                attempt?.record(stage, .pending)
+                selectionTrace?.stage = .probe
+                attempt?.record(.probe, .pending)
                 let journal = PlaybackJournal.shared
                 let measure = attempt == nil || source.profile != .listening ? nil : source as? any TimedListenerChannel
                 let permission = measure == nil ? nil : attempt.flatMap { journal.timing(for: $0, source: key) }
@@ -194,16 +213,25 @@ final class ListenerPlayer {
                 let opened = try await recording.open()
                 accepted = true
                 return opened
-            } onCancel: { source.cancel() }
+            } onCancel: {
+                cancellation?.withLock { $0 = true }
+                source.cancel()
+            }
             guard generation == key else { return }
-            guard stream.recording.active, !Task.isCancelled else { stop(.failed); return }
+            guard stream.recording.active, !Task.isCancelled else {
+                recordSelectionCancellation(Task.isCancelled)
+                stop(.failed)
+                return
+            }
+            selectionTrace = nil
             attempt?.record(.probe)
             self.stream = stream
             play()
         } catch {
             if generation == key {
+                recordSelectionCancellation(Task.isCancelled || error is CancellationError)
                 recordIssue(error)
-                attempt?.record(stage, error is CancellationError ? .cancelled : .failed)
+                if let trace = selectionTrace { attempt?.record(trace.stage, .failed) }
                 stop(.failed)
             }
         }
@@ -280,6 +308,8 @@ final class ListenerPlayer {
     }
 
     private func stop(_ reason: Phase, discardGraph: Bool = false) {
+        recordSelectionCancellation(reason == .stopped)
+        selectionTrace = nil
         let stage: PlaybackStage = phase == .browsing ? .catalog : .end
         attempt?.record(stage, reason == .failed ? .failed : .cancelled)
         attempt = nil
