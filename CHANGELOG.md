@@ -7,6 +7,11 @@
   not replay earlier events. On a Mac, a live reader you approve receives
   future events for all attempts, including one already underway.
 
+- Connect separately approved pages to the Apple library. Show a complete
+  page together and remove it when the visit ends. A picture-only approval
+  adds no metadata labels. The listening profile remains unchanged.
+  Keep the Artists button’s spoken description in sync with the visible
+  cover when a later song plays.
 - Let a Rust playback host confirm source frames from a clock that restarts
   at zero on each new visit. Late reports and cancellation from an earlier
   visit cannot change the replacement. Existing players are unchanged.
@@ -23,6 +28,8 @@
   Include catalog numbers and media labels only with separate approval.
   Confirm a complete album across pages before showing its shared cover.
   The listening connection alone cannot supply these previews.
+- Speed up Apple pattern searches with a fixed ending on large loaded
+  shelves. Keep the same matches, ordering and suggestions.
 - Keep search suggestions readable at large text sizes, match repeated
   labels once per edit and reuse illustrated sleeves in dense Apple grids.
   Wrap long queries and keep the mini player legible as the keyboard closes.

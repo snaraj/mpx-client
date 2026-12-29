@@ -1175,7 +1175,174 @@ enum ListenerStreamTests {
         precondition(book.lists.isEmpty && book.selected == nil && !book.matches(updated))
     }
 
+    static func approvedShelf() async throws {
+        typealias Visit = ShelfAttachment.Request
+        typealias Slot = ShelfAttachment.Handoff
+        let source = try StreamScript(12, holdPage: true)
+        let output = StreamOutput()
+        let player = ListenerPlayer(output: output)
+        let shelf = ListenerShelf(player: player)
+        await player.connect(source, label: "Synthetic")
+        guard let page = player.page else { throw LocalError.format }
+        let rows = page.rows.prefix(2).map(GalleryTrack.init)
+        let ids = rows.map(\.id)
+        let key = player.generation
+        precondition(shelf.display == nil)
+        let version = "46f7877f051975e93307f2ece109bd694dbaa8c7e7a7b0e4f9a9f05df6408356"
+        let approved = [1, 2].map {
+            ShelfAttachment.Approval(track: String(format: "%032x", $0), version: version,
+                                     picturesOnly: $0 == 1, fields: nil)
+        }
+        let rgb = Data([255, 0, 0])
+        let art: [String: Any] = ["width": 1, "height": 1, "bytes": 3, "format": "rgb8-srgb",
+                                   "origin": "embedded", "revision": "7fa54a42524916a1648ec76ce75d295024840b7a3a4f4bbaf3e43155d0014767"]
+        let documents = try approved.indices.map { slot -> Data in
+            var fields: [String: Any] = ["schema": 1, "source": "embedded", "credits": [],
+                                         "track": approved[slot].track, "version": version]
+            if slot == 0 { fields["art"] = art } else { fields["title"] = "Second" }
+            return try JSONSerialization.data(withJSONObject: fields)
+        }
+        func request() -> Visit { player.prepareDisplay(page: page.id, rows: ids)! }
+        func slots(_ visit: Visit, corrupt: Bool = false) -> [Slot] {
+            [Slot(request: visit, slot: 0, document: documents[0], pixels: rgb, extra: nil),
+             Slot(request: visit, slot: 1, document: documents[1], pixels: corrupt ? rgb : Data(), extra: nil)]
+        }
+        func show(_ visit: Visit, _ delivery: [Slot], _ until: ContinuousClock.Instant = .now + .seconds(60),
+                  current: () -> Bool = { true }) -> Bool {
+            player.previews.commit(visit, player: player, approved: approved, handoffs: delivery,
+                                   albums: [.init(members: 3, representative: 0)],
+                                   until: until, current: current)
+        }
+        func visible() -> Bool {
+            guard let live = shelf.display, let pixels = live.albumCover(for: rows, source: key) else { return false }
+            return live.entry(for: rows[0], source: key)?.image != nil &&
+                live.entry(for: rows[1], source: key)?.image == nil &&
+                live.entry(for: rows[1], source: key)?.title == "Second" &&
+                !pixels.external && live.entry(for: rows[0], source: UUID()) == nil
+        }
+        precondition(player.prepareDisplay(page: page.id, rows: [ids[0], ids[0]]) == nil)
+        precondition(player.prepareDisplay(page: page.id, rows: [UUID()]) == nil)
+        precondition(player.prepareDisplay(page: page.id, rows: page.rows.prefix(17).map(\.id)) == nil)
+        // A playing second song can lend its own front to the artist tile.
+        // The image and button value must agree, even with no display visit.
+        let artist = GalleryGroup(key: .artist("Demo"), lead: rows[0], tracks: rows)
+        let context = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        guard let front = context?.makeImage() else { throw LocalError.format }
+        func tile(_ image: CGImage?, playing: UUID? = nil, switching: Bool = false) -> GallerySleeve {
+            let preview = shelf.display?.entry(for: artist.lead, source: key)?.cover
+            return GallerySleeve(row: artist.lead, group: artist, playing: playing ?? ids[1],
+                                 front: image, switching: switching, opening: false, covers: preview.map { [$0] } ?? [])
+        }
+        let active = tile(front)
+        precondition(active.front === front && active.description == "Embedded front cover")
+        precondition(tile(nil).description == "MPX illustration")
+        precondition(tile(front, playing: UUID()).description == "MPX illustration")
+        let first = request()
+        precondition(show(first, slots(first)) && visible())
+        let withPreview = tile(front)
+        precondition(withPreview.front === front && withPreview.description == "Embedded front cover")
+        let changing = tile(front, switching: true)
+        precondition(changing.front == nil && changing.covers.isEmpty && changing.description.isEmpty)
+        let stopped = tile(nil)
+        precondition(stopped.front == nil && stopped.covers.first?.image.width == 1 && stopped.description == "Embedded cover")
+        let previous = shelf.display!
+        let second = request()
+        precondition(shelf.display == nil && previous.entry(for: rows[0], source: key) == nil)
+        precondition(tile(nil).description == "MPX illustration" && tile(front).description == "Embedded front cover")
+        precondition(!show(first, slots(first)) && show(second, slots(second)))
+        player.previews.retire(first)
+        precondition(!show(second, slots(second)) && visible())
+        player.previews.retire(second)
+        precondition(shelf.display == nil)
+        for fault in 0...8 {
+            let token = request()
+            let values = slots(token)
+            switch fault {
+            case 0: precondition(!show(token, [values[0]]))
+            case 1: precondition(!show(token, values.reversed()))
+            case 2: precondition(!show(token, slots(token, corrupt: true)))
+            case 3: precondition(!show(token, slots(first)))
+            case 4: precondition(!show(token, values, .now))
+            case 5: precondition(!show(token, values, .now + .seconds(310)))
+            case 6:
+                var calls = 0
+                precondition(!show(token, values) {
+                    calls += 1
+                    precondition(shelf.display == nil)
+                    return calls == 1
+                })
+                precondition(calls == 2)
+            case 7:
+                let restricted = approved.map {
+                    ShelfAttachment.Approval(track: $0.track, version: version, picturesOnly: true, fields: nil)
+                }
+                precondition(!player.previews.commit(token, player: player, approved: restricted,
+                    handoffs: values, until: .now + .seconds(60), current: { true }))
+            default:
+                precondition(!player.previews.commit(token, player: player, approved: approved.reversed(),
+                    handoffs: values, until: .now + .seconds(60), current: { true }))
+            }
+            precondition(!show(token, values) && shelf.display == nil)
+        }
+        let extraRequest = request()
+        let allowed = [approved[0], ShelfAttachment.Approval(
+            track: approved[1].track, version: version, picturesOnly: false,
+            fields: .init(catalogNumber: true, medium: false))]
+        let label = Slot.Extra(track: approved[1].track, version: version, catalogNumber: "B-002", medium: nil)
+        let extra = Slot(request: extraRequest, slot: 1, document: documents[1], pixels: Data(), extra: label)
+        precondition(player.previews.commit(extraRequest, player: player, approved: allowed,
+            handoffs: [slots(extraRequest)[0], extra], until: .now + .seconds(60), current: { true }))
+        precondition(shelf.display?.entry(for: rows[1], source: key)?.catalogNumber == "B-002")
+        let missing = request()
+        precondition(!player.previews.commit(missing, player: player, approved: allowed,
+            handoffs: slots(missing), until: .now + .seconds(60), current: { true }))
+        let duplicate = request()
+        let wrong = Slot(request: duplicate, slot: 0, document: documents[1], pixels: Data(), extra: nil)
+        precondition(!show(duplicate, [slots(duplicate)[0], wrong]) && shelf.display == nil)
+        let stale = request()
+        var callbacks = 0
+        precondition(!show(stale, slots(stale)) {
+            callbacks += 1
+            if callbacks == 2 {
+                let newer = request()
+                precondition(show(newer, slots(newer)))
+            }
+            return true
+        })
+        precondition(visible())
+        let expired = request()
+        precondition(show(expired, slots(expired), .now + .milliseconds(100)))
+        try await Task.sleep(for: .milliseconds(150))
+        precondition(shelf.display == nil)
+        let final = request()
+        precondition(show(final, slots(final)) && visible())
+        player.stop()
+        precondition(shelf.display == nil && source.requestCount == 3 && source.offsets.isEmpty && output.starts.isEmpty)
+        // A new search invalidates the old request before the first reply,
+        // including when the new catalog would have exactly the same keys.
+        let fresh = try StreamScript(13, holdPage: true)
+        await player.connect(fresh, label: "Replacement")
+        guard let next = player.page else { throw LocalError.format }
+        let changed = player.generation
+        let nextIDs = next.rows.prefix(2).map(\.id)
+        precondition(player.prepareDisplay(page: next.id, rows: ids) == nil)
+        precondition(player.prepareDisplay(page: next.id, rows: [nextIDs[0], nextIDs[0]]) == nil)
+        precondition(player.prepareDisplay(page: next.id, rows: next.rows.prefix(17).map(\.id)) == nil)
+        let visit = player.prepareDisplay(page: next.id, rows: nextIDs)!
+        precondition(show(visit, slots(visit)) && shelf.display != nil)
+        let search = Task { await player.load(.search("other"), source: changed, displayed: next.id) }
+        try await waitUntil { fresh.requestCount == 4 }
+        precondition(shelf.display == nil && !show(visit, slots(visit)))
+        fresh.release.signal()
+        await search.value
+        precondition(shelf.display == nil && fresh.offsets.isEmpty && output.starts.isEmpty)
+        player.stop()
+        print("PASS attached shelf, exact rows, complete approval, retirement, stale reply, no audio reads")
+    }
+
     static func run() async throws {
+        try await approvedShelf()
         try await localPreview()
         try await waveStart()
         try await waveReadAhead()

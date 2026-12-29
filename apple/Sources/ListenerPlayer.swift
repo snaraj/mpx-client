@@ -131,7 +131,22 @@ final class ListenerPlayer: PlaybackCaptureTarget {
 
     // Keep only the current search, bounded by the supported cursor chain.
     // A tap during a page fetch is coalesced to the most recent visible row.
-    private(set) var pages = [ListenerPage]()
+    private(set) var pages = [ListenerPage]() {
+        didSet { previews.update(source: generation, pages: pages) }
+    }
+    let previews = ShelfAttachment()
+    var displaySource: UUID? { channel?.active == true ? generation : nil }
+
+    // The host chooses an exact subset of a currently loaded page. The
+    // request is a local freshness check, never an authorization.
+    func prepareDisplay(page id: UUID, rows: [UUID]) -> ShelfAttachment.Request? {
+        guard let source = displaySource, let page = pages.first(where: { $0.id == id }) else {
+            previews.clear()
+            return nil
+        }
+        return previews.prepare(source: source, page: page, rows: rows)
+    }
+
     private var pendingTap: UUID?
     private var appending = false
 

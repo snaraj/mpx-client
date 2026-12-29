@@ -113,6 +113,121 @@ struct GalleryIndex {
         var edits: [(GalleryQuery, [String])]
     }
     private var recent = [Selection]()
+    // A necessary condition for selective patterns. Every outer alternative
+    // must end in at least four literal ASCII bytes followed by $. Escapes
+    // and classes can change the meaning of delimiters, so leave those to
+    // the full scan. Rust still checks the syntax and matches every candidate.
+    private struct Ending {
+        let block: Int
+        let range: Range<Int>
+        let label: String
+        var positions = [Int]()
+    }
+    private var labels = [Ending]()
+    private var endings = [UInt32: [Int]]()
+    private var columns = [Int: [GalleryTrack]]()
+    private var columnRows = 0
+
+    private static func endingKeys(_ bytes: [UInt8]) -> [UInt32]? {
+        var depth = 0
+        var run = 0
+        var key = UInt32(0)
+        var keys = [UInt32]()
+        var anchored = false
+        for c in bytes {
+            switch c {
+            case 32, 45, 48...57, 95, 97...122: // space, hyphen, digit, underscore, lowercase
+                key = key << 8 | UInt32(c)
+                run += 1
+                anchored = false
+                continue
+            case 40: depth += 1
+            case 41:
+                guard depth > 0 else { return nil }
+                depth -= 1
+            case 124 where depth == 0:
+                guard anchored else { return nil }
+            case 36, 42, 43, 46, 63, 94, 124: break
+            default: return nil
+            }
+            anchored = c == 36 && run >= 4 && depth == 0
+            if anchored && !keys.contains(key) {
+                guard keys.count < 8 else { return nil }
+                keys.append(key)
+            }
+            key = 0
+            run = 0
+        }
+        return anchored ? keys : nil
+    }
+
+    private mutating func narrowed(_ query: GalleryQuery, rows: [GalleryTrack]) -> GalleryHits? {
+        // This path accepts only short printable ASCII. Use the ordinary
+        // Unicode and escape checks for everything outside that subset.
+        guard query.text.utf8.count <= 256, slots.count == rows.count else { return nil }
+        let text = Array(query.text.utf8)
+        guard let keys = Self.endingKeys(text) else { return nil }
+        var ids = [Int]()
+        var bytes = [UInt8]()
+        var count = 0
+        for key in keys {
+            guard let bucket = endings[key] else { continue }
+            for id in bucket {
+                let entry = labels[id]
+                count += entry.positions.count
+                guard ids.count < 32, count <= 512, bytes.count + entry.range.count <= 4096 else { return nil }
+                bytes.append(contentsOf: blocks[entry.block].bytes[entry.range])
+                ids.append(id)
+            }
+        }
+        // Even zero candidates must pass the expression through Rust.
+        let triples = max(1, (ids.count + 2) / 3)
+        for _ in ids.count..<(3 * triples) { bytes.append(0) }
+        var masks = [UInt8](repeating: 0, count: triples)
+        guard mpx_search_matches(text, UInt32(text.count), true, bytes, UInt32(bytes.count),
+                                 &masks, UInt32(triples)) == 0 else { return nil }
+        var matched = [Int]()
+        for i in ids.indices where masks[i / 3] & (1 << (i % 3)) != 0 {
+            matched.append(ids[i])
+        }
+
+        var hits = GalleryHits(query: query)
+        guard !matched.isEmpty else { return hits }
+        // Sort by first appearance, including artist/album/title priority
+        // within a row. The same label can occur in two or three fields.
+        if matched.count > 1 {
+            matched.sort { labels[$0].positions[0] < labels[$1].positions[0] }
+        }
+        let first = matched[0]
+        if matched.count == 1, let column = columns[first] {
+            hits.rows = column
+        } else {
+            let positions = matched.count == 1 ? labels[first].positions :
+                matched.flatMap { labels[$0].positions }.sorted()
+            hits.rows.reserveCapacity(positions.count)
+            var prior = -1
+            for p in positions where p / 3 != prior {
+                prior = p / 3
+                hits.rows.append(rows[prior])
+            }
+            if matched.count == 1 && hits.rows.count >= 4 && columnRows + hits.rows.count <= 2112 {
+                columns[first] = hits.rows
+                columnRows += hits.rows.count
+            }
+        }
+        for id in matched {
+            if hits.suggestions.count == 4 { break }
+            let entry = labels[id]
+            let name = entry.label
+            let printable = name.utf8.count <= 256 && name.utf8.allSatisfy { 32 <= $0 && $0 <= 126 }
+            if (printable || ListenerCatalog.accepts(name)) && !hits.suggestions.contains(name) &&
+                !blocks[entry.block].bytes[entry.range.dropLast()].elementsEqual(text) {
+                hits.suggestions.append(name)
+            }
+        }
+        return hits
+    }
+
     private static func folded(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
@@ -121,6 +236,10 @@ struct GalleryIndex {
         guard !Task.isCancelled else { return nil }
         // Only an exact, previously validated edit can use this short path.
         if visit == query.visit, revision == query.revision {
+            if query.regex && !labels.isEmpty && query.text.utf8.last == 36,
+               let hits = narrowed(query, rows: rows) {
+                return Task.isCancelled ? nil : hits
+            }
             for page in recent.reversed() {
                 if let (_, options) = page.edits.last(where: {
                     $0.0.regex == query.regex && $0.0.text.utf8.elementsEqual(query.text.utf8)
@@ -155,6 +274,11 @@ struct GalleryIndex {
             blocks.removeAll()
             revision = nil
             slots.removeAll(keepingCapacity: true)
+            labels.removeAll()
+            endings.removeAll()
+            columns.removeAll()
+            columnRows = 0
+            let indexEndings = (512...2112).contains(rows.count)
             var unique = [Data: Int]()
             var next = Block()
             func slot(_ label: String) -> Int {
@@ -164,8 +288,19 @@ struct GalleryIndex {
                 if let slot = unique[key] { return slot }
                 let index = unique.count
                 unique[key] = index
+                let start = next.bytes.count
                 next.bytes.append(contentsOf: Self.folded(label).utf8)
                 next.bytes.append(0)
+                if indexEndings {
+                    let range = start..<next.bytes.count
+                    labels.append(Ending(block: blocks.count, range: range, label: label))
+                    if range.count >= 5 {
+                        let key = next.bytes[range.dropLast().suffix(4)].reduce(UInt32(0)) {
+                            $0 << 8 | UInt32($1)
+                        }
+                        endings[key, default: []].append(index)
+                    }
+                }
                 if index % 3 == 2 {
                     next.count += 1
                     // Short, distinct labels can fill the native row budget
@@ -179,7 +314,13 @@ struct GalleryIndex {
             }
             for row in rows {
                 if Task.isCancelled { return nil }
-                let fields = (slot(row.title), slot(row.artist), slot(row.album))
+                let fields = (title: slot(row.title), artist: slot(row.artist), album: slot(row.album))
+                if indexEndings {
+                    let start = slots.count * 3
+                    labels[fields.artist].positions.append(start)
+                    labels[fields.album].positions.append(start + 1)
+                    labels[fields.title].positions.append(start + 2)
+                }
                 slots.append(fields)
             }
             // Complete the last triple. An empty shelf must still check syntax.
@@ -438,6 +579,38 @@ private struct EditionSleeves: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Self.description(covers))
             .accessibilityIdentifier("listener.editions")
+    }
+}
+
+// Resolve the image and its spoken source together. In Artists the
+// playing recording can be any member, even when only the lead has a preview.
+@MainActor
+struct GallerySleeve {
+    let changing: Bool
+    let front: CGImage?
+    let covers: [ShelfDisplay.Cover]
+
+    init(row: GalleryTrack, group: GalleryGroup?, playing: UUID?, front: @autoclosure () -> CGImage?,
+         switching: Bool, opening: Bool, covers: @autoclosure () -> [ShelfDisplay.Cover]) {
+        let selected = playing.map { id in
+            row.id == id || group?.tracks.contains { $0.id == id } == true
+        } ?? false
+        changing = (selected && switching) || opening
+        self.front = selected && !changing ? front() : nil
+        self.covers = self.front == nil && !changing ? covers() : []
+    }
+
+    func label(current: Bool) -> String {
+        guard current else { return description }
+        return changing ? "Now playing" : "Now playing, " + description
+    }
+
+    var description: String {
+        if changing { return "" }
+        if front != nil { return "Embedded front cover" }
+        if covers.count > 1 { return EditionSleeves.description(covers) }
+        guard let entry = covers.first else { return "MPX illustration" }
+        return entry.external ? "Library cover" : "Embedded cover"
     }
 }
 
@@ -1027,9 +1200,7 @@ struct ListenerShelf: View {
     var reconnect: (() -> Void)?
     var connectionMessage: String?
     var forget: (() -> Void)?
-    // The selected listening profile leaves this nil. Only a separate
-    // display host can supply a visit and the exact allowed recording IDs.
-    var display: ShelfDisplay?
+    var display: ShelfDisplay? { player.previews.display }
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var type
     @AppStorage("MPX.gallery.layout") private var layout = GalleryLayout.feed
@@ -2187,16 +2358,17 @@ struct ListenerShelf: View {
         case .artists:
             ForEach(results.groups) { group in
                 let item = hint(.group(group.key))
+                let sleeve = artwork(group.lead, group: group)
                 Button { open(item) } label: {
                     HStack(spacing: 14) {
-                        art(group.lead, group: group).frame(width: 64)
+                        art(group.lead, sleeve: sleeve).frame(width: 64)
                         Text(verbatim: group.lead.artist.isEmpty ? "Unknown artist" : group.lead.artist)
                             .font(.headline).multilineTextAlignment(.leading)
                         Spacer()
                         Image(systemName: "chevron.forward").foregroundStyle(mist)
                     }.padding(.vertical, 8).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("listener.artist." + String(group.id))
-                    .accessibilityValue(Text(verbatim: coverSource(group.lead)))
+                    .accessibilityValue(Text(verbatim: sleeve.description))
             }
         case .albums, .matrix:
             LazyVGrid(columns: sleeveColumns, alignment: .leading, spacing: 20) {
@@ -2205,9 +2377,10 @@ struct ListenerShelf: View {
                         group.tracks.contains { $0.id == stream.recording.row.id }
                     } ?? false
                     let item = hint(.group(group.key))
+                    let sleeve = artwork(group.lead, group: group)
                     Button { open(item) } label: {
                         VStack(alignment: .leading, spacing: 7) {
-                            art(group.lead, group: group, thumbnail: !type.isAccessibilitySize).overlay(alignment: .bottomTrailing) {
+                            art(group.lead, sleeve: sleeve, thumbnail: !type.isAccessibilitySize).overlay(alignment: .bottomTrailing) {
                                 if current && layout == .matrix && !type.isAccessibilitySize {
                                     Image(systemName: "waveform").font(.system(size: 16, weight: .semibold))
                                         .foregroundStyle(ivory).padding(6)
@@ -2223,7 +2396,7 @@ struct ListenerShelf: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: albumName(group.lead) + ", " + group.lead.artist))
-                        .accessibilityValue(Text(verbatim: artDescription(group, current: current)))
+                        .accessibilityValue(Text(verbatim: sleeve.label(current: current)))
                         .accessibilityIdentifier((layout == .matrix ? "listener.tile." : "listener.album.") + String(group.id))
                 }
                 if let page = fillingGrid {
@@ -2242,42 +2415,27 @@ struct ListenerShelf: View {
         return display.editionCovers(for: group.tracks, source: source)
     }
 
-    @ViewBuilder private func art(_ row: GalleryTrack, group: GalleryGroup? = nil, thumbnail: Bool = false) -> some View {
-        let selected = (replacing ? outgoing?.track.id : player.stream?.recording.row.id).map { id in
-            row.id == id || group?.tracks.contains { $0.id == id } == true
-        } ?? false
-        // A page refresh can retire a visit just before the new front is
-        // decoded. Never flash an unrelated illustration over that handoff.
+    private func artwork(_ row: GalleryTrack, group: GalleryGroup? = nil) -> GallerySleeve {
+        // A refresh can retire a visit just before the new front is decoded.
+        // Keep the placeholder neutral during that handoff.
         let opening = openingCover.map { key in
             row.key == key || group?.tracks.contains { $0.key == key } == true
         } ?? false
-        if (selected && (replacing || decodingCover)) || (opening && player.stream == nil) { ChangingSleeve() }
-        else {
-            let image = selected ? activeFront : nil
-            let covers = shelfCovers(row, group: group)
-            if image == nil && covers.count > 1 {
-                EditionSleeves(covers: covers)
-            } else {
-                SelectedSleeve(row: row, image: image, preview: covers.first, tiles: thumbnail ? tiles : nil)
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
+        return GallerySleeve(row: row, group: group,
+                             playing: replacing ? outgoing?.track.id : player.stream?.recording.row.id,
+                             front: activeFront, switching: replacing || decodingCover,
+                             opening: opening && player.stream == nil, covers: shelfCovers(row, group: group))
+    }
+
+    @ViewBuilder private func art(_ row: GalleryTrack, sleeve: GallerySleeve, thumbnail: Bool = false) -> some View {
+        if sleeve.changing {
+            ChangingSleeve()
+        } else if sleeve.covers.count > 1 {
+            EditionSleeves(covers: sleeve.covers)
+        } else {
+            SelectedSleeve(row: row, image: sleeve.front, preview: sleeve.covers.first, tiles: thumbnail ? tiles : nil)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
-    }
-
-    private func artDescription(_ group: GalleryGroup, current: Bool) -> String {
-        var value = current ? "Now playing" : ""
-        guard display != nil else { return value }
-        if current { value += ", " }
-        return value + coverSource(group.lead, selected: current, group: group)
-    }
-
-    private func coverSource(_ row: GalleryTrack, selected: Bool = false, group: GalleryGroup? = nil) -> String {
-        guard display != nil else { return "" }
-        if (selected || playing?.id == row.id) && activeFront != nil { return "Embedded front cover" }
-        let covers = shelfCovers(row, group: group)
-        if covers.count > 1 { return EditionSleeves.description(covers) }
-        guard let entry = covers.first else { return "MPX illustration" }
-        return entry.external ? "Library cover" : "Embedded cover"
     }
 
     private func albumName(_ row: GalleryTrack) -> String { row.album.isEmpty ? row.title : row.album }
@@ -2292,14 +2450,14 @@ struct ListenerShelf: View {
     private func release(_ group: GalleryGroup, artist: Bool) -> some View {
         let lead = group.lead
         return VStack(alignment: .leading, spacing: 0) {
-            art(lead, group: group).frame(maxWidth: compactArt ? 190 : 490).frame(maxWidth: .infinity, alignment: .leading)
+            art(lead, sleeve: artwork(lead, group: group)).frame(maxWidth: compactArt ? 190 : 490).frame(maxWidth: .infinity, alignment: .leading)
             Text(verbatim: artist ? (lead.artist.isEmpty ? "Unknown artist" : lead.artist) : albumName(lead))
                 .font(.system(.title, design: .serif, weight: .semibold)).padding(.top, 13)
                 .accessibilityAddTraits(.isHeader)
             if !artist && !lead.artist.isEmpty {
                 Text(verbatim: lead.artist).font(.subheadline.weight(.medium)).foregroundStyle(tint).padding(.top, 3)
             }
-            if !artist, display != nil {
+            if !artist {
                 ReleaseSlot(entry: preview(lead), track: lead, recording: group.tracks.count > 1 ? lead.title : nil,
                             multipleEditions: shelfCovers(lead, group: group).count > 1,
                             holding: !expanded && (openingCover != nil || replacing))
@@ -2395,6 +2553,7 @@ struct ListenerShelf: View {
                            entry: VisitPlaylists.Entry? = nil, number: Int? = nil,
                            request: GalleryQuery? = nil) -> some View {
         let current = playing?.id == row.id && (entry == nil || entry?.id == book.playing)
+        let sleeve = detail ? artwork(row) : nil
         let key = source
         return Button {
             guard source == key, !replacing, visible(request) else { return }
@@ -2421,8 +2580,8 @@ struct ListenerShelf: View {
                     Text(String(number)).font(.footnote.monospacedDigit()).foregroundStyle(current ? tint : mist)
                         .frame(minWidth: 17)
                 }
-                if detail {
-                    art(row).frame(width: 46).overlay {
+                if let sleeve {
+                    art(row, sleeve: sleeve).frame(width: 46).overlay {
                         if current && number != nil && type.isAccessibilitySize {
                             Image(systemName: "waveform").font(.system(size: 18)).padding(6)
                                 .foregroundStyle(ivory).background(midnight.opacity(0.85), in: Circle())
@@ -2458,7 +2617,7 @@ struct ListenerShelf: View {
             .accessibilityLabel(Text(verbatim: (number.map { "Track \($0), " } ?? "") +
                 (current ? "Now playing " : row.playable ? "Play " : "Unavailable ") +
                 [row.title, row.artist, row.album].filter { !$0.isEmpty }.joined(separator: ", ")))
-            .accessibilityValue(Text(verbatim: detail ? coverSource(row) : ""))
+            .accessibilityValue(Text(verbatim: sleeve?.description ?? ""))
             .accessibilityIdentifier(number.map { "listener.entry." + String($0) } ??
                 ((layout == .tracks ? "listener.track." : "listener.play.") + String(row.order)))
             .accessibilityHidden(expanded)
@@ -2486,7 +2645,7 @@ struct ListenerShelf: View {
         return HStack {
             Button { expanded = true } label: {
                 HStack {
-                    art(track).frame(width: 44)
+                    art(track, sleeve: artwork(track)).frame(width: 44)
                     miniCredits(track)
                     Spacer()
                 }.contentShape(Rectangle())
