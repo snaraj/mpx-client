@@ -22,7 +22,8 @@ library or user interaction is involved. A single mixed Web Audio tap
 receives the signals and writes zeros to its output. Chromium is also
 muted. Allow exclusive use of an idle test output during the check.
 
-Keep the JSON lines with the tested commit and command. Time is in ms
+Keep the JSON lines with the tested commit and command. `trialSHA256`
+identifies the measurement script only. Time is in ms
 relative to the scripted control action on the page's monotonic clock.
 `input` is the page timestamp. `handler` ends on return from dispatch.
 `selected` samples the point where the new media object is opened.
@@ -71,6 +72,7 @@ the 24-bit entry and the repeated 16-bit entry. A natural end, stale
 occurrence, wrong copy, wrong callback sequence or missing advancing output
 clock invalidates the trial. Keep the three rows together.
 
+The positive cursor must be observed in less than three seconds.
 The command is the time origin. The output request can occur before the
 handler returns. `request_us`, `handler_us`, `started_us` and
 `cursor_seen_us` are independent elapsed microseconds. The last field

@@ -77,7 +77,8 @@ final class MeasuredOutput: PlaybackOutput {
             }
             let cursor = ContinuousClock.now
             expected += [.requested(entry.track.format.bits, 0), .started]
-            guard player.current == entry, meter.matches(expected),
+            guard begin.duration(to: cursor) < .seconds(3),
+                  player.current == entry, meter.matches(expected),
                   meter.lastFile == library.file(entry.track.id),
                   let request = meter.requested, let start = meter.started,
                   begin <= request, request <= start, start <= cursor else { throw LocalError.output }

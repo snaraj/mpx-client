@@ -101,6 +101,7 @@ async function trial(delayedFirst) {
     if (deck.media !== current || deck.current !== deck.entries[index] ||
         deck.phase !== (expected ? 'playing' : 'paused')) throw Error('wrong end state');
     action.confirmed = elapsed();
+    if (action.confirmed > 2500) throw Error('PCM deadline');
   }
 
   try {
@@ -143,6 +144,8 @@ async function main() {
     return;
   }
   assert.equal(process.argv.length, 2, 'usage: node docs/playback-trial.cjs [--fixtures NEW_DIRECTORY]');
+  const {createHash} = require('node:crypto');
+  const trialSHA256 = createHash('sha256').update(fs.readFileSync(__filename)).digest('hex');
   const {chromium} = require('playwright');
   const browser = await chromium.launch({chromiumSandbox: true,
     args: ['--mute-audio', '--disable-background-networking', '--autoplay-policy=no-user-gesture-required']});
@@ -163,7 +166,7 @@ async function main() {
       await chooser.setFiles(files);
       await page.waitForFunction(() => tracks.length === 2, null, {timeout: 5000});
       const result = await page.evaluate(trial, i % 2 === 0);
-      console.log(JSON.stringify({trial: i, browser: browser.version(), unexpected, ...result}));
+      console.log(JSON.stringify({trial: i, trialSHA256, browser: browser.version(), unexpected, ...result}));
       await page.close();
       assert(!unexpected && !result.failure, result.failure || 'page error or external request');
       const next = result.rows.filter(row => row.name === 'next');
