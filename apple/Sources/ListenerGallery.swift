@@ -1046,12 +1046,15 @@ struct ListenerShelf: View {
             WizardButton(icon: icon, connected: player.connected) { showingOptions = true }
             if searching && !expanded {
                 TextField(regex ? "Pattern" : "Search music", text: $draft,
-                          prompt: Text(regex ? "Pattern" : "Search music").foregroundColor(mist))
+                          prompt: Text(regex ? "Pattern" : "Search").foregroundColor(mist))
                     .textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
                     .submitLabel(.search).onSubmit {
                         if localSearch || regex { focused = false } else { submit(draft) }
                     }
                     .accessibilityLabel(regex ? "Search by regular expression" : "Search music")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .onTapGesture { focused = true }
                     .accessibilityIdentifier("listener.query")
                 Button {
                     pending = nil
