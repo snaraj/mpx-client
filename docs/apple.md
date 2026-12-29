@@ -103,8 +103,9 @@ listener supports [the timing extension](https://github.com/snaraj/mpx/issues/20
 and uses `--timing`. Older servers can end the session if they receive
 this request. Standard offline builds have no listening grant.
 
-1. Open the connected library. Turn on **Developer mode**. Open **Diagnostics** and choose
-   **Time next server read…**. Confirm **Confirm support and request once**.
+1. Open the connected library. Turn on **Developer mode**. Choose
+   **Diagnostics → Time next server read…**, then select
+   **Confirm support and request once**.
 2. Within two minutes, select a recording in that connected library.
    The first range request during the format probe adds only
    `"diagnostics_v1":true`. There is no new connection or retry. To
