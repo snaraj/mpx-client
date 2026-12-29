@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- See how long a connected Apple selection waits for a page to load
+  or an earlier page to be checked before playback. A new choice during
+  loading marks the earlier wait as cancelled in Developer mode.
 - Let a Rust playback host confirm source frames from a clock that restarts
   at zero on each new visit. Late reports and cancellation from an earlier
   visit cannot change the replacement. Existing players are unchanged.

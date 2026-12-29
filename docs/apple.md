@@ -46,6 +46,9 @@ queries, device names or audio. Even relative times can reveal activity.
 | --- | --- |
 | output.route | The output disconnected or became unavailable |
 | catalog.changed or catalog.stale | The player saw a publication change or could no longer confirm a selection |
+| selection.accepted | The connected player accepted a visible row for playback |
+| selection.page | The selection waited for a page already loading |
+| selection.revisit | The player checked an earlier page before requesting playback |
 | stream.session | The listening session was unavailable. The reason may be unknown. |
 | stream.prepare or stream.probe | Selection or format checks for the connected recording |
 | range.first_fragment | The built-in transport took its first range fragment. “duration_ms” includes scheduling from request dispatch. See [one connected read](#time-one-connected-read) for optional detail. |
@@ -53,6 +56,15 @@ queries, device names or audio. Even relative times can reveal activity.
 | output.start | The engine started. The queue depth, when present, is in blocks. |
 | queue.empty before drain | The main actor observed no scheduled blocks left before the end. A pending refill may explain the wait. |
 | output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
+
+For a connected selection, follow one `op` from `selection.accepted`
+to `play.requested` and then `output.start`. Use the difference in
+`ms` between `pending` and `ok` for each page wait. These times start
+when the player accepts the selection and include local scheduling.
+They cannot prove network delay. If you choose again while a page
+loads, the previous wait ends as `cancelled`. Only the latest choice
+can continue. Starting or clearing capture partway through can leave
+the start of a wait unknown.
 
 If you cancel while the player checks a selection, the report marks
 preparation or the format probe and the end of that attempt as

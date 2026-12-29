@@ -361,6 +361,93 @@ enum ListenerStreamTests {
         print("Listener output rejected denied scheduling and startup, then stopped on retirement.")
     }
 
+    private static func selectionEvents() async throws {
+        let journal = PlaybackJournal.shared
+        defer { journal.disable() }
+        enum Scenario: CaseIterable {
+            case finish, cancelPage, cancelRevisit, retire, replace, clearPage, clearRevisit, late, off
+        }
+        for scenario in Scenario.allCases {
+            journal.disable()
+            let channel = try StreamScript(19, holdPage: true, revisit: true)
+            let output = StreamOutput()
+            let player = ListenerPlayer(output: output)
+            await player.connect(channel, label: "Private Marker")
+            let page = player.page!, key = player.generation
+            if scenario != .off && scenario != .late { journal.start() }
+            let task = Task { await player.load(.next(page), source: key, displayed: page.id) }
+            try await waitUntil { channel.requestCount == 4 }
+            var admitted = 0
+            await player.chooseVisible(page.rows[0].id, source: UUID()) { admitted += 1 }
+            for index in [0, 6] {
+                await player.chooseVisible(page.rows[index].id, source: key) { admitted += 1 }
+            }
+            precondition(admitted == 2 && output.starts.isEmpty)
+            if let report = journal.snapshot() {
+                let taps = report.records.filter { $0.stage == .selection }
+                precondition(taps.count == 2 && taps[0].op != taps[1].op)
+                let first = report.records.filter { $0.op == taps[0].op }
+                precondition(first.map(\.stage) == [.selection, .pageWait, .pageWait])
+                precondition(first.map(\.result) == [.ok, .pending, .cancelled])
+                precondition(report.records.last?.stage == .pageWait && report.records.last?.result == .pending)
+            }
+            if scenario == .cancelPage {
+                task.cancel()
+            } else {
+                if scenario == .finish { try await Task.sleep(for: .milliseconds(12)) }
+                if scenario == .clearPage { journal.clear() }
+                if scenario == .late { journal.start() }
+                channel.release.signal()
+                try await waitUntil { channel.requestCount == 5 }
+                // The current revisit cannot be replaced or counted as another tap.
+                await player.chooseVisible(page.rows[1].id, source: key) { admitted += 1 }
+                precondition(admitted == 2 && output.starts.isEmpty)
+                switch scenario {
+                case .cancelRevisit: task.cancel()
+                case .retire: channel.cancel()
+                case .replace: await player.connect(try StreamScript(20), label: "Replacement")
+                default:
+                    if scenario == .finish { try await Task.sleep(for: .milliseconds(12)) }
+                    if scenario == .clearRevisit { journal.clear() }
+                    channel.release.signal()
+                }
+            }
+            await task.value
+            defer { player.stop() }
+            guard let report = journal.snapshot() else {
+                precondition(scenario == .off && output.starts == [0])
+                continue
+            }
+            let records = report.records.filter { $0.stage != .catalog }
+            let text = report.jsonLines()
+            precondition(!text.contains("Private Marker") && !text.contains(page.rows[6].id.uuidString))
+            switch scenario {
+            case .cancelPage, .cancelRevisit, .replace, .retire:
+                let stage: PlaybackStage = scenario == .cancelPage ? .pageWait : .revisit
+                precondition(records.last?.stage == stage && output.starts.isEmpty)
+                precondition(records.last?.result == (scenario == .retire ? .failed : .cancelled))
+                precondition(records.contains { $0.result.failed } == (scenario == .retire))
+                precondition(!records.contains { $0.stage == .play })
+            default:
+                precondition(output.starts == [0] && channel.offsets == [0] && channel.requestCount == 7)
+                let start = records.last!
+                let rows = records.filter { $0.op == start.op }
+                precondition(start.stage == .start && rows.filter { $0.stage == .play }.count == 1)
+                let prior = rows.prefix { $0.stage != .play }
+                if scenario == .finish {
+                    precondition(prior.map(\.stage) == [.selection, .pageWait, .pageWait, .revisit, .revisit])
+                    precondition(prior.map(\.result) == [.ok, .pending, .ok, .pending, .ok])
+                    precondition(rows[2].elapsed(from: rows[1].time) >= 12 && rows[4].elapsed(from: rows[3].time) >= 12)
+                    precondition(records.count == rows.count + 3)
+                } else {
+                    precondition(prior.map(\.stage) == (scenario == .clearRevisit ? [] : [.revisit, .revisit]))
+                    precondition(rows.count == records.count && rows.allSatisfy { $0.duration == nil })
+                }
+            }
+        }
+        print("PASS selection waits, replacement, cancellation, retirement and fresh capture")
+    }
+
     private static func selectionCancellation() async throws {
         // A task cancelled before admission must leave the page usable.
         let output = StreamOutput()
@@ -1121,6 +1208,7 @@ enum ListenerStreamTests {
         try await flacBlocks()
         try await flacIntegration()
         try await selectionCancellation()
+        try await selectionEvents()
         let output = StreamOutput()
         let player = ListenerPlayer(output: output)
         // Hold the second page across a double tap, cancellation or

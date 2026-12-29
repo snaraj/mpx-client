@@ -121,6 +121,7 @@ enum DiagnosticsTests {
         precondition(second.timing(for: two, source: source) != nil)
         first.add(two, .read, .failed)
         second.add(one, .engine, .failed)
+        precondition(first.step(.revisit, after: two) == nil && second.step(.play, after: one) == nil)
         precondition(!first.current(second.snapshot()!) && !second.current(first.snapshot()!))
         precondition(first.snapshot()!.records.count == 1 && second.snapshot()!.records.count == 1)
         first.revokeLive()
