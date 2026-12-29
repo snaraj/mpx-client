@@ -54,6 +54,11 @@ queries, device names or audio. Even relative times can reveal activity.
 | queue.empty before drain | The main actor observed no scheduled blocks left before the end. A pending refill may explain the wait. |
 | output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
 
+If you cancel while the player checks a selection, the report marks
+preparation or the format probe and the end of that attempt as
+`cancelled`. The connection still ends. A damaged reply or an unexpected
+retirement can instead record a failure.
+
 ## Share live events on a Mac
 
 The native Mac app can send **new events only** to one local reader.
@@ -125,14 +130,32 @@ this request. Standard offline builds have no listening grant.
 | `client_us` | From accepting the first receive callback under the channel lock to the reader taking that fragment |
 | `residual_us` | The remainder, including transit, server writes, queue scheduling and callback lock acquisition |
 
+In **Preview report**, the JSON Lines for a timed read can include
+two more local measurements. Use them on the same row as the wait.
+
+- `handoff_us` measures entry to the first receive callback through
+  acceptance under the channel lock. It includes local checking and
+  scheduling. It is **part of** `residual_us` on a paired read. Subtract
+  it once to narrow the unexplained time. The difference can include
+  network transit, server writes and dispatch to the callback.
+- `frame_tail_us` measures time **after** first pickup until the
+  complete frame is ready for trailer processing. It includes copying,
+  later fragments and local assembly. Add it to `wait_us` for elapsed
+  time to that point. The row appears when the format probe finishes,
+  so its report timestamp can be later still.
+
+A missing measurement is unknown. The two local intervals require
+no additional request and may be available without a server duration.
+
 For example, a 48,250 µs wait with 45,210 µs on the server and 232 µs
-between the callback and reader leaves 2,808 µs. A long remainder alone
+between acceptance and reader pickup leaves 2,808 µs. If the handoff
+took 2,000 µs, only 808 µs remain unexplained. A long remainder alone
 cannot prove a network fault. The server's report is advisory. The
 client never subtracts wall clocks or joins by personal identifiers.
 
 Only a successfully validated probe can pair a reply with its request.
 An ordinary reply yields `timing: absent`. A reported duration longer
-than the callback wait yields `timing: inconsistent`. Neither provides
+than the time to callback entry yields `timing: inconsistent`. Neither provides
 a residual. An untimed or failed probe can still show `duration_ms`.
 Without a first fragment there is no measurement. These controls grant
 no additional access to the server or the local library.
