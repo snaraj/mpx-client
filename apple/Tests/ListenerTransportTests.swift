@@ -56,6 +56,7 @@ enum ListenerTransportTests {
         precondition(admit(.search, query, 1048576)?.seconds == 30)
         precondition(admit(.search, detail, 1048576)?.seconds == 125)
         precondition(admit(bound, audio, 776)?.payload == 256)
+        rangeTiming(bound, Data((audio + "\n").utf8), admit(bound, audio, 776)!)
         precondition(admit(bound, audio, 775) == nil && admit(bound, detail, 1048576) == nil)
         precondition(admit(.search, audio, 776) == nil && admit(.state, probe, 65536) == nil)
         precondition(admit(.capabilities, state, 65536) == nil)
@@ -81,6 +82,71 @@ enum ListenerTransportTests {
             precondition(parser.state == (accepted ? .awaitingSession : .rejected))
         }
         print("PASS exact listening scopes, command order, shape, limits and exclusive deadlines")
+    }
+
+    private static func rangeTiming(_ step: ListenerRequest.Step, _ message: Data, _ operation: ListenerRequest) {
+        let now = ContinuousClock.now
+        let frame = Data(repeating: 10, count: 264)
+        let success = #""ok":true,"result":{}}"# + "\n"
+        let original = frame + Data(("{"+success).utf8)
+        func reply(_ number: String) -> Data {
+            frame + Data((#"{"diagnostics_v1":{"server_us":\#(number)},"# + success).utf8)
+        }
+        let ended = RangePermission(end: now)
+        precondition(!ended.claim(at: now))
+        let cancelled = RangePermission(end: now + .seconds(5))
+        cancelled.revoke()
+        var inactive = ListenerRangeTiming()
+        inactive.arm(cancelled)
+        precondition(inactive.sending(message, operation, at: now) == message)
+        let permission = RangePermission(end: now + .seconds(5))
+        var timing = ListenerRangeTiming()
+        timing.arm(permission)
+        let outgoing = timing.sending(message, operation, at: now)
+        precondition(outgoing.starts(with: #"{"diagnostics_v1":true,"#.utf8))
+        precondition(ListenerRequest(outgoing, limit: 776, session: 2, step: step) == nil)
+        precondition(timing.sending(message, operation, at: now) == message && !permission.claim(at: now))
+        timing.receiveReady(at: now + .microseconds(40_010))
+        timing.received(at: now + .microseconds(40_050))
+        timing.received(at: now + .seconds(2))
+        var valid = reply("40000")
+        timing.normalize(&valid, payload: 256)
+        precondition(valid == original)
+        let sampled = timing.sample(accepted: true)!
+        precondition(sampled.milliseconds == 40 && sampled.split!.wait == 40_050 && sampled.split!.server == 40_000)
+        precondition(timing.sample(accepted: false)!.split == nil)
+        precondition(sampled.split!.fields.contains(#""client_us":40"#))
+        precondition(sampled.split!.fields.contains(#""residual_us":10"#))
+        for bad in ["00", "-3", "+3", " 3", "3.1", "1e3", "30000001", "9999999999", "true", #"1,"x":2"#] {
+            var bytes = reply(bad)
+            timing.normalize(&bytes, payload: 256)
+            precondition(bytes == reply(bad))
+        }
+        var extra = reply("55")
+        extra.append(0)
+        timing.normalize(&extra, payload: 256)
+        precondition(extra != original) // never erase surplus bytes
+        for allowed in [false, true] {
+            var clock = ListenerRangeTiming()
+            clock.arm(allowed ? RangePermission(end: now + .seconds(1)) : nil)
+            let request = clock.sending(message, operation, at: now)
+            precondition((request != message) == allowed)
+            clock.receiveReady(at: now + .microseconds(18))
+            clock.received(at: now + .microseconds(20))
+            var unmodified = original
+            clock.normalize(&unmodified, payload: 256)
+            precondition(unmodified == original)
+            let split = clock.sample(accepted: true)!.split
+            precondition(allowed ? split!.fields.contains("absent") : split == nil)
+            var timed = reply("30000000")
+            clock.normalize(&timed, payload: 256)
+            precondition((timed == original) == allowed)
+            if allowed {
+                let fields = clock.sample(accepted: true)!.split!.fields
+                precondition(fields.contains("inconsistent") && !fields.contains("residual_us"))
+            }
+        }
+        print("PASS single authorized timing, ordinary and malformed replies, paired and inconsistent waits")
     }
 
     private struct Evidence: ListeningChallenge {

@@ -265,6 +265,38 @@ Run `cargo test --locked --offline --test framing --test stream` for
 split, limit and reader isolation checks. Compare the framing cost to
 plain copies with `cargo run --release --locked --offline --example framing`.
 
+### Optional timing on a selected range
+
+Only the built-in Apple listener can ask an explicitly confirmed,
+compatible server to [time one range](apple.md#time-one-connected-read).
+The listener validates the usual six fields and grant before adding
+`"diagnostics_v1":true` to the first `read_binary` request for that
+selection. An ordinary caller cannot inject this field. Keep a single
+request outstanding. Never reuse permission on another connection.
+
+The MPX1 header, payload and 512-byte trailer limit stay unchanged.
+A successful timing reply begins its trailer with the following
+canonical bytes, where 45210 is an example.
+
+```text
+{"diagnostics_v1":{"server_us":45210},"ok":true,"result":{
+```
+
+Only the requested exchange can consume that exact extra member.
+Accept unsigned decimal integers from zero to 30,000,000 with no
+leading zeroes. The interval covers handling inside the selected
+listener before it writes the response. Ignore no other fields.
+Pass every remaining byte to the existing Rust range check, including
+the header and complete canonical trailer. A malformed extension,
+unexpected extension or mismatched binding fails that check. An
+ordinary response remains valid and gives no server time.
+
+Pair only after successful probe validation. No tracking token,
+additional request, clock synchronization or retry is involved.
+A server interval longer than the observed wait to first callback
+is inconsistent. See [the operator contract](https://github.com/snaraj/mpx/issues/201)
+for the separate server switch.
+
 ## Listener work still open
 
 [MPX #37](https://github.com/snaraj/mpx/issues/37) owns the authenticated

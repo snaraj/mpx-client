@@ -22,8 +22,13 @@ struct DiagnosticsSettings: View {
                 if $0 { journal.start(inProgress: playing); show = true }
                 else { journal.disable() }
             })).font(.headline).tint(citrus).accessibilityIdentifier("diagnostics.toggle")
-            Text("Keep playback events in memory for up to 5 minutes. Recording stops after 15 minutes. Turning this off clears events. Nothing is sent.")
+            Text("Keep playback events in memory for up to 5 minutes. Recording stops after 15 minutes. Turning this off clears events. Sharing and server timing require separate permission.")
                 .font(.callout).foregroundStyle(paper.opacity(0.8)).fixedSize(horizontal: false, vertical: true)
+            #if os(macOS)
+            if journal.live.state == .sharing {
+                Button("Stop sharing") { journal.revokeLive() }.buttonStyle(.bordered)
+            }
+            #endif
             if journal.mode != .off {
                 Button { show = true } label: {
                     Label(journal.mode == .recording ? "Diagnostics · Recording" : "Diagnostics · Stopped",
@@ -35,9 +40,9 @@ struct DiagnosticsSettings: View {
 }
 
 struct DiagnosticsView: View {
-    private let journal = PlaybackJournal.shared
+    private let journal: PlaybackJournal
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var report = PlaybackJournal.shared.snapshot()
+    @ViewState private var report: PlaybackReport?
     @ViewState private var query = ""
     @ViewState private var selected = -1
     @ViewState private var failures = false
@@ -46,6 +51,17 @@ struct DiagnosticsView: View {
     @ViewState private var message = ""
     @ViewState private var exporting = false
     @ViewState private var remaining = 0
+    @ViewState private var confirmTiming = false
+    @ViewState private var pendingSource: UUID?
+    @ViewState private var approvalEpoch: UInt64?
+    #if os(macOS)
+    @ViewState private var confirmSharing = false
+    #endif
+
+    init(journal: PlaybackJournal = .shared) {
+        self.journal = journal
+        _report = ViewState(initialValue: journal.snapshot())
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -95,6 +111,47 @@ struct DiagnosticsView: View {
         message = ""
     }
 
+    @ViewBuilder private var permissions: some View {
+        #if os(macOS)
+        switch journal.live.state {
+        case .ready:
+            Button("Share live events…") { approvalEpoch = journal.epoch; confirmSharing = true }
+                .alert("Trust the local reader?", isPresented: $confirmSharing) {
+                    Button("Share for 2 minutes") { if approvalEpoch == journal.epoch { journal.grantLive() } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("The program attached at launch can keep or forward new events for all attempts, including relative times. Only allow a reader you opened and trust. Stop sharing at any time here.")
+                }
+        case .sharing:
+            Text("Sharing new events · \(journal.live.dropped) skipped")
+                .font(.headline).foregroundStyle(citrus)
+            Button("Stop sharing") { journal.revokeLive() }
+        case .ended:
+            Text("Live sharing ended · \(journal.live.dropped) skipped. Start a new reader to share again.")
+        case .unavailable: EmptyView()
+        }
+        #endif
+        if journal.permission != nil {
+            Button("Cancel server timing") { journal.cancelTiming() }
+        } else if let source = journal.timingSource {
+            Button("Time next server read…") {
+                approvalEpoch = journal.epoch
+                pendingSource = source
+                confirmTiming = true
+            }
+                .alert("Does this server support timing?", isPresented: $confirmTiming) {
+                    Button("Confirm support and request once") {
+                        if let pendingSource, approvalEpoch == journal.epoch {
+                            journal.allowTiming(for: pendingSource)
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("For 2 minutes, the next Play on this connection can ask for server time on its first range. Older servers may end playback. The remaining wait includes transit and scheduling.")
+                }
+        }
+    }
+
     @ViewBuilder private func liveView(_ report: PlaybackReport) -> some View {
         let latest = report.records.last?.op ?? 0
         let op = selected == -1 ? latest : selected
@@ -107,6 +164,7 @@ struct DiagnosticsView: View {
             if active { Button("Stop") { journal.stop(); refresh() } }
             Button("Clear") { journal.clear(); refresh() }
         }.buttonStyle(.bordered)
+        if active { permissions.buttonStyle(.bordered) }
         if options.isEmpty {
             Text(active ? "Press Play, then return here to inspect the attempt." : "No events left.")
         } else {
@@ -150,6 +208,11 @@ struct DiagnosticsView: View {
     }
 
     @ViewBuilder private func previewView(_ selection: PlaybackReport) -> some View {
+        #if os(macOS)
+        if journal.live.state == .sharing {
+            Button("Stop sharing") { journal.revokeLive() }.buttonStyle(.bordered)
+        }
+        #endif
         Text("Report preview").font(.headline).foregroundStyle(citrus)
         Text("Relative times can reveal activity. Your clipboard may sync. Anyone with the report can keep a copy.")
         Button("Copy events") {

@@ -56,6 +56,9 @@ final class ListenerPlayer {
             }
         }
         await load(.search(""), source: key, displayed: nil)
+        if generation == key, phase == .results, source.profile == .listening, source is any TimedListenerChannel {
+            PlaybackJournal.shared.offerTiming(for: key)
+        }
     }
 
     private func recordIssue(_ error: Error) {
@@ -174,14 +177,23 @@ final class ListenerPlayer {
                 attempt?.record(.prepare)
                 stage = .probe
                 attempt?.record(stage, .pending)
-                let measure = attempt == nil ? nil : source as? ListenerTransport
-                measure?.measureFirstRange()
+                let journal = PlaybackJournal.shared
+                let measure = attempt == nil || source.profile != .listening ? nil : source as? any TimedListenerChannel
+                let permission = measure == nil ? nil : attempt.flatMap { journal.timing(for: $0, source: key) }
+                measure?.measureFirstRange(permission)
+                var accepted = false
                 defer {
-                    if let wait = measure?.finishMeasurement(), generation == key, let attempt {
-                        PlaybackJournal.shared.add(attempt, .firstByte, .ok, duration: wait)
+                    let sample = measure?.finishMeasurement(accepted: accepted)
+                    let paired = permission != nil && journal.permission === permission
+                    journal.withdrawTiming(for: key)
+                    if let sample, generation == key, let attempt {
+                        journal.add(attempt, .firstByte, .ok, duration: sample.milliseconds,
+                                    split: paired ? sample.split : nil)
                     }
                 }
-                return try await recording.open()
+                let opened = try await recording.open()
+                accepted = true
+                return opened
             } onCancel: { source.cancel() }
             guard generation == key else { return }
             guard stream.recording.active, !Task.isCancelled else { stop(.failed); return }
@@ -273,6 +285,7 @@ final class ListenerPlayer {
         attempt = nil
         let old = channel
         let playing = active
+        PlaybackJournal.shared.withdrawTiming(for: generation)
         generation = UUID()
         playback = UUID()
         #if os(iOS)

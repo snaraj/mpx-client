@@ -48,11 +48,94 @@ queries, device names or audio. Even relative times can reveal activity.
 | catalog.changed or catalog.stale | The player saw a publication change or could no longer confirm a selection |
 | stream.session | The listening session was unavailable. The reason may be unknown. |
 | stream.prepare or stream.probe | Selection or format checks for the connected recording |
-| range.first_fragment | The built-in transport took its first range fragment. “duration_ms” includes scheduling from request dispatch. Server time is unknown. |
+| range.first_fragment | The built-in transport took its first range fragment. “duration_ms” includes scheduling from request dispatch. See [one connected read](#time-one-connected-read) for optional detail. |
 | decode.first_pcm | The decoder supplied samples |
 | output.start | The engine started. The queue depth, when present, is in blocks. |
 | queue.empty before drain | The main actor observed no scheduled blocks left before the end. A pending refill may explain the wait. |
 | output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
+
+## Share live events on a Mac
+
+The native Mac app can send **new events only** to one local reader.
+Capture and sharing start off. An app opened normally has no reader.
+A person or AI tool can keep or forward what you give it. Choose a
+trusted offline reader and synthetic media for a first trial.
+
+1. Close any other instance of this Mac player. After building it, run
+   the following in the checkout. The standard macOS `cat` program
+   shows each JSON line in your terminal. Substitute your own trusted
+   local reader for `/bin/cat` if it accepts JSON Lines on standard input.
+
+   ```sh
+   target/apple/MPX --diagnostics-fd=3 3>&1 >/dev/null | /bin/cat
+   ```
+
+2. In the running app, open **Settings → Developer mode**. Choose
+   **Share live events…** and confirm **Share for 2 minutes**. You can
+   start sharing during playback. The reader receives future events for
+   all attempts, regardless of your search or report filter.
+3. Press **Play** and **Pause**. Look for `live.begin`, the playback
+   stages and `play.paused`. **Stop sharing** closes the pipe and keeps
+   your local report. **Stop**, **Clear**, switching off Developer mode
+   and expiry also end sharing. To share again, start a fresh process.
+   Revocation cannot erase data already sent or buffered in the pipe.
+
+The shell gives the player a dedicated write end of an anonymous pipe.
+The player accepts one decimal descriptor numbered 3 or higher. It
+rejects regular files, terminals, sockets and named FIFOs. The reader
+cannot issue commands through this channel. No listener, file, account,
+server, network connection or automatic upload is required.
+
+Each live line is at most 512 bytes. `seq` and `op` start fresh for this
+reader, and `ms` starts at consent. The stream uses the same fixed event
+and result codes as snapshots. Repeated events may be combined. The
+writer admits at most 32 event writes per second of the grant. It skips
+rows above that limit or when the pipe fills. It ends the grant before
+mapping a 513th distinct attempt. Check `writer_dropped` and sequence
+gaps. A missing `live.end` means the reader cannot establish the end of
+the capture. A blocked or closed reader never holds up audio.
+
+## Time one connected read
+
+The built-in Apple listener can request timing on one authorized range.
+First confirm with your operator that the selected or published MPX
+listener supports [the timing extension](https://github.com/snaraj/mpx/issues/201)
+and uses `--timing`. Older servers can end the session if they receive
+this request. Standard offline builds have no listening grant.
+
+1. Open the connected library. Turn on **Developer mode**. Choose
+   **Diagnostics → Time next server read…**, then select
+   **Confirm support and request once**.
+2. Within two minutes, select a recording in that connected library.
+   The first range request during the format probe adds only
+   `"diagnostics_v1":true`. There is no new connection or retry. To
+   change servers, confirm support again. Switching connections cancels
+   any unused request. To withdraw permission, choose **Cancel server timing**,
+   **Clear** or **Stop**, or switch off Developer mode. A request already
+   dispatched may still reach the server.
+3. Inspect `range.first_fragment` in the report. For a paired result,
+   combine the following intervals from **one row**. All are integer
+   microseconds. The interval before range dispatch, later buffering,
+   decoding and output lie outside this measurement.
+
+| Field | Meaning |
+| --- | --- |
+| `wait_us` | From client dispatch until the protocol reader took the first fragment |
+| `server_us` | The server's reported handling interval before writing the successful reply |
+| `client_us` | From accepting the first receive callback under the channel lock to the reader taking that fragment |
+| `residual_us` | The remainder, including transit, server writes, queue scheduling and callback lock acquisition |
+
+For example, a 48,250 µs wait with 45,210 µs on the server and 232 µs
+between the callback and reader leaves 2,808 µs. A long remainder alone
+cannot prove a network fault. The server's report is advisory. The
+client never subtracts wall clocks or joins by personal identifiers.
+
+Only a successfully validated probe can pair a reply with its request.
+An ordinary reply yields `timing: absent`. A reported duration longer
+than the callback wait yields `timing: inconsistent`. Neither provides
+a residual. An untimed or failed probe can still show `duration_ms`.
+Without a first fragment there is no measurement. These controls grant
+no additional access to the server or the local library.
 
 ## Listener audio formats
 
@@ -472,6 +555,28 @@ apple/build test
 apple/build test --preview
 target/apple/native-test --output
 ```
+
+For a reproducible silent comparison, run the following from the
+checkout after `apple/build test --build`. Repeat in reverse order and
+keep runs separate from other benchmarks.
+
+```sh
+for mode in off local live blocked
+do
+    target/apple/native-test --diagnostics-workload "$mode"
+done
+```
+
+Each process connects to 32 synthetic libraries, selects and decodes
+the same four-second stereo WAV through the range reader, checks both
+channels, and pauses. Half-second starts accelerate the workload.
+`sample` prints the cycle, microseconds from selection to first decoded
+block and process peak resident bytes. `complete` prints decoded frames,
+elapsed and CPU microseconds, lines drained and events dropped by the
+live writer. The blocked trial fills a test pipe before the first selection. Compare
+per-run medians, tails and counts. These trials use an output double.
+They cannot qualify speaker output, a physical route, network quality
+or long-term memory growth.
 
 The default test uses isolated synthetic files and exercises 16/24-bit PCM
 conversion, seek, copy isolation, rejected inputs, duplicate selection,
