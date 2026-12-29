@@ -115,7 +115,7 @@ function syncSeek() {
     };
 }
 
-function transport() {
+function transport(first = 0, end = $("entries").children.length) {
     syncSeek();
     const item = deck.current || deck.entries[0];
     document.querySelector("footer").hidden = !item;
@@ -132,7 +132,9 @@ function transport() {
     toggle.title = deck.active ? "Pause" : "Play";
     toggle.setAttribute("aria-label", toggle.title);
     $("skip").disabled = !deck.current;
-    for (const [i, row] of [...$("entries").children].entries()) {
+    const rows = $("entries").children;
+    for (let i = first; i < end; i++) {
+        const row = rows[i];
         const selected = deck.entries[i] === deck.current;
         row.setAttribute("aria-current", String(selected));
         row.querySelector(".remove").disabled = selected;
@@ -155,38 +157,55 @@ function updateQueue() {
     const entries = $("entries");
     entries.replaceChildren();
     $("noQueue").hidden = deck.entries.length > 0;
-    if (showingQueue) deck.entries.forEach((entry, i) => {
-        const row = element("li");
-        row.className = "row";
-        const {track} = entry;
-        const button = element("button");
-        button.className = "description";
-        button.append(cover(track), label(track, info(track)));
-        const what = "entry " + (i + 1) + ", " + track.title;
-        button.setAttribute("aria-label", "Play " + what + " from the beginning");
-        button.onclick = () => deck.select(entry);
-        const tools = element("div");
-        tools.className = "buttons";
-        function edit(action) {
-            if (action === "remove") deck.remove(entry);
-            else deck.move(entry, action === "up" ? -1 : 1);
-            updateQueue();
-            const target = action === "remove" ? Math.min(i, deck.entries.length - 1) : deck.entries.indexOf(entry);
-            const after = entries.children[target];
-            if (!after) $("queueTab").focus();
-            else (after.querySelector("." + action + ":enabled") || after.querySelector("button")).focus();
-        }
-        for (const action of ["up", "down", "remove"]) {
-            const title = action === "remove" ? "Remove " + what : "Move " + what + " " + action;
-            const tool = control(action, title, () => edit(action));
-            tool.classList.add(action);
-            tool.disabled = action === "up" ? i === 0 : action === "down" && i === deck.entries.length - 1;
-            tools.append(tool);
-        }
-        row.append(button, tools);
-        entries.append(row);
-    });
+    if (showingQueue) entries.append(...deck.entries.map(queueRow));
     transport();
+}
+
+function queueRow(entry, i) {
+    const row = element("li");
+    row.className = "row";
+    const {track} = entry;
+    const button = element("button");
+    button.className = "description";
+    button.append(cover(track), label(track, info(track)));
+    const what = "entry " + (i + 1) + ", " + track.title;
+    button.setAttribute("aria-label", "Play " + what + " from the beginning");
+    button.onclick = () => deck.select(entry);
+    const tools = element("div");
+    tools.className = "buttons";
+    function edit(action) {
+        const rows = $("entries").children;
+        if (rows[i] !== row) return;
+        let target;
+        if (action === "remove") {
+            deck.remove(entry);
+            updateQueue();
+            target = Math.min(i, deck.entries.length - 1);
+        } else {
+            // Only these positions change. Rebuild both so labels, handlers
+            // and disabled controls follow the new occurrence at each index.
+            const delta = action === "up" ? -1 : 1;
+            target = i + delta;
+            deck.move(entry, delta);
+            const first = Math.min(i, target);
+            for (let j = first; j < first + 2; j++) {
+                rows[j].replaceWith(queueRow(deck.entries[j], j));
+            }
+            transport(first, first + 2);
+        }
+        const after = rows[target];
+        if (!after) $("queueTab").focus();
+        else (after.querySelector("." + action + ":enabled") || after.querySelector("button")).focus();
+    }
+    for (const action of ["up", "down", "remove"]) {
+        const title = action === "remove" ? "Remove " + what : "Move " + what + " " + action;
+        const tool = control(action, title, () => edit(action));
+        tool.classList.add(action);
+        tool.disabled = action === "up" ? i === 0 : action === "down" && i === deck.entries.length - 1;
+        tools.append(tool);
+    }
+    row.append(button, tools);
+    return row;
 }
 
 function browse(view, name = null) {

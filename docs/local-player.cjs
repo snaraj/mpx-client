@@ -64,6 +64,26 @@ async function capture() {
     assert.equal(await page.locator('#elapsed').innerText(), '0:01');
     assert.equal(await page.locator('#title').innerText(), 'Folded Map');
     const png = await page.screenshot({animations:'disabled'});
+    await page.getByRole('button', {name: /^Queue Folded Map/}).click();
+    await page.locator('#queueTab').click();
+    const rows = page.locator('#entries li');
+    const untouched = await rows.last().elementHandle();
+    for (const [from, to, direction] of [[0, 1, 'down'], [1, 2, 'down'], [2, 1, 'up']]) {
+      await rows.nth(from).locator('.' + direction).click();
+      assert(await untouched.evaluate(node => node === document.querySelector('#entries').lastElementChild),
+        'Moving one entry rebuilt an unrelated row');
+      const current = rows.nth(to);
+      assert.equal(await current.getAttribute('aria-current'), 'true');
+      assert(await current.locator('.remove').isDisabled());
+      assert(await current.locator('.' + direction).evaluate(node => node === document.activeElement));
+      assert.equal(await current.locator('.description').getAttribute('aria-label'),
+        'Play entry ' + (to + 1) + ', Folded Map from the beginning');
+      assert.equal(await page.locator('#state').innerText(), 'Paused · ' + (to + 1) + ' of 4');
+      assert.equal(await page.locator('#elapsed').innerText(), '0:01');
+    }
+    await rows.last().locator('.remove').click();
+    assert.equal(await page.locator('#state').innerText(), 'Paused · 2 of 3');
+    assert(await rows.last().locator('.down').isDisabled());
     await page.reload();
     assert.equal(await page.locator('#count').innerText(), '0');
     assert.deepEqual(problems, []);

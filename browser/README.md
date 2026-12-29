@@ -79,7 +79,10 @@ refresh. Confirm the refreshed library is empty and the originals unchanged.
 On every interface change, run `node docs/local-player.cjs` from the
 repository root with local Playwright and Chromium. It opens six silent
 WAVs, plays **Folded Map**, queues **Cut Glass** and **Ebb Tide**, pauses
-at one second and checks that reloading clears the queue.
+at one second and captures the player. It then queues a second copy,
+moves the paused entry in both directions and removes the extra copy.
+It checks focus, playback position and that unrelated rows stay in place.
+Reloading must clear the queue.
 
 Compare [the image](../docs/local-player.png) with the controls and
 [playback steps](../README.md#play-a-local-file). Update both in the same
