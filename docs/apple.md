@@ -53,6 +53,9 @@ queries, device names or audio. Even relative times can reveal activity.
 | --- | --- |
 | output.route | The output disconnected or became unavailable |
 | catalog.changed or catalog.stale | The player saw a publication change or could no longer confirm a selection |
+| selection.accepted | The connected player accepted a visible row for playback |
+| selection.page | The selection waited for a page already loading |
+| selection.revisit | The player checked an earlier page before requesting playback |
 | stream.session | The listening session was unavailable. The reason may be unknown. |
 | stream.prepare or stream.probe | Selection or format checks for the connected recording |
 | range.first_fragment | The built-in transport took its first range fragment. “duration_ms” includes scheduling from request dispatch. See [one connected read](#time-one-connected-read) for optional detail. |
@@ -62,10 +65,24 @@ queries, device names or audio. Even relative times can reveal activity.
 | render.progress | The first block completion observed for this attempt in this recording window |
 | output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
 
-If you cancel while the player checks a selection, the report marks
-preparation or the format probe and the end of that attempt as
-`cancelled`. The connection still ends. A damaged reply or an unexpected
-retirement can instead record a failure.
+For a connected selection, follow one `op` from `selection.accepted`
+to `play.requested` and then `output.start`. Use the difference in
+`ms` between `pending` and `ok` for each page wait. These times start
+when the player accepts the selection and include local scheduling.
+They cannot prove network delay. If you choose again while a page
+loads, the previous wait ends as `cancelled`. Only the latest choice
+can continue. Starting or clearing capture partway through can leave
+the start of a wait unknown.
+
+If the library changes during a check, the session may close before
+the catalog reports the change. Look for a later `catalog.changed` on
+the same `op`. A lost session alone does not establish the cause.
+
+If you cancel a page load or recheck, the report marks the current
+stage as `cancelled`. You may see no `play.requested` for that choice.
+Cancelling during preparation or the format probe marks both the stage
+and the end of the playback attempt as `cancelled`. The connection
+still ends. A damaged reply or unexpected disconnect can cause a failure.
 
 ## Share live events on a Mac
 

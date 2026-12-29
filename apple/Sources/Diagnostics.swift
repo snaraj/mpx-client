@@ -69,6 +69,7 @@ enum PlaybackStage: String, Sendable {
     case play = "play.requested", resume = "play.resume", seek = "play.seek"
     case pause = "play.paused", interrupted = "play.interrupted", end = "play.end"
     case route = "output.route", publication = "catalog.changed", stale = "catalog.stale"
+    case selection = "selection.accepted", pageWait = "selection.page", revisit = "selection.revisit"
     case catalog = "catalog.load", prepare = "stream.prepare", probe = "stream.probe"
     case firstByte = "range.first_fragment", session = "stream.session", open = "input.open", first = "decode.first_pcm"
     case refill = "input.refill", read = "input.read", admission = "output.admission"
@@ -132,6 +133,8 @@ struct PlaybackRecord: Identifiable, Sendable {
             case .publication: return "The library changed during the request."
             case .stale: return "The original library selection could not be confirmed."
             case .catalog: return "The library request failed."
+            case .pageWait: return "The next page could not load while a selection waited."
+            case .revisit: return "The player could not confirm the selection on the earlier page."
             case .prepare: return "The selected recording could not be prepared."
             case .probe: return "The player could not read or validate the stream format."
             case .session: return "The listening session became unavailable."
@@ -400,6 +403,16 @@ struct PlaybackReport: Sendable {
         guard mode == .recording, let store else { return nil }
         store.operations += 1
         return PlaybackAttempt(owner: owner, epoch: epoch, number: store.operations)
+    }
+
+    // A new phase may begin after Clear or after recording was enabled.
+    // In that case keep only this phase, with no earlier tap or elapsed time.
+    func step(_ stage: PlaybackStage, after previous: PlaybackAttempt?) -> PlaybackAttempt? {
+        guard let previous else { return begin(stage) }
+        guard previous.owner == owner else { return nil }
+        guard previous.epoch == epoch else { return begin(stage) }
+        add(previous, stage, .pending)
+        return mode == .recording ? previous : nil
     }
 
     func begin(_ stage: PlaybackStage = .play, _ result: PlaybackResult = .pending) -> PlaybackAttempt? {

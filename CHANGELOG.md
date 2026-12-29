@@ -7,6 +7,9 @@
   not replay earlier events. On a Mac, a live reader you approve receives
   future events for all attempts, including one already underway.
 
+- See how long a connected Apple selection waits for a page to load
+  or an earlier page to be checked before playback. A new choice during
+  loading marks the earlier wait as cancelled in Developer mode.
 - Connect separately approved pages to the Apple library. Show a complete
   page together and remove it when the visit ends. A picture-only approval
   adds no metadata labels. The listening profile remains unchanged.

@@ -26,17 +26,32 @@ final class ListenerPlayer: PlaybackCaptureTarget {
     @ObservationIgnored private var attempt: PlaybackAttempt?
     // The retirement callback can reach the main actor before the cancelled
     // task resumes. Mark the cause before cancelling only this task's source.
-    private struct SelectionTrace {
-        var stage = PlaybackStage.prepare
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
+    private struct SelectionTrace: Sendable {
+        private struct State {
+            var cancelled = false
+            var interrupted: PlaybackAttempt?
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State())
+        var stage: PlaybackStage
+        init(stage: PlaybackStage = .prepare) { self.stage = stage }
+        var cancelled: Bool { state.withLock { $0.cancelled } }
+        func cancel() { state.withLock { $0.cancelled = true } }
+        func retire(_ attempt: PlaybackAttempt) { state.withLock { $0.interrupted = attempt } }
+        var interrupted: PlaybackAttempt? { state.withLock { $0.cancelled ? nil : $0.interrupted } }
     }
     @ObservationIgnored private var selectionTrace: SelectionTrace?
+    @ObservationIgnored private var pageTrace: SelectionTrace?
 
     private func recordSelectionCancellation(_ explicit: Bool = false) {
         guard let trace = selectionTrace,
-              explicit || trace.cancelled.withLock({ $0 }) else { return }
+              explicit || trace.cancelled else { return }
         attempt?.record(trace.stage, .cancelled)
-        attempt?.record(.end, .cancelled)
+        if phase == .browsing {
+            pendingTap?.attempt?.record(.pageWait, .cancelled)
+            pendingTap = nil
+        } else {
+            attempt?.record(.end, .cancelled)
+        }
         attempt = nil
         selectionTrace = nil
     }
@@ -69,7 +84,10 @@ final class ListenerPlayer: PlaybackCaptureTarget {
             Task { @MainActor in
                 guard let self, self.generation == key else { return }
                 self.recordSelectionCancellation()
-                self.attempt?.record(.session, .unavailable)
+                if self.phase == .browsing, let attempt = self.pendingTap?.attempt ?? self.attempt {
+                    self.selectionTrace?.retire(attempt)
+                }
+                (self.pendingTap?.attempt ?? self.attempt)?.record(.session, .unavailable)
                 self.stop(.failed)
             }
         }
@@ -79,14 +97,32 @@ final class ListenerPlayer: PlaybackCaptureTarget {
         }
     }
 
-    private func recordIssue(_ error: Error) {
-        guard let attempt, let fault = error as? ListenerCatalogError else { return }
+    private func recordIssue(_ error: Error, on original: PlaybackAttempt? = nil) {
+        guard let attempt = original ?? pendingTap?.attempt ?? attempt,
+              let fault = error as? ListenerCatalogError else { return }
         switch fault {
         case .retired: attempt.record(.session, .unavailable)
         case .changed: attempt.record(.publication, .unavailable)
         case .stale: attempt.record(.stale, .unavailable)
         default: break
         }
+    }
+
+    private func pageFailed(_ error: Error, source key: UUID, trace: SelectionTrace?) {
+        if generation == key {
+            abandonPage(error)
+        } else if !Task.isCancelled, let original = trace?.interrupted,
+                  let fault = error as? ListenerCatalogError, fault == .changed || fault == .stale {
+            // The catalog retires first, then throws. Preserve that later
+            // explanation only for the interrupted operation and window.
+            recordIssue(fault, on: original)
+        }
+    }
+
+    private func abandonPage(_ error: Error? = nil) {
+        recordSelectionCancellation(Task.isCancelled || error is CancellationError)
+        if let error { recordIssue(error) }
+        stop(.failed)
     }
 
     func load(_ action: ListenerPageRequest, source key: UUID, displayed: UUID?) async {
@@ -100,6 +136,14 @@ final class ListenerPlayer: PlaybackCaptureTarget {
         }
         if case .next = action { appending = true } else { pages.removeAll() }
         attempt = PlaybackJournal.shared.begin(.catalog)
+        // A tap can join an append that started before capture. Every load
+        // has a fresh attempt during capture. Cancellation or retirement
+        // ends this connection, so its loads can reuse one marker.
+        if appending || attempt != nil {
+            if pageTrace == nil { pageTrace = SelectionTrace(stage: .catalog) }
+            selectionTrace = pageTrace
+        }
+        let cancellation = selectionTrace
         phase = .browsing
         page = nil
         do {
@@ -108,9 +152,13 @@ final class ListenerPlayer: PlaybackCaptureTarget {
                     let current = try catalog ?? ListenerCatalog(channel: source)
                     return (current, try current.load(action))
                 }
-            } onCancel: { source.cancel() }
+            } onCancel: {
+                cancellation?.cancel()
+                source.cancel()
+            }
             guard generation == key else { return }
-            guard source.active, !Task.isCancelled else { stop(.failed); return }
+            guard source.active, !Task.isCancelled else { abandonPage(); return }
+            selectionTrace = nil
             attempt?.record(.catalog)
             attempt = nil
             catalog = current
@@ -120,12 +168,12 @@ final class ListenerPlayer: PlaybackCaptureTarget {
             page = result
             phase = .results
             appending = false
-            if let id = pendingTap {
+            if let tap = pendingTap {
                 pendingTap = nil
-                await chooseVisible(id, source: key)
+                await chooseVisible(tap.id, source: key, replay: tap, accepted: {})
             }
         } catch {
-            if generation == key { recordIssue(error); stop(.failed) }
+            pageFailed(error, source: key, trace: cancellation)
         }
     }
 
@@ -147,55 +195,91 @@ final class ListenerPlayer: PlaybackCaptureTarget {
         return previews.prepare(source: source, page: page, rows: rows)
     }
 
-    private var pendingTap: UUID?
+    private struct PendingTap {
+        let id: UUID
+        let attempt: PlaybackAttempt?
+    }
+    private var pendingTap: PendingTap?
     private var appending = false
 
     // Update display state only for an accepted tap. While revisiting an
     // earlier page another tap cannot replace the in-flight selection.
     func chooseVisible(_ id: UUID, source key: UUID, accepted: () -> Void = {}) async {
+        await chooseVisible(id, source: key, replay: nil, accepted: accepted)
+    }
+
+    private func chooseVisible(_ id: UUID, source key: UUID, replay: PendingTap?, accepted: () -> Void) async {
         guard generation == key, !Task.isCancelled, let source = channel, let catalog,
               let index = pages.firstIndex(where: { $0.rows.contains { $0.id == id && $0.playable } }),
-              let offset = pages[index].rows.firstIndex(where: { $0.id == id }) else { return }
+              let offset = pages[index].rows.firstIndex(where: { $0.id == id }) else {
+            replay?.attempt?.record(.pageWait, .cancelled)
+            return
+        }
+        let journal = PlaybackJournal.shared
         if appending && phase == .browsing {
-            pendingTap = id
+            pendingTap?.attempt?.record(.pageWait, .cancelled)
+            let tap = journal.begin(.selection, .ok)
+            tap?.record(.pageWait, .pending)
+            pendingTap = PendingTap(id: id, attempt: tap)
             accepted()
             return
         }
         guard phase == .results, let current = page else { return }
-        accepted()
+        var trace: PlaybackAttempt?
+        if let replay {
+            trace = replay.attempt
+            trace?.record(.pageWait)
+        } else {
+            trace = journal.begin(.selection, .ok)
+            accepted()
+        }
         let target = pages[index]
         if target.id != current.id {
-            attempt = PlaybackJournal.shared.begin(.catalog)
+            attempt = journal.step(.revisit, after: trace)
+            selectionTrace = attempt.map { _ in SelectionTrace(stage: .revisit) }
+            let cancellation = selectionTrace
             phase = .browsing
             page = nil
             do {
                 let verified = try await withTaskCancellationHandler {
                     try await ListenerWorker().run { try catalog.revisit(target, from: current) }
-                } onCancel: { source.cancel() }
+                } onCancel: {
+                    cancellation?.cancel()
+                    source.cancel()
+                }
                 guard generation == key else { return }
-                guard source.active, !Task.isCancelled else { stop(.failed); return }
+                guard source.active, !Task.isCancelled else { abandonPage(); return }
                 // Keep the rest of the search visible. Only the refreshed
                 // page can authorize a selection on this channel.
-                attempt?.record(.catalog)
+                selectionTrace = nil
+                attempt?.record(.revisit)
+                trace = attempt
                 attempt = nil
                 pages[index] = verified
                 page = verified
                 phase = .results
             } catch {
-                if generation == key { recordIssue(error); stop(.failed) }
+                pageFailed(error, source: key, trace: cancellation)
                 return
             }
         }
-        await select(rows[offset])
+        await select(rows[offset], after: trace)
     }
 
     func select(_ row: ListenerRow) async {
+        await select(row, after: nil)
+    }
+
+    private func select(_ row: ListenerRow, after tap: PlaybackAttempt?) async {
         guard !Task.isCancelled, phase == .results, let catalog, let source = channel, row.playable,
-              rows.contains(where: { $0.id == row.id }) else { return }
+              rows.contains(where: { $0.id == row.id }) else {
+            tap?.record(.selection, .cancelled)
+            return
+        }
         let key = generation
-        attempt = PlaybackJournal.shared.begin()
+        attempt = PlaybackJournal.shared.step(.play, after: tap)
         selectionTrace = attempt.map { _ in SelectionTrace() }
-        let cancellation = selectionTrace?.cancelled
+        let cancellation = selectionTrace
         attempt?.record(.prepare, .pending)
         phase = .preparing
         page = nil
@@ -229,7 +313,7 @@ final class ListenerPlayer: PlaybackCaptureTarget {
                 accepted = true
                 return opened
             } onCancel: {
-                cancellation?.withLock { $0 = true }
+                cancellation?.cancel()
                 source.cancel()
             }
             guard generation == key else { return }
@@ -332,8 +416,10 @@ final class ListenerPlayer: PlaybackCaptureTarget {
 
     private func stop(_ reason: Phase, discardGraph: Bool = false) {
         recordSelectionCancellation(reason == .stopped)
+        let stage: PlaybackStage = phase == .browsing ? selectionTrace?.stage ?? .catalog : .end
         selectionTrace = nil
-        let stage: PlaybackStage = phase == .browsing ? .catalog : .end
+        pageTrace = nil
+        pendingTap?.attempt?.record(.pageWait, reason == .failed ? .failed : .cancelled)
         attempt?.record(stage, reason == .failed ? .failed : .cancelled)
         attempt = nil
         let old = channel
