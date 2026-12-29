@@ -400,6 +400,46 @@ thresholds. These tests simulate render confirmations and transport
 events. They establish no audible output, mobile reachability or grant
 authority.
 
+### Recover a selected FLAC on a fresh channel
+
+The optional `stream::resume::flac::Worker` is available only with the
+separately built MPX API v1 decoder (`mpx_local_flac`). It uses the same
+selection and grant checks as the WAV worker. It makes no connection and
+does not change the player, the Apple bridge or the listening protocol.
+
+1. Supply a trusted prepared selection, stereo format, known frame count
+   and a cumulative byte budget for replay. Keep the worker and its
+   `Stop` handle until output drains. Each call to `play` requires a new
+   independently approved channel with an increasing serial. Always use
+   an earlier local cutoff that leaves time for device latency.
+2. The adapter checks the FLAC header against the expected layout and
+   retains that decoder for playback. It reads from byte zero. On a
+   replacement it discards only whole PCM frames through the confirmed
+   cursor. A block spanning the cursor supplies its exact suffix. No
+   compressed byte position is inferred. Every requested payload byte
+   through the first new output block on replacement counts against the
+   budget, including read-ahead and failed attempts. A budget of zero
+   disables recovery. Long prefixes can exhaust it.
+3. On the serial worker accept an entire ticket or fail the call. Pace
+   delivery before returning. A callback holds at most 100 ms and 16 KiB.
+   Keep the scheduled, unconfirmed window within both four such time
+   intervals and 115,200 bytes. The host must serialize final scheduling
+   with withdrawal, reject late work and confirm contiguous rendered
+   frames through `Stop::confirm`. A successful return means decoding
+   finished. Keep the worker alive through final confirmation.
+4. Only `Disconnected` permits a replacement. Stop and flush the old
+   output, cancel its I/O and independently authorize the next channel.
+   A second loss at the same confirmed frame stops recovery. A failed
+   decoder, short reply reported as success, changed grant or format,
+   queue overflow, expired deadline or withdrawal is terminal. On loss
+   of authority revoke the stop handle even during negotiation. Dropping
+   the worker retires its generation.
+
+Run `cargo test --locked --offline --lib stream::resume::flac` for the
+portable framing and cursor cases. These copy synthetic sample bytes
+through a test decoder. Qualify the actual FLAC decoder and device output
+separately. Disable this optional worker independently of ordinary playback.
+
 ### Sequential decoder input
 
 For decoders that consume tiny fragments, `RangeReader::sequential` takes

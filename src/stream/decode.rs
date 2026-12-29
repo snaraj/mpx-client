@@ -72,7 +72,7 @@ impl<'a, C: Channel<'a>> DecodeSession<'a, C> {
 
     // Only the native FLAC worker decodes and discards a known prefix.
     // Keep probes, short starts and files that fit one large read unchanged.
-    #[cfg(any(test, all(feature = "apple", target_vendor = "apple", mpx_local_flac)))]
+    #[cfg(any(test, mpx_local_flac))]
     pub(crate) fn native_flac(mut self, start: u64, rate: u32) -> Self {
         let reader = self.reader.get_mut();
         if rate != 0

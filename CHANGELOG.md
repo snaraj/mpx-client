@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.2
 
+- Add opt-in Rust recovery for a selected FLAC after transport loss.
+  The local decoder uses a fresh authorized reader and resumes at the
+  last confirmed sample. Player and network behavior are unchanged.
 - Measure manual Next separately from automatic advance in the Apple
   test player and the offline browser trial.
 - Inspect playback events on Mac and iPhone in **Settings → Developer
