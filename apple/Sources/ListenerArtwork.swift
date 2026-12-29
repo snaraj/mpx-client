@@ -457,6 +457,32 @@ final class ShelfDisplay {
         return cover
     }
 
+    // Equal labels can put several releases in one tile. Present their
+    // covers separately only when complete nominations partition the
+    // visible rows. Never combine pages or turn a subset into an album.
+    func editionCovers(for tracks: [GalleryTrack], source: UUID) -> [Cover] {
+        if let one = albumCover(for: tracks, source: source) { return [one] }
+        guard let visit, visit.source == source, ContinuousClock.now < visit.deadline,
+              (2...16).contains(tracks.count), visit.albums.count > 1,
+              tracks.allSatisfy({ visit.rows[$0.id] == $0.key }) else { return [] }
+        var remaining = Set(tracks.map(\.id))
+        guard remaining.count == tracks.count else { return [] }
+        var result = [Cover]()
+        for row in tracks where remaining.contains(row.id) {
+            guard let (members, nominee) = visit.albums.first(where: { $0.key.contains(row.id) }),
+                  members.isSubset(of: remaining) else { return [] }
+            let part = tracks.filter { members.contains($0.id) }
+            let cover = members.count == 1 && nominee == row.id
+                ? entry(for: row, source: source)?.cover
+                : albumCover(for: part, source: source)
+            guard let cover else { return [] }
+            remaining.subtract(members)
+            result.append(cover)
+        }
+        guard remaining.isEmpty, result.count > 1, ContinuousClock.now < visit.deadline else { return [] }
+        return result
+    }
+
     private static func permitted(_ extra: Originals?, for row: UUID,
                                   key: ListenerRow.PlaylistKey, in visit: Visit) -> Bool {
         guard let fields = visit.permissions[row] else { return extra == nil }

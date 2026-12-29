@@ -464,6 +464,14 @@ the exact release and separately approves that complete group in one visit.
 A title match, a partial group or conflicting images cannot supply it. Track
 thumbnails and credits always refer to their own recording.
 
+When the same artist has multiple editions with the same album name,
+one tile can show their covers side by side. Each edition needs its own
+complete approval in the same page. The first song from each edition
+determines picture order. Tap the tile to open the same list of songs.
+The heading above the release details names the song they describe.
+An incomplete match keeps the illustration. A playing song can still
+show its own embedded picture.
+
 For albums of more than 16 recordings, the host must identify every
 member of the edition in one catalog, even if only one track supplies
 the cover. The client checks the complete set across loaded pages, up to

@@ -2,6 +2,10 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- See separate covers on one Apple album tile when the artist and album
+  names match and every displayed edition has an approved cover. Opening
+  the album keeps the original song order.
+
 - Read tracked files in one Git batch during `make verify`. Check each
   file's mode, length and object ID before running the local checks.
 - Keep the iPhone player protected from extra taps when a drag reverses
