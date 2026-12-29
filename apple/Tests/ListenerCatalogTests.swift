@@ -743,6 +743,46 @@ enum ListenerCatalogTests {
             display.begin(source: visit, page: firstBatch, approved: albumRows.map(\.id),
                           albums: albums, until: expiry)
         }
+        // A 22-track edition spans two pages. The server nominates the
+        // only admitted slot, while the UI independently sorts the songs.
+        typealias Member = ShelfDisplay.Edition.Member
+        let members: [Member] = both.flatMap { batch in
+            batch.rows.filter { $0.album == firstBatch.rows[0].album }.map { row in
+                Member(track: item(Int(row.displayOrder))["id"] as! String,
+                       version: wav["version"] as! String, page: batch, row: row.id)
+            }
+        }
+        let editionRows = both.flatMap(\.rows).filter { $0.album == blue.album }.map(GalleryTrack.init)
+        precondition(members.count == 22 && editionRows.count == members.count)
+        func largeEdition(_ members: [Member], _ slot: Int = 0) -> UUID? {
+            display.begin(source: visit, page: firstBatch, approved: [blue.id],
+                          editions: [.init(members: members, representative: slot)], until: expiry)
+        }
+        let large = largeEdition(members)!
+        precondition(display.present(large, row: blue.id) { (doc, pixels) })
+        precondition(display.albumCover(for: editionRows.reversed(), source: visit)?.image.width == 1)
+        precondition(display.albumCover(for: Array(editionRows.dropLast()), source: visit) == nil)
+        precondition(display.albumCover(for: editionRows + [amber], source: visit) == nil)
+        precondition(display.albumCover(for: editionRows, source: UUID()) == nil)
+        precondition(display.entry(for: fourth, source: visit) == nil)
+        display.update(source: visit, pages: [firstBatch])
+        precondition(display.albumCover(for: editionRows, source: visit) == nil)
+        precondition(display.entry(for: blue, source: visit) == nil)
+        precondition(largeEdition(Array(members.prefix(16))) == nil)
+        precondition(largeEdition(members + [members[1]]) == nil)
+        precondition(largeEdition(members, 1) == nil)
+        precondition(largeEdition(Array(members.dropFirst())) == nil)
+        let earlierMember = members[1]
+        var wrong = members
+        wrong[1] = Member(track: earlierMember.track, version: String(repeating: "0", count: 64),
+                          page: earlierMember.page, row: earlierMember.row)
+        precondition(largeEdition(wrong) == nil)
+        wrong[1] = Member(track: earlierMember.track, version: earlierMember.version,
+                          page: secondBatch, row: earlierMember.row)
+        precondition(largeEdition(wrong) == nil)
+        wrong[1] = Member(track: members[0].track, version: members[0].version,
+                          page: refreshedBatch, row: refreshedBatch.rows[0].id)
+        precondition(largeEdition(wrong) == nil)
         let ordinary = grouped([])!
         precondition(display.present(ordinary, row: fourth.id) { (fourthBytes, pixels) })
         precondition(display.present(ordinary, row: blue.id) { (withoutPicture, Data()) })

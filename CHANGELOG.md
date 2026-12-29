@@ -4,6 +4,7 @@
 
 - Let an Apple host present separately approved library images, recording
   credits, original titles, albums, disc and track numbers and release labels.
+  Confirm a complete album across pages before showing its shared cover.
   The listening connection alone cannot supply these previews.
 - On a Mac, grant one trusted local reader up to two minutes of new
   playback events. Revoke sharing without stopping local capture.

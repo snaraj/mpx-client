@@ -432,6 +432,13 @@ the exact release and separately approves that complete group in one visit.
 A title match, a partial group or conflicting images cannot supply it. Track
 thumbnails and credits always refer to their own recording.
 
+For albums of more than 16 recordings, the host must identify every
+member of the edition in one catalog, even if only one track supplies
+the cover. The client checks the complete set across loaded pages, up to
+4,096 recordings. Sorting songs differently keeps the album cover. Losing
+one of those pages removes it. This approval leaves the limit of 16
+individual previews per visit unchanged.
+
 ### Search while you browse
 
 Tap the magnifying glass and start typing. Results update after each edit.

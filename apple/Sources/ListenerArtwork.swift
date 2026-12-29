@@ -251,6 +251,19 @@ final class ShelfDisplay {
         let representative: Int
     }
 
+    // A large edition is an independent decision over the entire release.
+    // The trusted host resolves each ordered identity to an immutable row
+    // in the same catalog. Only the nominated visible slot supplies pixels.
+    struct Edition {
+        struct Member {
+            let track, version: String
+            let page: ListenerPage
+            let row: UUID
+        }
+        let members: [Member]
+        let representative: Int
+    }
+
     struct Entry {
         let image: CGImage?
         var cover: Cover? { image.map { Cover(image: $0, external: external) } }
@@ -292,7 +305,7 @@ final class ShelfDisplay {
     private struct Visit {
         let id = UUID()
         let source: UUID
-        let page: UUID
+        let pages: Set<UUID>
         let deadline: ContinuousClock.Instant
         let rows: [UUID: ListenerRow.PlaylistKey]
         let albums: [Set<UUID>: UUID]
@@ -305,6 +318,7 @@ final class ShelfDisplay {
     // Only called by a host with an independent decision. Never infer a
     // display approval from the current connection or the playing track.
     func begin(source: UUID, page: ListenerPage, approved: [UUID], albums: [Album] = [],
+               editions: [Edition] = [],
                until deadline: ContinuousClock.Instant) -> UUID? {
         withdraw()
         let now = ContinuousClock.now
@@ -315,7 +329,7 @@ final class ShelfDisplay {
             guard rows[id] == nil, let row = page.rows.first(where: { $0.id == id }) else { return nil }
             rows[id] = row.playlistKey
         }
-        guard albums.count <= approved.count else { return nil }
+        guard albums.count <= approved.count, editions.count <= approved.count - albums.count else { return nil }
         var covered: UInt16 = 0
         var groups = [Set<UUID>: UUID]()
         let valid = UInt16.max >> (16 - approved.count)
@@ -328,7 +342,29 @@ final class ShelfDisplay {
             groups[Set(ids)] = approved[album.representative]
             covered |= bits
         }
-        let current = Visit(source: source, page: page.id, deadline: deadline, rows: rows, albums: groups)
+        var pages: Set<UUID> = [page.id]
+        var used = Set(groups.keys.joined())
+        for edition in editions {
+            guard (17...4096).contains(edition.members.count),
+                  approved.indices.contains(edition.representative) else { return nil }
+            let representative = approved[edition.representative]
+            var ids = Set<UUID>()
+            var recordings = Set<String>()
+            for member in edition.members {
+                guard member.page.playlistScope == page.playlistScope,
+                      member.track.utf8.count == 32, member.version.utf8.count == 64,
+                      let row = member.page.rows.first(where: { $0.id == member.row }),
+                      row.playlistKey.matches(track: member.track, version: member.version),
+                      recordings.insert(member.track + member.version).inserted,
+                      used.insert(member.row).inserted else { return nil }
+                ids.insert(member.row)
+                pages.insert(member.page.id)
+            }
+            guard ids.contains(representative) else { return nil }
+            groups[ids] = representative
+        }
+        guard ContinuousClock.now < deadline else { return nil }
+        let current = Visit(source: source, pages: pages, deadline: deadline, rows: rows, albums: groups)
         visit = current
         let id = current.id
         timer = Task { [weak self] in
@@ -346,7 +382,7 @@ final class ShelfDisplay {
     }
 
     func update(source: UUID, pages: [ListenerPage]) {
-        if let visit, visit.source != source || !pages.contains(where: { $0.id == visit.page }) {
+        if let visit, visit.source != source || !visit.pages.isSubset(of: pages.lazy.map(\.id)) {
             withdraw()
         }
     }
@@ -380,11 +416,13 @@ final class ShelfDisplay {
     // recording credit always uses the entry for its own exact copy.
     func albumCover(for tracks: [GalleryTrack], source: UUID) -> Cover? {
         guard let visit, source == visit.source, ContinuousClock.now < visit.deadline,
-              (2...16).contains(tracks.count), !visit.albums.isEmpty else { return nil }
+              (2...4096).contains(tracks.count), !visit.albums.isEmpty else { return nil }
         let ids = Set(tracks.map(\.id))
         guard ids.count == tracks.count, let id = visit.albums[ids],
               let selected = entries[id], let cover = selected.cover else { return nil }
         for track in tracks {
+            // Members beyond this page have no recording-level permission.
+            if visit.rows[track.id] == nil { continue }
             guard let member = entry(for: track, source: source) else { return nil }
             if let image = member.image {
                 guard member.revision == selected.revision, image.width == cover.image.width,
