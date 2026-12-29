@@ -70,10 +70,11 @@ If the library changes during a check, the session may close before
 the catalog reports the change. Look for a later `catalog.changed` on
 the same `op`. A lost session alone does not establish the cause.
 
-If you cancel while the player checks a selection, the report marks
-preparation or the format probe and the end of that attempt as
-`cancelled`. The connection still ends. A damaged reply or an unexpected
-retirement can instead record a failure.
+If you cancel a page load or recheck, the report marks the current
+stage as `cancelled`. You may see no `play.requested` for that choice.
+Cancelling during preparation or the format probe marks both the stage
+and the end of the playback attempt as `cancelled`. The connection
+still ends. A damaged reply or unexpected disconnect can cause a failure.
 
 ## Share live events on a Mac
 
