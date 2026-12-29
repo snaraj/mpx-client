@@ -32,7 +32,9 @@ with tempfile.TemporaryDirectory() as temp:
     subprocess.run([jdk / "javac", "--release", "8", "-proc:none", "-Xlint:all,-options",
                     "-Werror", "-d", work, base / "src/Shelf.java", base / "src/WavCopy.java",
                     base / "src/DisplayTags.java", base / "src/Foreground.java",
+                    base / "src/Diagnostics.java", tests / "DiagnosticsChecks.java",
                     tests / "ShelfChecks.java", tests / "RestoreChecks.java"], check=True)
+    subprocess.run([jdk / "java", "-cp", work, "org.example.mpxlocal.DiagnosticsChecks"], check=True)
     source = work / "synthetic"
     subprocess.run(["python3", "-IB", tests / "fixtures.py", source], check=True)
     reference = subprocess.check_output([oracle])

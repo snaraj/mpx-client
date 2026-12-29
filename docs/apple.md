@@ -5,6 +5,55 @@ The native shell uses the Rust queue and PCM WAV reader through
 iOS 17 or later. A macOS 14+ host build exercises the same SwiftUI views,
 storage, queue and output. The host build works entirely offline.
 
+## Playback diagnostics
+
+If pressing Play produces silence, collect just the failed attempt.
+
+1. Open **Settings** from Library or Queue. In a connected library,
+   tap the wizard and choose **Settings**. Turn on **Developer mode**.
+   The Diagnostics sheet opens. It can only observe new work.
+2. Close both sheets with **Done**. Press Play once. Return to **Settings →
+   Diagnostics** and choose **Stop** to freeze the list. You can also read
+   the list while recording. Selecting a track or resuming starts an attempt.
+3. Choose **Latest**, a numbered attempt or **All**. The newest events
+   appear first. Search for a stage such as “output” or choose **Failures
+   only**. Read the earlier rows to see what succeeded before the failure.
+4. Choose **Preview report**. Search and failure filters affect the view.
+   The report includes the selected attempt or window in time order.
+   Check it, then choose **Copy events** or **Export JSON Lines** to save
+   a file. Share the snapshot with a person or a tool only if you choose.
+   A clipboard can sync, and recipients can keep copies.
+5. **Clear** discards events and starts an empty window if recording
+   continues. Switching off **Developer mode** clears and stops capture.
+   Delete any saved copies separately.
+
+The last five minutes can hold up to 512 records, including a short
+lead-in to the first failure. Older entries expire even after Stop.
+Recording stops automatically after 15 minutes. The stopped view clears
+within five minutes. Quitting or a crash can erase all evidence. An
+unfinished report alone cannot identify a crash. Nothing is uploaded.
+
+An export starts with “capture.begin” and ends with “capture.end”.
+Each UTF-8 line contains one version 1 JSON object. Sequence numbers
+give the order. “ms” is elapsed time from the first selected event.
+“op” identifies an attempt within that file. Zero marks report boundaries.
+The footer reports lost events, expired rows and repeated events that
+were combined across the session. An incomplete report may omit the cause.
+The player includes no track titles, paths, server addresses, credentials,
+queries, device names or audio. Even relative times can reveal activity.
+
+| Stage | What the player observed |
+| --- | --- |
+| output.route | The output disconnected or became unavailable |
+| catalog.changed or catalog.stale | The player saw a publication change or could no longer confirm a selection |
+| stream.session | The listening session was unavailable. The reason may be unknown. |
+| stream.prepare or stream.probe | Selection or format checks for the connected recording |
+| range.first_fragment | The built-in transport took its first range fragment. “duration_ms” includes scheduling from request dispatch. Server time is unknown. |
+| decode.first_pcm | The decoder supplied samples |
+| output.start | The engine started. The queue depth, when present, is in blocks. |
+| queue.empty before drain | The main actor observed no scheduled blocks left before the end. A pending refill may explain the wait. |
+| output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
+
 ## Listener audio formats
 
 The standard build accepts PCM WAV. An optional private build can also
@@ -247,9 +296,8 @@ to clear sorting and any active filter.
 
 Feed groups neighboring tracks with the same artist and album, keeping
 playback in the order you see. Albums and Matrix
-group matching tracks across all loaded results. MPX draws the illustrations
-locally, without requesting cover art. Tap an album or artist to see its
-tracks. After listening, minimize the player and tap the back arrow above
+group matching tracks across all loaded results. Tap an album or artist
+to see its tracks. After listening, minimize the player and tap the back arrow above
 the tracks to return to the same spot in **Albums**, **Artists** or
 **Matrix**. You can also choose **Library view** in the expanded player’s
 wizard menu to change the view you’ll see when you minimize.
@@ -259,10 +307,55 @@ host offers reconnection, tap **Connect** below the message to return
 to your library. You can also find **Connect** in the wizard. A single-use
 session still requires a new approval.
 
+### Recognize the playing cover
+
+When a supported host plays a FLAC with one usable embedded front cover,
+look for it in **Now playing**, the mini player and the playing song’s
+row. The cover also appears on the album or artist containing that
+recording. Changing songs clears the previous image. Two releases with
+the same title never share a cover based on that title alone.
+
+Before playback, the restricted listener shows MPX illustrations.
+It makes no extra media request for a picture. Only the selected
+recording’s own metadata is eligible. Missing, ambiguous or damaged
+images keep the illustration while the music plays. MPX discards the
+picture on disconnect and never saves a copy.
+
+The thumbnail uses a single JPEG or non-interlaced PNG in the first
+2 MiB of complete FLAC metadata. The original must fit within 4,096
+pixels per side and 4,194,304 pixels overall. MPX renders at most 512
+pixels per side. Uncommon JPEG sampling layouts and unsupported PNG
+variants keep the illustration.
+
+### Search while you browse
+
+Tap the magnifying glass and start typing. Results update after each edit.
+Tap a suggested title, artist or album to complete the search, or tap a
+recording to play it. **×** returns to browsing. Ordinary text ignores
+case and accents. Punctuation in names such as **A+B** is literal.
+
+Tap `.*` to use a regular expression. For example, `^blue` matches
+labels starting with “blue” and `rain|river` matches either word. The
+button lights up in pattern mode. Tap it again for plain text. An
+unfinished pattern shows a hint. **Use plain text** keeps the characters
+you typed and treats them literally. The app checks each title, artist and
+album separately. It supports `.`, `^`, `$`, `|`, groups, ranges such as
+`[a-z]`, negated classes, `?`, `*`, `+`, `\d`, `\s`, `\w` and escaped
+punctuation. Use up to 256 characters on one line, 128 pattern positions
+and 16 levels of grouping.
+
+**Matches so far** counts results in the batches already checked.
+MPX searches the visible collection on the device. It can fetch more
+batches of the current results as you browse. During playback it checks
+only music already loaded. Patterns stay on this device. Before playback,
+press **Search** on the keyboard in plain text mode to request a fresh
+search across the source. This uses the server’s matching rules.
+
 Tap a title to listen. If the recording came from an earlier batch, MPX
-rechecks that batch with the server first. Editing a search pauses selection
-until you submit or restore it. A general observer can restart a changed
-search once. In a listening visit, a changed catalog ends the visit.
+rechecks that batch with the server first. A general observer can restart a
+changed search once. In a listening visit, a changed catalog ends the visit.
+
+### Listen and return
 
 Use the slider to seek. On tracks longer than ten seconds, ten-second
 jumps appear when the player has no previous and next track controls.
@@ -405,6 +498,26 @@ and check that the titles appear only after the host grants access. Repeat
 with large text and in Matrix. With no reconnect action supplied, verify
 that the message has no Connect button. Refresh captures when this flow
 changes and keep them outside the source tree.
+
+For the connected search check, use 2,029 generated recordings in batches
+of 32. Give several songs the same title on different albums. Compare a
+first edit, a new query and repeated edits separately. Time each edit
+through the next result update and display refresh. For a matching-only
+comparison, use the same rows and case handling, and verify the ordered
+row identities. Screen response also includes layout and drawing.
+
+Record a partial title, a suggested completion, an unfinished pattern,
+a completed pattern and an empty result. Keep typing as the next batch
+arrives. Check that only visible matches accept taps. Repeat while playing.
+Disconnect and reconnect. Check that the old matches and artwork are gone.
+
+On a host with the local FLAC decoder, use a generated recording with
+a distinctive embedded front and one without a picture. Capture the
+player, the minimized player, the album and the library before and after
+switching. Check the expected pixels on the current release only. Compare
+media requests with the same selection without preview extraction. Repeat
+on a small screen at large text sizes and in Matrix. Refresh these captures
+whenever search or cover presentation changes. Keep them outside Git.
 
 For a connected playlist check, use a synthetic library and a host that
 can change tracks. Capture the empty view, the picker after adding A, B,

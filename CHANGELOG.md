@@ -1,9 +1,31 @@
 # Changelog
 
-## Unreleased · 0.1.0-alpha.1
+## Unreleased · 0.1.0-alpha.2
 
 - Measure manual Next separately from automatic advance in the Apple
   test player and the offline browser trial.
+- Inspect playback events on Mac and iPhone in **Settings → Developer
+  mode**. Preview and copy one attempt or save a JSON Lines report.
+  Events stay in memory until cleared or expired. Capture starts off.
+- Review and copy the most recent Android playback attempt in Settings.
+- Inspect the latest playback attempt in the browser player under
+  **Help → Settings**, with opt-in copying and export.
+- Diagnose one explicit WAV selection in the Mac and Windows command-line
+  players or the Windows desktop player. Separate file, validation,
+  buffer and drain failures without including paths or audio.
+
+## Earlier development · 0.1.0-alpha.1
+
+- Search a connected Apple library as you type, including during
+  playback. Tap a suggestion to finish a name or use `.*` for a regular
+  expression. Patterns stay on the device.
+- See a supported FLAC’s embedded front cover while it plays in a
+  connected Apple library. The player and current album use the image
+  from the selected recording without fetching additional audio.
+- Add an offline Rust worker for separately approved cover previews.
+  It checks ordered credits and discards late replies. A separate locator
+  finds a front cover in verified bytes of a selected FLAC. The player and
+  listening permissions remain unchanged.
 - Moving a track up or down in the browser queue now updates just the
   two rows that change places.
 - Add a Windows development player for one local PCM WAV. Open it to
@@ -12,6 +34,9 @@
 - Open an album or artist and return to the same spot in your library.
   The back button stays in reach as you scroll through songs. On iPhone
   and iPad, the launch screen uses the same dark appearance as the player.
+- Add an isolated Rust worker for resuming a selected WAV at the last
+  confirmed frame with a fresh authorized channel. It leaves player
+  behavior and network access unchanged.
 - Reconnect to a supported Apple library with one wide Connect button.
   Albums and Matrix keep their grid spacing while the library opens.
 - Browse A–Z results more smoothly on Apple devices. As you scroll,

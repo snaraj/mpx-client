@@ -345,10 +345,102 @@ $("queueTab").onclick = () => showQueue(true);
 $("libraryTab").onclick = () => showQueue(false);
 $("guide").onclick = () => {
     $("panelTitle").textContent = "Help";
-    $("content").replaceChildren($("helpText").content.cloneNode(true));
+    const settings = element("button", deck.evidence ? "Settings · Recording" : "Settings");
+    settings.onclick = diagnostics;
+    $("content").replaceChildren(settings, $("helpText").content.cloneNode(true));
     dialog.showModal();
 };
 $("close").onclick = () => dialog.close();
 $("toggle").onclick = () => deck.toggle();
 $("skip").onclick = () => deck.next();
-window.onpagehide = () => deck.stop();
+let expiry;
+function forget() {
+    clearTimeout(expiry);
+    deck.evidence?.clear();
+    deck.evidence = null;
+    $("guide").lastChild.textContent = "Help";
+}
+
+function diagnostics() {
+    const content = $("content");
+    $("panelTitle").textContent = "Settings";
+    const toggle = element("button", "Developer mode");
+    toggle.setAttribute("aria-pressed", !!deck.evidence);
+    toggle.textContent += deck.evidence ? " · On" : " · Off";
+    toggle.onclick = () => {
+        if (deck.evidence) forget();
+        else {
+            deck.evidence = new LocalEvidence();
+            $("guide").lastChild.textContent = "Help •";
+            expiry = setTimeout(() => {
+                forget();
+                if (content.querySelector("textarea[aria-label='Report preview']")) diagnostics();
+                else if (content.firstElementChild?.onclick === diagnostics) {
+                    content.firstElementChild.textContent = "Settings";
+                }
+            }, 300000);
+        }
+        diagnostics();
+        content.firstElementChild.focus();
+    };
+    content.replaceChildren(toggle, element("p",
+        "Keep up to 128 playback events in this tab for five minutes. Turning this off clears them. Nothing is sent."));
+    if (!deck.evidence) return;
+    const evidence = deck.evidence;
+    const all = element("button", "Include earlier attempts");
+    const clear = element("button", "Clear");
+    const save = element("button", "Export JSON Lines");
+    const copy = element("button", "Copy events");
+    const text = element("textarea");
+    const note = element("p");
+    const summary = element("p");
+    summary.setAttribute("role", "status");
+    text.setAttribute("aria-label", "Report preview");
+    text.readOnly = true;
+    note.setAttribute("role", "status");
+    let wide = false;
+    function refresh() {
+        text.value = evidence.report(wide);
+        copy.disabled = save.disabled = !text.value;
+        const rows = text.value.trim().split("\n");
+        if (text.value) {
+            const last = JSON.parse(rows.at(-2));
+            summary.textContent = last.event + " · " + last.result + " · +" + last.ms + " ms";
+        } else summary.textContent = "";
+        note.textContent = text.value ? "Check this snapshot first. Clipboard and file copies may persist." :
+            "Close Settings, press Play and return here to see the attempt.";
+        all.setAttribute("aria-pressed", wide);
+    }
+    function valid() {
+        if (evidence === deck.evidence && !evidence.expired && text.value) return true;
+        refresh();
+        return false;
+    }
+    all.onclick = () => { wide = !wide; refresh(); };
+    clear.onclick = () => { evidence.clear(); refresh(); };
+    copy.onclick = async () => {
+        if (!valid()) return;
+        try { await navigator.clipboard.writeText(text.value); note.textContent = "Copied."; }
+        catch { text.select(); note.textContent = "Copy the selected text manually."; }
+    };
+    save.onclick = () => {
+        if (!valid()) return;
+        const link = element("a");
+        link.download = "MPX-Diagnostics.jsonl";
+        link.href = URL.createObjectURL(new Blob([text.value], {type: "application/x-ndjson"}));
+        try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
+    };
+    const reload = element("button", "Refresh report");
+    reload.onclick = refresh;
+    content.append(summary, all, clear, reload, note, text, copy, save);
+    refresh();
+}
+dialog.addEventListener("close", () => {
+    if (!dialog.open) $("content").replaceChildren();
+});
+window.onpagehide = () => {
+    forget();
+    $("content").replaceChildren();
+    dialog.close();
+    deck.stop();
+};

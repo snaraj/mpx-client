@@ -3,6 +3,7 @@
 mod framing;
 mod pcm;
 mod playlist;
+mod search;
 mod stream;
 
 use crate::queue::Queue;

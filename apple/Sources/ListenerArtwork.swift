@@ -1,0 +1,223 @@
+import Compression
+import CoreGraphics
+import Foundation
+import ImageIO
+
+/// Off the audio path. No image requests, filenames, raw tags or persistent cache.
+/// Container validation follows MPX tools/display.swift. The selected player
+/// can display a larger still than the preselection preview budget.
+enum ListenerArtwork {
+    private static func bounded(_ width: Int, _ height: Int) -> Bool {
+        (1...4096).contains(width) && (1...4096).contains(height) && width * height <= 4_194_304
+    }
+
+    private static let crcTable: [UInt32] = (0..<256).map { number in
+        var c = UInt32(number)
+        for _ in 0..<8 { c = (c >> 1) ^ (c & 1 == 0 ? 0 : 0xedb88320) }
+        return c
+    }
+
+    // ImageIO can report completion and substitute black pixels for a damaged
+    // IDAT. Ask the OS inflater to check the bounded scanlines first. Accept
+    // non-interlaced standard PNGs only. No reconstructed image is kept here.
+    private static func scanlines(_ header: Data, _ compressed: Data, _ width: Int, _ height: Int) -> Bool {
+        let depth = Int(header[24])
+        let channels: Int
+        switch header[25] {
+        case 0, 3: channels = 1
+        case 2: channels = 3
+        case 4: channels = 2
+        case 6: channels = 4
+        default: return false
+        }
+        guard [1, 2, 4, 8, 16].contains(depth), channels == 1 || depth >= 8,
+              header[25] != 3 || depth <= 8, header[26...28].allSatisfy({ $0 == 0 }),
+              compressed.count > 6, compressed[0] & 15 == 8, compressed[0] <= 120,
+              compressed[1] & 32 == 0, (Int(compressed[0]) * 256 + Int(compressed[1])) % 31 == 0
+        else { return false }
+        let stride = 1 + (width * channels * depth + 7) / 8
+        var output = [UInt8](repeating: 0, count: 16_384)
+        return compressed.withUnsafeBytes { raw in
+            output.withUnsafeMutableBufferPointer { buffer in
+                guard let source = raw.bindMemory(to: UInt8.self).baseAddress,
+                      let dest = buffer.baseAddress else { return false }
+                var stream = compression_stream(dst_ptr: dest, dst_size: 0, src_ptr: source, src_size: 0, state: nil)
+                guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB)
+                        == COMPRESSION_STATUS_OK else { return false }
+                defer { compression_stream_destroy(&stream) }
+                // The OS reads raw DEFLATE. Check the zlib header above and Adler-32 below.
+                stream.src_ptr = source + 2
+                // Withhold the last compressed byte. The decoder can otherwise
+                // read past the end marker and accept trailing compressed data.
+                stream.src_size = raw.count - 7
+                var final = false
+                var count = 0, a = 1, b = 0
+                while true {
+                    stream.dst_ptr = dest
+                    stream.dst_size = buffer.count
+                    let status = compression_stream_process(&stream, final ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0)
+                    let n = buffer.count - stream.dst_size
+                    guard n <= height * stride - count else { return false }
+                    for byte in buffer.prefix(n) {
+                        if count % stride == 0 && byte > 4 { return false }
+                        a = (a + Int(byte)) % 65521
+                        b = (b + a) % 65521
+                        count += 1
+                    }
+                    if status == COMPRESSION_STATUS_END {
+                        let checksum = raw.suffix(4).reduce(0) { ($0 << 8) | Int($1) }
+                        return final && stream.src_size == 0 && count == height * stride && checksum == (b << 16) | a
+                    }
+                    guard status == COMPRESSION_STATUS_OK else { return false }
+                    if stream.src_size == 0 && !final && n < buffer.count {
+                        final = true
+                        stream.src_ptr = source + raw.count - 5
+                        stream.src_size = 1
+                    } else if n == 0 { return false }
+                }
+            }
+        }
+    }
+
+    // ImageIO can tolerate damaged or animated input. Check the complete envelope
+    // before passing the bytes to the OS, including CRCs on ancillary chunks.
+    private static func png(_ bytes: Data) -> (Int, Int)? {
+        func word(_ i: Int) -> Int {
+            bytes[i..<(i + 4)].reduce(0) { ($0 << 8) | Int($1) }
+        }
+        guard bytes.count >= 33, bytes.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]),
+              word(8) == 13, word(12) == 0x49484452, bounded(word(16), word(20)) else { return nil }
+        var i = 8
+        var data = Data()
+        var closed = false
+        while i <= bytes.count - 12 {
+            let end = i + 8 + word(i)
+            guard end <= bytes.count - 4 else { return nil }
+            var crc = UInt32.max
+            for b in bytes[(i + 4)..<end] {
+                crc = crcTable[Int(UInt8(truncatingIfNeeded: crc) ^ b)] ^ (crc >> 8)
+            }
+            guard Int(~crc) == word(end) else { return nil }
+            let kind = word(i + 4)
+            if !data.isEmpty && kind != 0x49444154 { closed = true }
+            switch kind {
+            case 0x49484452: guard i == 8 else { return nil } // IHDR
+            case 0x6163544c, 0x6663544c, 0x66644154: return nil // acTL, fcTL, fdAT
+            // Decline compressed metadata with separate expansion limits.
+            case 0x69434350, 0x7a545874, 0x69545874: return nil // iCCP, zTXt, iTXt
+            case 0x49444154: // IDAT
+                guard !closed else { return nil }
+                data.append(bytes[(i + 8)..<end])
+            case 0x49454e44: // IEND
+                guard word(i) == 0, end + 4 == bytes.count,
+                      scanlines(bytes, data, word(16), word(20)) else { return nil }
+                return (word(16), word(20))
+            default: break
+            }
+            i = end + 4
+        }
+        return nil
+    }
+
+    // Follow marker lengths, stuffed bytes and restart markers through all scans.
+    // Reject a second frame, embedded multi-picture directory or bytes after EOI.
+    private static func jpeg(_ bytes: Data) -> (Int, Int)? {
+        func word(_ i: Int) -> Int { Int(bytes[i]) << 8 | Int(bytes[i + 1]) }
+        guard bytes.starts(with: [0xff, 0xd8]) else { return nil }
+        var frame: (Int, Int)?
+        var i = 2
+        var scan = false
+        var hasData = false
+        while i < bytes.count {
+            if bytes[i] != 0xff {
+                guard scan else { return nil }
+                hasData = true
+                i += 1
+                continue
+            }
+            while i < bytes.count && bytes[i] == 0xff { i += 1 }
+            guard i < bytes.count else { return nil }
+            let marker = bytes[i]
+            i += 1
+            if marker == 0 || (0xd0...0xd7).contains(marker) {
+                guard scan else { return nil }
+                continue
+            }
+            if marker == 0xd9 { return hasData && i == bytes.count ? frame : nil }
+            guard i <= bytes.count - 2 else { return nil }
+            let length = word(i)
+            guard length >= 2, length <= bytes.count - i else { return nil }
+            scan = marker == 0xda
+            switch marker {
+            case 0xc0...0xc2:
+                guard frame == nil, length >= 11, bounded(word(i + 5), word(i + 3)) else { return nil }
+                frame = (word(i + 5), word(i + 3))
+            case 0xda: guard frame != nil else { return nil }
+            case 0xe2:
+                if length >= 6 && bytes[(i + 2)..<(i + 6)].elementsEqual([77, 80, 70, 0]) { return nil }
+            case 0xc4, 0xdb, 0xdd, 0xe0...0xef, 0xfe: break
+            default: return nil
+            }
+            i += length
+        }
+        return nil
+    }
+
+    static func decode(_ bytes: Data) -> CGImage? {
+        guard bytes.startIndex == 0, !bytes.isEmpty, bytes.count <= 2 * 1024 * 1024 else { return nil }
+        let isPNG = bytes.first == 137
+        let type = isPNG ? "public.png" : "public.jpeg"
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let (w, h) = isPNG ? png(bytes) : jpeg(bytes),
+              let source = CGImageSourceCreateWithData(bytes as CFData, options),
+              CGImageSourceGetType(source) as String? == type,
+              CGImageSourceGetCount(source) == 1, CGImageSourceGetStatus(source) == .statusComplete,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+              info[kCGImagePropertyPixelWidth] as? Int == w,
+              info[kCGImagePropertyPixelHeight] as? Int == h else { return nil }
+
+        // With an early EOI ImageIO may pad missing JPEG rows. Require the
+        // incremental decoder to finish the frame before supplying the marker.
+        if !isPNG {
+            let partial = CGImageSourceCreateIncremental(nil)
+            CGImageSourceUpdateData(partial, bytes.dropLast(2) as CFData, false)
+            let immediate = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+            guard CGImageSourceCreateImageAtIndex(partial, 0, immediate) != nil,
+                  CGImageSourceGetStatusAtIndex(partial, 0) == .statusComplete else { return nil }
+        }
+
+        let resize: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(512, max(w, h))
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, resize as CFDictionary),
+              (1...512).contains(image.width), (1...512).contains(image.height),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+
+        // A fresh, black-backed bitmap discards hidden colors in transparent pixels.
+
+        let flags = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue
+        guard let context = CGContext(data: nil, width: image.width, height: image.height,
+                                      bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                      space: space, bitmapInfo: flags) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(rect)
+        context.draw(image, in: rect)
+        guard CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              CGImageSourceGetStatus(source) == .statusComplete else { return nil }
+        return context.makeImage()
+    }
+}
+
+// Keep one decode in flight even across fast changes of recording.
+actor FrontDecoder {
+    static let shared = FrontDecoder()
+
+    func decode(_ data: Data) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        return ListenerArtwork.decode(data)
+    }
+}

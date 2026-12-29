@@ -147,7 +147,14 @@ impl Drop for Queue {
     }
 }
 
-fn output(mut wave: Wave<impl Read + Seek>, mut active: impl FnMut() -> bool) -> io::Result<u64> {
+fn output(
+    mut wave: Wave<impl Read + Seek>,
+    mut active: impl FnMut() -> bool,
+    mut trace: Option<&mut Trace>,
+) -> io::Result<u64> {
+    if let Some(t) = &mut trace {
+        t.step("output.open");
+    }
     let format = wave.format();
     let stride = format.frame_bytes();
     // Keep the 16-bit PCM prefix for ordinary devices. For packed 24-bit
@@ -173,6 +180,9 @@ fn output(mut wave: Wave<impl Read + Seek>, mut active: impl FnMut() -> bool) ->
     if device.is_null() {
         return Err(io::Error::other("no audio output"));
     }
+    if let Some(t) = &mut trace {
+        t.mark("output.open");
+    }
     let mut queue = Queue {
         device,
         pending: [null_mut(); SLOTS],
@@ -180,12 +190,18 @@ fn output(mut wave: Wave<impl Read + Seek>, mut active: impl FnMut() -> bool) ->
     let mut sent = 0;
     let mut index = 0;
     while sent < wave.frames() {
+        if let Some(t) = &mut trace {
+            t.step("output.reclaim");
+        }
         let mut block = queue.reclaim(index, &mut active)?.unwrap_or_else(|| {
             Box::new(Block {
                 samples: vec![0; FRAMES * stride],
                 ..Block::default()
             })
         });
+        if let Some(t) = &mut trace {
+            t.step("input.read");
+        }
         let count = wave.read_frames(&mut block.samples)?;
         if !active() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -195,6 +211,9 @@ fn output(mut wave: Wave<impl Read + Seek>, mut active: impl FnMut() -> bool) ->
             length: (count * stride) as u32,
             ..Header::default()
         };
+        if let Some(t) = &mut trace {
+            t.step("output.prepare");
+        }
         let block = Box::into_raw(block);
         // SAFETY: the header and initialized payload remain at stable addresses
         // until Unprepare succeeds, including on a failed write.
@@ -206,17 +225,34 @@ fn output(mut wave: Wave<impl Read + Seek>, mut active: impl FnMut() -> bool) ->
                 return Err(io::Error::other("audio buffer unavailable"));
             }
             queue.pending[index] = block;
+            if let Some(t) = &mut trace {
+                t.step("output.write");
+            }
             check(waveOutWrite(device, header, HEADER_BYTES))?;
+        }
+        if sent == 0
+            && let Some(t) = &mut trace
+        {
+            t.mark("output.first_buffer");
         }
         sent += count as u64;
         index = (index + 1) % SLOTS;
     }
+    if let Some(t) = &mut trace {
+        t.step("output.reclaim");
+    }
     for index in 0..SLOTS {
         queue.reclaim(index, &mut active)?;
+    }
+    if let Some(t) = &mut trace {
+        t.step("output.close");
     }
     // SAFETY: no prepared blocks remain. A close failure is not a drain receipt.
     check(unsafe { waveOutClose(device) })?;
     queue.device = null_mut();
+    if let Some(t) = trace {
+        t.mark("output.drain");
+    }
     Ok(sent)
 }
 
@@ -297,5 +333,20 @@ fn open(path: &Path) -> io::Result<std::fs::File> {
 /// during waits. Returning false discards pending output and yields Interrupted.
 #[cfg(windows)]
 pub fn play_while(path: &Path, active: impl FnMut() -> bool) -> io::Result<u64> {
-    output(Wave::open(open(path)?)?, active)
+    output(Wave::open(open(path)?)?, active, None)
+}
+
+/// Local diagnostic mode shares the same file checks, queue and cleanup.
+#[cfg(windows)]
+pub fn diagnose_while(path: &Path, active: impl FnMut() -> bool) -> (io::Result<u64>, String) {
+    let mut trace = Trace::new();
+    let result = open(path).and_then(|file| {
+        trace.mark("input.open");
+        trace.step("wave.validate");
+        let wave = Wave::open(file)?;
+        trace.mark("wave.validate");
+        output(wave, active, Some(&mut trace))
+    });
+    let report = trace.finish(&result);
+    (result, report)
 }

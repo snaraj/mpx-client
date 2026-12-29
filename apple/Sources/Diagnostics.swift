@@ -1,0 +1,262 @@
+import Foundation
+import Observation
+
+/// Only fixed codes cross the boundary from playback to a report.
+enum PlaybackStage: String, Sendable {
+    case play = "play.requested", resume = "play.resume", seek = "play.seek"
+    case pause = "play.paused", interrupted = "play.interrupted", end = "play.end"
+    case route = "output.route", publication = "catalog.changed", stale = "catalog.stale"
+    case catalog = "catalog.load", prepare = "stream.prepare", probe = "stream.probe"
+    case firstByte = "range.first_fragment", session = "stream.session", open = "input.open", first = "decode.first_pcm"
+    case refill = "input.refill", read = "input.read", admission = "output.admission"
+    case ready = "output.open", start = "output.start", progress = "render.progress"
+    case drain = "output.drain", low = "queue.low", empty = "queue.empty"
+    case engine = "output.engine", alreadyPlaying = "play.in_progress"
+
+}
+
+enum PlaybackResult: String, Sendable {
+    case pending, ok, failed, cancelled, unavailable, rejected, invalid
+    var failed: Bool { self == .failed || self == .unavailable || self == .rejected || self == .invalid }
+}
+
+struct PlaybackAttempt: Equatable, Sendable {
+    fileprivate let epoch: UInt64
+    fileprivate let number: Int
+
+    @MainActor func record(_ stage: PlaybackStage, _ result: PlaybackResult = .ok, queued: Int? = nil) {
+        PlaybackJournal.shared.add(self, stage, result, queued: queued)
+    }
+}
+
+struct PlaybackRecord: Identifiable, Sendable {
+    let id: Int
+    let time: ContinuousClock.Instant
+    let op: Int
+    let stage: PlaybackStage
+    let result: PlaybackResult
+    let queued: UInt8?
+    let duration: UInt32?
+
+    var label: String {
+        var text = stage.rawValue + " · " + result.rawValue
+        if let queued { text += " · \(queued) queued" }
+        if let duration { text += " · \(duration) ms wait" }
+        return text
+    }
+
+    var explanation: String {
+        if result.failed {
+            switch stage {
+            case .route: return "The audio output route became unavailable."
+            case .publication: return "The library changed during the request."
+            case .stale: return "The original library selection could not be confirmed."
+            case .catalog: return "The library request failed."
+            case .prepare: return "The selected recording could not be prepared."
+            case .probe: return "The player could not read or validate the stream format."
+            case .session: return "The listening session became unavailable."
+            case .open: return "The player could not open the input."
+            case .read, .refill: return "Reading or decoding the next block failed."
+            case .admission: return "The stream could not authorize the queued blocks."
+            case .ready: return "The audio output could not be opened."
+            case .start: return "The audio engine could not start."
+            case .engine: return "The audio engine stopped unexpectedly."
+            case .empty: return "The output queue ran out of blocks before the end."
+            default: return "Playback failed."
+            }
+        }
+        switch stage {
+        case .start: return "Output started. Sound at the speakers is unconfirmed."
+        case .progress: return "The player reported its first completed block."
+        case .drain where result == .ok, .end where result == .ok: return "Playback finished."
+        case .pause: return "Playback paused."
+        case .interrupted: return "Playback was interrupted."
+        default: return label
+        }
+    }
+
+    func elapsed(from start: ContinuousClock.Instant) -> Int {
+        let parts = start.duration(to: time).components
+        return Int(parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000)
+    }
+}
+
+struct PlaybackReport: Sendable {
+    let epoch: UInt64
+    var records: [PlaybackRecord]
+    let lost: Int
+    let critical: Int
+    let suppressed: Int
+    let expired: Int
+
+    // IDs and times belong to this export alone. No user-supplied strings.
+    func jsonLines() -> String {
+        let prefix = "{\"v\":1,\"src\":\"client\",\"seq\":"
+        var lines = prefix + "0,\"ms\":0,\"op\":0,\"event\":\"capture.begin\"}\n"
+        var operations = [Int: Int]()
+        var elapsed = 0
+        for (index, row) in records.enumerated() {
+            let op = operations[row.op] ?? (operations.count + 1)
+            operations[row.op] = op
+            elapsed = row.elapsed(from: records[0].time)
+            lines += prefix + "\(index + 1),\"ms\":\(elapsed),\"op\":\(op),"
+            lines += "\"event\":\"\(row.stage.rawValue)\",\"result\":\"\(row.result.rawValue)\""
+            if let duration = row.duration { lines += ",\"duration_ms\":\(duration)" }
+            if let queued = row.queued { lines += ",\"q\":\(queued)" }
+            lines += "}\n"
+        }
+        lines += prefix + "\(records.count + 1),\"ms\":\(elapsed),\"op\":0,\"event\":\"capture.end\","
+        lines += "\"lost\":\(lost),\"overwritten\":\(lost),\"critical_lost\":\(critical),\"contended\":0,\"writer_dropped\":0,"
+        lines += "\"expired\":\(expired),\"suppressed\":\(suppressed),\"complete\":\(lost == 0 && expired == 0)}\n"
+        return lines
+    }
+}
+
+/// Main-actor transition log. No render callback touches this store.
+@MainActor @Observable final class PlaybackJournal {
+    static let shared = PlaybackJournal()
+    enum Mode { case off, recording, stopped }
+    private(set) var mode = Mode.off
+    private(set) var epoch: UInt64 = 0
+    private(set) var deadline: ContinuousClock.Instant?
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var store: Store?
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
+
+    init(now: @escaping () -> ContinuousClock.Instant = { .now }) { self.now = now }
+
+    private final class Store {
+        // Preserve the first fault and its lead-in after ring wrap.
+        var rows = [PlaybackRecord?](repeating: nil, count: 480)
+        var pinned = [PlaybackRecord]()
+        var head = 0, count = 0, next = 0, operations = 0
+        var lost = 0, critical = 0, expired = 0, suppressed = 0
+
+        init() { pinned.reserveCapacity(32) }
+
+        func expire(_ now: ContinuousClock.Instant) {
+            let oldest = now - .seconds(300)
+            while let first = pinned.first, first.time <= oldest {
+                if first.id <= next - count { expired += 1 }
+                pinned.removeFirst()
+            }
+            while count > 0, let first = rows[head], first.time <= oldest {
+                rows[head] = nil
+                head = (head + 1) % rows.count
+                count -= 1
+                expired += 1
+            }
+        }
+
+        func append(_ op: Int, _ stage: PlaybackStage, _ result: PlaybackResult,
+                    _ queued: UInt8?, _ duration: UInt32?, _ time: ContinuousClock.Instant) {
+            if count > 0, let last = rows[(head + count - 1) % rows.count],
+               last.op == op, last.stage == stage, last.result == result, last.queued == queued {
+                suppressed = min(suppressed + 1, Int(Int32.max))
+                return
+            }
+            if count == rows.count {
+                if let old = rows[head], !pinned.contains(where: { $0.id == old.id }) {
+                    lost += 1
+                    if old.result.failed { critical += 1 }
+                }
+                head = (head + 1) % rows.count
+                count -= 1
+            }
+            next += 1
+            let row = PlaybackRecord(id: next, time: time, op: op, stage: stage, result: result, queued: queued, duration: duration)
+            rows[(head + count) % rows.count] = row
+            count += 1
+            if result.failed && pinned.isEmpty {
+                for index in max(0, count - 32)..<count {
+                    if let entry = rows[(head + index) % rows.count] { pinned.append(entry) }
+                }
+            }
+        }
+    }
+
+    func start(inProgress: Bool = false) {
+        disable()
+        mode = .recording
+        store = Store()
+        deadline = now() + .seconds(900)
+        if inProgress { _ = begin(.alreadyPlaying, .ok) }
+        timer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self else { return }
+                self.refresh()
+            }
+        }
+    }
+
+    func stop() {
+        guard mode == .recording else { return }
+        mode = .stopped
+        deadline = min(now(), deadline ?? now()) + .seconds(300)
+        refresh()
+    }
+
+    func clear() {
+        refresh()
+        if mode == .recording {
+            epoch &+= 1
+            store = Store()
+        } else { disable() }
+    }
+
+    func disable() {
+        epoch &+= 1
+        timer?.cancel()
+        timer = nil
+        store = nil
+        deadline = nil
+        mode = .off
+    }
+
+    func refresh() {
+        guard let deadline else { return }
+        let time = now()
+        if time >= deadline {
+            if mode == .recording { stop() } else { disable() }
+        }
+        store?.expire(time)
+    }
+
+    func begin(_ stage: PlaybackStage = .play, _ result: PlaybackResult = .pending) -> PlaybackAttempt? {
+        guard mode == .recording else { return nil }
+        refresh()
+        guard mode == .recording, let store else { return nil }
+        store.operations += 1
+        let attempt = PlaybackAttempt(epoch: epoch, number: store.operations)
+        add(attempt, stage, result)
+        return attempt
+    }
+
+    func add(_ attempt: PlaybackAttempt, _ stage: PlaybackStage, _ result: PlaybackResult,
+             queued: Int? = nil, duration: Int? = nil) {
+        guard mode == .recording, epoch == attempt.epoch else { return }
+        refresh()
+        guard mode == .recording else { return }
+        store?.append(attempt.number, stage, result, queued.map { UInt8(clamping: min(4, $0)) },
+                      duration.map { UInt32(clamping: min(300_000, $0)) }, now())
+    }
+
+    func snapshot() -> PlaybackReport? {
+        refresh()
+        guard let store else { return nil }
+        var rows = store.pinned.filter { $0.id <= store.next - store.count }
+        rows.reserveCapacity(rows.count + store.count)
+        for index in 0..<store.count {
+            if let row = store.rows[(store.head + index) % store.rows.count] { rows.append(row) }
+        }
+        return PlaybackReport(epoch: epoch, records: rows, lost: store.lost, critical: store.critical,
+                              suppressed: store.suppressed, expired: store.expired)
+    }
+
+    func current(_ report: PlaybackReport) -> Bool {
+        refresh()
+        guard epoch == report.epoch, let first = report.records.first else { return false }
+        return first.time > now() - .seconds(300)
+    }
+}

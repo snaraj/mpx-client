@@ -165,12 +165,21 @@ final class ListenerRecording: Sendable {
                 guard active, row.playable, !library.utf8.contains(0), hex(track, 32), hex(digest, 64)
                     else { throw LocalError.format }
                 let context = Unmanaged.passUnretained(self).toOpaque()
+                var front: Data?
                 let layout: ListenerStream.Layout
                 let format: Format
                 if flac != nil {
                     var compressed = mpx_flac_layout()
-                    guard mpx_stream_flac_probe(server, library, track, digest, bytes,
-                                                context, Self.exchange, &compressed) else { throw LocalError.format }
+                    // The callback borrows a validated metadata prefix during
+                    // this synchronous probe only. Decode after playback opens.
+                    let opened = withUnsafeMutablePointer(to: &front) { box in
+                        mpx_stream_flac_probe_front(server, library, track, digest, bytes,
+                                                    context, Self.exchange, &compressed, box) { target, data, size in
+                            guard let target, let data, (1...2_097_152).contains(size) else { return }
+                            target.assumingMemoryBound(to: Data?.self).pointee = Data(bytes: data, count: Int(size))
+                        }
+                    }
+                    guard opened else { throw LocalError.format }
                     layout = .flac(compressed)
                     format = try Format(flac: compressed)
                 } else {
@@ -181,7 +190,7 @@ final class ListenerRecording: Sendable {
                     format = try Format(layout: wave)
                 }
                 guard active, row.matches(format) else { throw LocalError.format }
-                return ListenerStream(recording: self, layout: layout, format: format)
+                return ListenerStream(recording: self, layout: layout, format: format, front: front)
             } catch {
                 channel.cancel()
                 throw error
@@ -271,10 +280,12 @@ final class ListenerRecording: Sendable {
 }
 
 struct ListenerStream: Sendable {
+    let selection = UUID()
     let recording: ListenerRecording
     fileprivate enum Layout: Sendable { case wave(mpx_wave_layout), flac(mpx_flac_layout) }
     fileprivate let layout: Layout
     let format: Format
+    let front: Data?
 
     func read(frame: UInt64, attempt: UUID, batch: Bool = false) async throws -> [UInt8] {
         guard frame < format.frames else { throw LocalError.format }

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="92" height="22" role="img" aria-label="Rust 1.90+">
+  <title>Rust 1.90+</title>
+  <rect width="92" height="22" rx="4" fill="#293143"/>
+  <path d="M41 0H88q4 0 4 4v14q0 4-4 4H41Z" fill="#9e4b13"/>
+  <g fill="white" text-anchor="middle" font-family="Verdana, sans-serif" font-size="11">
+    <text x="20" y="15">Rust</text>
+    <text x="66" y="15">1.90+</text>
+  </g>
+</svg>

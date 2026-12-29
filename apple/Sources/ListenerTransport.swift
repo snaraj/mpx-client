@@ -224,6 +224,25 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
     private var timer: Task<Void, Never>?
     private var chunk: Data?
 
+    // Armed only for the first authorized range during an explicit capture.
+    // Observe dispatch to the first fragment taken by the protocol reader,
+    // including scheduling. This cannot identify a one-way network delay.
+    private var measureRange = false
+    private var dispatched: ContinuousClock.Instant?
+    private var firstFragment: Duration?
+
+    func measureFirstRange() {
+        condition.withLock { measureRange = true }
+    }
+
+    func finishMeasurement() -> Int? {
+        condition.withLock {
+            defer { measureRange = false; dispatched = nil; firstFragment = nil }
+            guard let parts = firstFragment?.components else { return nil }
+            return Int(parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000)
+        }
+    }
+
     init?(_ receipt: ListenerReceipt, lifetime: ListenerLifetime, key: SecKey) {
         guard lifetime.valid(lifetime.end),
               let port = NWEndpoint.Port(rawValue: receipt.port),
@@ -391,6 +410,10 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         while live && phase == .receiving && chunk == nil { condition.wait() }
         guard live, phase == .receiving, let fragment = chunk, fragment.count <= capacity
         else { condition.unlock(); return -1 }
+        if let dispatched {
+            firstFragment = dispatched.duration(to: .now)
+            self.dispatched = nil
+        }
         chunk = nil
         condition.unlock()
         fragment.copyBytes(to: bytes, count: fragment.count)
@@ -436,6 +459,10 @@ final class ListenerTransport: ListenerChannel, @unchecked Sendable {
         guard live, phase == .idle, chunk == nil else { condition.unlock(); throw ListenerCatalogError.retired }
         phase = .sending
         limit(operation.seconds)
+        if measureRange && operation.payload > 0 {
+            dispatched = .now
+            measureRange = false
+        }
         wire.send(content: request, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
             self.condition.lock()

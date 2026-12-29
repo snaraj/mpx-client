@@ -1,6 +1,7 @@
 import AVFoundation
 import CryptoKit
 import Foundation
+import ImageIO
 
 // Recorded synthetic observer metadata. The range fixture is generated
 // independently and never opens a file or a socket for the selected copy.
@@ -70,7 +71,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
 
     init(_ server: UInt64, hold: Int? = nil, fail: Int? = nil, holdPage: Bool = false, revisit: Bool = false,
          holdDetail: Bool = false, delayRetiredReply: Bool = false, flac: Int? = nil,
-         truncated: Bool = false, longFlac: Bool = false) throws {
+         truncated: Bool = false, longFlac: Bool = false, picture: Data? = nil) throws {
         self.holdDetail = holdDetail
         self.delayRetiredReply = delayRetiredReply
         self.holdPage = holdPage
@@ -96,6 +97,10 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
             file += Data([128, 0, 0, 34, 16, 0, 16, 0, 0, 0, 0, 0, 0, 0, 10, 196])
             file += bits == 16 ? Data([66, 240]) : Data([67, 112])
             file += Data([0, 0, longFlac ? 192 : 16, 0]) + Data(count: 16)
+            if let picture {
+                file[4] = 0
+                file.append(picture)
+            }
             if longFlac {
                 file += Self.verbatimBlocks(bits)
             } else {
@@ -317,6 +322,10 @@ enum ListenerStreamTests {
             var events: [Transition] = []
             var initial: [Duration] = []
             if let denied { source.denyOutput(at: denied) }
+            let journal = PlaybackJournal.shared
+            journal.start()
+            defer { journal.disable() }
+            output.attempt = journal.begin()
             output.play(stream: stream, seconds: revoke ? 3.95 : 3.6) { event in
                 if events.isEmpty { initial = source.admissions }
                 switch event {
@@ -338,6 +347,15 @@ enum ListenerStreamTests {
             guard events == (denied == nil ? [.started, revoke ? .failed : .ended] : [.failed]),
                   attempt != recording.attempt, output.position == nil else {
                 throw AdmissionFailure.drain
+            }
+            let observed = journal.snapshot()!.records
+            if denied != nil {
+                precondition(observed.last?.stage == .admission && observed.last?.result == .failed)
+                precondition(!observed.contains { $0.stage == .start })
+            } else if revoke {
+                precondition(observed.last?.stage == .session && observed.last?.result == .unavailable)
+            } else {
+                precondition(observed.last?.stage == .drain && !observed.contains { $0.result.failed })
             }
         }
         print("Listener output rejected denied scheduling and startup, then stopped on retirement.")
@@ -669,7 +687,54 @@ enum ListenerStreamTests {
         print("PASS progressive FLAC 16/24, four PCM buffers before tail, full decode and malformed-range retirement")
     }
 
+    private static func embeddedFront() async throws {
+        func word(_ n: Int) -> Data {
+            withUnsafeBytes(of: UInt32(n).bigEndian) { Data($0) }
+        }
+        for (type, mime) in [("public.png", "image/png"), ("public.jpeg", "image/jpeg")] {
+            let file = NSMutableData()
+            guard let bitmap = CGContext(data: nil, width: 768, height: 384, bitsPerComponent: 8,
+                                         bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                  let dest = CGImageDestinationCreateWithData(file, type as CFString, 1, nil)
+                else { throw LocalError.file }
+            bitmap.setFillColor(red: 0.85, green: 0.23, blue: 0.1, alpha: 1)
+            bitmap.fill(CGRect(x: 0, y: 0, width: 768, height: 384))
+            guard let image = bitmap.makeImage() else { throw LocalError.file }
+            CGImageDestinationAddImage(dest, image, nil)
+            guard CGImageDestinationFinalize(dest) else { throw LocalError.file }
+            let encoded = file as Data
+            let display = await FrontDecoder.shared.decode(encoded)
+            precondition(display?.width == 512 && display?.height == 256)
+            let slice = (Data([0]) + encoded).dropFirst()
+            precondition(ListenerArtwork.decode(slice) == nil)
+            let corrupt = Data(encoded.dropLast(8))
+            precondition(ListenerArtwork.decode(corrupt) == nil)
+            precondition(ListenerArtwork.decode(Data(count: 2_097_153)) == nil)
+            guard mpx_stream_flac_available() else { continue }
+            for input in [encoded, corrupt] {
+                var body = word(3) + word(mime.utf8.count) + Data(mime.utf8)
+                for n in [0, 768, 384, 24, 0, input.count] { body.append(word(n)) }
+                body.append(input)
+                let block = word(0x86000000 | body.count) + body
+                let channel = try StreamScript(7, flac: 16, picture: block)
+                let player = ListenerPlayer(output: StreamOutput())
+                await player.connect(channel, label: "Synthetic")
+                precondition(channel.offsets.isEmpty)
+                await player.select(player.rows[0])
+                guard let stream = player.stream else { throw LocalError.file }
+                if input == encoded { precondition(stream.front == encoded) }
+                else { precondition(stream.front.flatMap(ListenerArtwork.decode) == nil) }
+                let packet = try await Decoder(stream: stream, start: 0).next()
+                precondition(packet.frameLength == 4096 && channel.offsets == [0, 0])
+                player.stop()
+                precondition(!stream.recording.active && player.stream == nil)
+            }
+        }
+    }
+
     private static func flacIntegration() async throws {
+        try await embeddedFront()
         for bits in [16, 24] {
             for truncated in [false, true] {
                 let channel = try StreamScript(7, flac: bits, truncated: truncated)
