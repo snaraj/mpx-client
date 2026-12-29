@@ -1670,7 +1670,9 @@ struct ListenerShelf: View {
                     if !inline { Text(verbatim: added.name).lineLimit(1).fixedSize() }
                     Text("Added at \(index + 1)").lineLimit(1).fixedSize()
                     Image(systemName: "checkmark")
-                }.accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: added.name))
+                }.frame(minWidth: 44, minHeight: 44)
+                    .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: added.name))
+                    .accessibilityIdentifier("listener.added")
                 if !inline { Spacer(minLength: 0) }
                 Button {
                     if var list = book.lists.first(where: { $0.id == added.list }) {
