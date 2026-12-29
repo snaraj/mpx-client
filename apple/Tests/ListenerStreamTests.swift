@@ -71,7 +71,8 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
 
     init(_ server: UInt64, hold: Int? = nil, fail: Int? = nil, holdPage: Bool = false, revisit: Bool = false,
          holdDetail: Bool = false, delayRetiredReply: Bool = false, flac: Int? = nil,
-         truncated: Bool = false, longFlac: Bool = false, picture: Data? = nil) throws {
+         truncated: Bool = false, longFlac: Bool = false, picture: Data? = nil,
+         changeRevisit: Bool = false) throws {
         self.holdDetail = holdDetail
         self.delayRetiredReply = delayRetiredReply
         self.holdPage = holdPage
@@ -131,12 +132,12 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
             typealias Fields = [String: Any]
             let root = try JSONSerialization.jsonObject(with: search) as! Fields
             let row = ((root["result"] as! Fields)["items"] as! [Fields])[0]
-            func page(_ range: ClosedRange<Int>, _ next: Any) throws -> Data {
+            func page(_ range: ClosedRange<Int>, _ next: Any, changed: Bool = false) throws -> Data {
                 let items = range.map { index in
                     var item = row
                     if index <= 32 { item["id"] = String(format: "%032x", index) }
                     item["seq"] = index
-                    if index == 32 { item["album"] = "Other album" }
+                    if index == 32 { item["album"] = changed ? "Different album" : "Other album" }
                     return item
                 }
                 return try JSONSerialization.data(withJSONObject: ["ok": true, "result": ["items": items, "next": next]]) + Data([10])
@@ -146,7 +147,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
             prepared["id"] = track
             let reply = try JSONSerialization.data(withJSONObject: ["ok": true, "result": prepared]) + Data([10])
             script += try [page(1...32, 32), page(33...33, NSNull())]
-            if revisit { script.append(try page(1...32, 32)) }
+            if revisit { script.append(try page(1...32, 32, changed: changeRevisit)) }
             script.append(reply)
         } else {
             script += [search, detail]
@@ -365,11 +366,11 @@ enum ListenerStreamTests {
         let journal = PlaybackJournal.shared
         defer { journal.disable() }
         enum Scenario: CaseIterable {
-            case finish, cancelPage, cancelRevisit, retire, replace, clearPage, clearRevisit, late, off
+            case finish, cancelPage, cancelRevisit, retire, changed, replace, clearPage, clearRevisit, late, off
         }
         for scenario in Scenario.allCases {
             journal.disable()
-            let channel = try StreamScript(19, holdPage: true, revisit: true)
+            let channel = try StreamScript(19, holdPage: true, revisit: true, changeRevisit: scenario == .changed)
             let output = StreamOutput()
             let player = ListenerPlayer(output: output)
             await player.connect(channel, label: "Private Marker")
@@ -421,12 +422,20 @@ enum ListenerStreamTests {
             let records = report.records.filter { $0.stage != .catalog }
             let text = report.jsonLines()
             precondition(!text.contains("Private Marker") && !text.contains(page.rows[6].id.uuidString))
+            precondition(!text.contains("Different album"))
+            let changes = records.filter { $0.stage == .publication }
+            precondition(changes.count == (scenario == .changed ? 1 : 0))
             switch scenario {
-            case .cancelPage, .cancelRevisit, .replace, .retire:
+            case .cancelPage, .cancelRevisit, .replace, .retire, .changed:
                 let stage: PlaybackStage = scenario == .cancelPage ? .pageWait : .revisit
-                precondition(records.last?.stage == stage && output.starts.isEmpty)
-                precondition(records.last?.result == (scenario == .retire ? .failed : .cancelled))
-                precondition(records.contains { $0.result.failed } == (scenario == .retire))
+                let failure = scenario == .retire || scenario == .changed
+                let selected = records.last { $0.stage == .selection }!
+                let terminal = records.last { $0.stage == stage && $0.op == selected.op }
+                precondition(terminal?.result == (failure ? .failed : .cancelled) && output.starts.isEmpty)
+                precondition(records.contains { $0.result.failed } == failure)
+                if scenario == .changed {
+                    precondition(changes[0].op == selected.op && changes[0].result == .unavailable)
+                }
                 precondition(!records.contains { $0.stage == .play })
             default:
                 precondition(output.starts == [0] && channel.offsets == [0] && channel.requestCount == 7)

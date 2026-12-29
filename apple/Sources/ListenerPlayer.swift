@@ -26,16 +26,25 @@ final class ListenerPlayer {
     @ObservationIgnored private var attempt: PlaybackAttempt?
     // The retirement callback can reach the main actor before the cancelled
     // task resumes. Mark the cause before cancelling only this task's source.
-    private struct SelectionTrace {
-        var stage = PlaybackStage.prepare
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
+    private struct SelectionTrace: Sendable {
+        private struct State {
+            var cancelled = false
+            var interrupted: PlaybackAttempt?
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State())
+        var stage: PlaybackStage
+        init(stage: PlaybackStage = .prepare) { self.stage = stage }
+        var cancelled: Bool { state.withLock { $0.cancelled } }
+        func cancel() { state.withLock { $0.cancelled = true } }
+        func retire(_ attempt: PlaybackAttempt) { state.withLock { $0.interrupted = attempt } }
+        var interrupted: PlaybackAttempt? { state.withLock { $0.cancelled ? nil : $0.interrupted } }
     }
     @ObservationIgnored private var selectionTrace: SelectionTrace?
     @ObservationIgnored private var pageTrace: SelectionTrace?
 
     private func recordSelectionCancellation(_ explicit: Bool = false) {
         guard let trace = selectionTrace,
-              explicit || trace.cancelled.withLock({ $0 }) else { return }
+              explicit || trace.cancelled else { return }
         attempt?.record(trace.stage, .cancelled)
         if phase == .browsing {
             pendingTap?.attempt?.record(.pageWait, .cancelled)
@@ -75,7 +84,10 @@ final class ListenerPlayer {
             Task { @MainActor in
                 guard let self, self.generation == key else { return }
                 self.recordSelectionCancellation()
-                self.attempt?.record(.session, .unavailable)
+                if self.phase == .browsing, let attempt = self.pendingTap?.attempt ?? self.attempt {
+                    self.selectionTrace?.retire(attempt)
+                }
+                (self.pendingTap?.attempt ?? self.attempt)?.record(.session, .unavailable)
                 self.stop(.failed)
             }
         }
@@ -85,13 +97,25 @@ final class ListenerPlayer {
         }
     }
 
-    private func recordIssue(_ error: Error) {
-        guard let attempt, let fault = error as? ListenerCatalogError else { return }
+    private func recordIssue(_ error: Error, on original: PlaybackAttempt? = nil) {
+        guard let attempt = original ?? pendingTap?.attempt ?? attempt,
+              let fault = error as? ListenerCatalogError else { return }
         switch fault {
         case .retired: attempt.record(.session, .unavailable)
         case .changed: attempt.record(.publication, .unavailable)
         case .stale: attempt.record(.stale, .unavailable)
         default: break
+        }
+    }
+
+    private func pageFailed(_ error: Error, source key: UUID, trace: SelectionTrace?) {
+        if generation == key {
+            abandonPage(error)
+        } else if !Task.isCancelled, let original = trace?.interrupted,
+                  let fault = error as? ListenerCatalogError, fault == .changed || fault == .stale {
+            // The catalog retires first, then throws. Preserve that later
+            // explanation only for the interrupted operation and window.
+            recordIssue(fault, on: original)
         }
     }
 
@@ -118,7 +142,7 @@ final class ListenerPlayer {
             if pageTrace == nil { pageTrace = SelectionTrace(stage: .catalog) }
             selectionTrace = pageTrace
         }
-        let cancellation = selectionTrace?.cancelled
+        let cancellation = selectionTrace
         phase = .browsing
         page = nil
         do {
@@ -128,7 +152,7 @@ final class ListenerPlayer {
                     return (current, try current.load(action))
                 }
             } onCancel: {
-                cancellation?.withLock { $0 = true }
+                cancellation?.cancel()
                 source.cancel()
             }
             guard generation == key else { return }
@@ -148,7 +172,7 @@ final class ListenerPlayer {
                 await chooseVisible(tap.id, source: key, replay: tap, accepted: {})
             }
         } catch {
-            if generation == key { abandonPage(error) }
+            pageFailed(error, source: key, trace: cancellation)
         }
     }
 
@@ -197,14 +221,14 @@ final class ListenerPlayer {
         if target.id != current.id {
             attempt = journal.step(.revisit, after: trace)
             selectionTrace = attempt.map { _ in SelectionTrace(stage: .revisit) }
-            let cancellation = selectionTrace?.cancelled
+            let cancellation = selectionTrace
             phase = .browsing
             page = nil
             do {
                 let verified = try await withTaskCancellationHandler {
                     try await ListenerWorker().run { try catalog.revisit(target, from: current) }
                 } onCancel: {
-                    cancellation?.withLock { $0 = true }
+                    cancellation?.cancel()
                     source.cancel()
                 }
                 guard generation == key else { return }
@@ -219,7 +243,7 @@ final class ListenerPlayer {
                 page = verified
                 phase = .results
             } catch {
-                if generation == key { abandonPage(error) }
+                pageFailed(error, source: key, trace: cancellation)
                 return
             }
         }
@@ -239,7 +263,7 @@ final class ListenerPlayer {
         let key = generation
         attempt = PlaybackJournal.shared.step(.play, after: tap)
         selectionTrace = attempt.map { _ in SelectionTrace() }
-        let cancellation = selectionTrace?.cancelled
+        let cancellation = selectionTrace
         attempt?.record(.prepare, .pending)
         phase = .preparing
         page = nil
@@ -273,7 +297,7 @@ final class ListenerPlayer {
                 accepted = true
                 return opened
             } onCancel: {
-                cancellation?.withLock { $0 = true }
+                cancellation?.cancel()
                 source.cancel()
             }
             guard generation == key else { return }

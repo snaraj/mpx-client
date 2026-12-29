@@ -66,6 +66,10 @@ loads, the previous wait ends as `cancelled`. Only the latest choice
 can continue. Starting or clearing capture partway through can leave
 the start of a wait unknown.
 
+If the library changes during a check, the session may close before
+the catalog reports the change. Look for a later `catalog.changed` on
+the same `op`. A lost session alone does not establish the cause.
+
 If you cancel while the player checks a selection, the report marks
 preparation or the format probe and the end of that attempt as
 `cancelled`. The connection still ends. A damaged reply or an unexpected
