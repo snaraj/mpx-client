@@ -1027,9 +1027,7 @@ struct ListenerShelf: View {
     var reconnect: (() -> Void)?
     var connectionMessage: String?
     var forget: (() -> Void)?
-    // The selected listening profile leaves this nil. Only a separate
-    // display host can supply a visit and the exact allowed recording IDs.
-    var display: ShelfDisplay?
+    var display: ShelfDisplay? { player.previews.display }
     @Environment(\.scenePhase) private var scene
     @Environment(\.dynamicTypeSize) private var type
     @AppStorage("MPX.gallery.layout") private var layout = GalleryLayout.feed
@@ -2266,13 +2264,11 @@ struct ListenerShelf: View {
 
     private func artDescription(_ group: GalleryGroup, current: Bool) -> String {
         var value = current ? "Now playing" : ""
-        guard display != nil else { return value }
         if current { value += ", " }
         return value + coverSource(group.lead, selected: current, group: group)
     }
 
     private func coverSource(_ row: GalleryTrack, selected: Bool = false, group: GalleryGroup? = nil) -> String {
-        guard display != nil else { return "" }
         if (selected || playing?.id == row.id) && activeFront != nil { return "Embedded front cover" }
         let covers = shelfCovers(row, group: group)
         if covers.count > 1 { return EditionSleeves.description(covers) }
@@ -2299,7 +2295,7 @@ struct ListenerShelf: View {
             if !artist && !lead.artist.isEmpty {
                 Text(verbatim: lead.artist).font(.subheadline.weight(.medium)).foregroundStyle(tint).padding(.top, 3)
             }
-            if !artist, display != nil {
+            if !artist {
                 ReleaseSlot(entry: preview(lead), track: lead, recording: group.tracks.count > 1 ? lead.title : nil,
                             multipleEditions: shelfCovers(lead, group: group).count > 1,
                             holding: !expanded && (openingCover != nil || replacing))

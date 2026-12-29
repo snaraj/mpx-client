@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- Connect separately approved pages to the Apple library. Show a complete
+  page together and remove it when the visit ends. A picture-only approval
+  adds no metadata labels. The listening profile remains unchanged.
 - See separate covers on one Apple album tile when the artist and album
   names match and every displayed edition has an approved cover. Opening
   the album keeps the original song order.
