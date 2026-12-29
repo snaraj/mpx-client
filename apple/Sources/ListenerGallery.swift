@@ -79,6 +79,13 @@ struct GalleryQuery: Equatable, Sendable {
     let revision: UUID
     let text: String
     let regex: Bool
+
+    // A canonically equivalent edit can change the number of input scalars.
+    // Match the cache and display checks when deciding to restart a search.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.visit == rhs.visit && lhs.revision == rhs.revision && lhs.regex == rhs.regex &&
+            lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
 }
 
 struct GalleryHits: Sendable {
@@ -815,6 +822,10 @@ struct ListenerShelf: View {
     private var tint: Color { icon.highlight }
     private var query: String { player.pages.last?.query ?? "" }
     private var queryChanged: Bool { !query.utf8.elementsEqual(draft.utf8) }
+    private var staleSubmission: Bool {
+        guard let pending else { return false }
+        return !pending.utf8.elementsEqual(draft.utf8)
+    }
     private var source: UUID { player.generation }
     private var playing: GalleryTrack? { player.stream.map { GalleryTrack($0.recording.row) } }
 
@@ -864,11 +875,11 @@ struct ListenerShelf: View {
                 restore = nil
                 listKey = UUID()
             }
-            .onChange(of: draft) {
-                if pending != draft { pending = nil }
+            .onChange(of: staleSubmission) {
+                if staleSubmission { pending = nil }
             }
             .onChange(of: player.phase) {
-                guard player.phase == .results, let pending, pending == draft else { return }
+                guard player.phase == .results, let pending, !staleSubmission else { return }
                 submit(pending)
             }
             .onChange(of: source) {

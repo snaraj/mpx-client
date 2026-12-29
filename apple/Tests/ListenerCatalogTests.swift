@@ -611,6 +611,21 @@ enum ListenerCatalogTests {
             return hits
         }
         check(both, .albums, source: visit)
+        // Replacing an accent with its decomposed form must start a new
+        // lookup, even when Swift considers the display strings equal.
+        for pattern in [false, true] {
+            let composed = find("été", regex: pattern)
+            let decomposed = find("e\u{301}te\u{301}", regex: pattern)
+            precondition(composed.query.text == decomposed.query.text)
+            precondition(composed.query != decomposed.query)
+            precondition(!results.canShow(composed.query, for: decomposed.query))
+            precondition(results.canShow(decomposed.query, for: decomposed.query))
+            precondition(!composed.rows.isEmpty && composed.rows.map(\.id) == decomposed.rows.map(\.id))
+        }
+        let withinLimit = find(String(repeating: "é", count: 129))
+        let overLimit = find(String(repeating: "e\u{301}", count: 129))
+        precondition(withinLimit.query != overLimit.query &&
+                     withinLimit.problem == nil && overLimit.problem != nil)
         let literal = find("ete")
         precondition(!literal.rows.isEmpty && literal.suggestions.count <= 4)
         precondition(literal.rows.map(\.id) == results.tracks.filter {
