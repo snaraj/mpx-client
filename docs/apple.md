@@ -286,7 +286,9 @@ A host with an authorized [observer](contract.md#native-observer) can present
 the separate listener shelf. Scroll to browse more
 music. MPX fetches up to 32 matches at a time and keeps at most 66 batches
 from this search in memory. Narrow the search to reach other matches. The
-wizard opens the view, sorting, filter and connection controls. Choose
+wizard opens sorting, filter and connection controls. Choose a view at the
+top of the library. At larger text sizes, tap the current view name to see
+the other views. Choose
 **Sort loaded tracks A–Z** to order the tracks you’ve loaded by title.
 Equal titles keep their library order. Albums and artists appear in the
 order of their first track in these results. Tap **Loaded tracks A–Z**
@@ -295,7 +297,11 @@ to clear sorting and any active filter.
 Feed groups neighboring tracks with the same artist and album, keeping
 playback in the order you see. Albums and Matrix
 group matching tracks across all loaded results. MPX draws the illustrations
-locally, without requesting cover art.
+locally, without requesting cover art. Tap an album or artist to see its
+tracks. After listening, minimize the player and tap the back arrow above
+the tracks to return to the same spot in **Albums**, **Artists** or
+**Matrix**. You can also choose **Library view** in the expanded player’s
+wizard menu to change the view you’ll see when you minimize.
 
 Albums and Matrix show empty sleeves while the library opens. If the
 host offers reconnection, tap **Connect** below the message to return

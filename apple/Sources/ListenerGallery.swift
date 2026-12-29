@@ -485,6 +485,13 @@ struct GalleryResults {
     private var onlyPlayable = false
     private var sortLocale: Locale?
 
+    // Resolve the current display rows again after a page refresh. A group
+    // key is a navigation hint, never permission to reuse a recording.
+    func detail(_ key: GalleryGroup.Key?, source: UUID) -> GalleryGroup? {
+        guard let key, source == self.source else { return nil }
+        return groups.first { $0.key == key }
+    }
+
     mutating func update(_ pages: [ListenerPage], source: UUID, layout: GalleryLayout,
                          sorted: Bool, playableOnly: Bool) {
         let locale = sorted ? Locale.current : nil
@@ -653,6 +660,9 @@ struct ListenerShelf: View {
                 scrollAnchor = nil
                 unfilteredAnchor = nil
                 restore = nil
+                // A deep scroll offset belongs to the old authorization.
+                // Recreate the scroll view so a short recovery action is visible.
+                listKey = UUID()
                 pendingForget = false
                 showingOptions = false
                 playableOnly = false
@@ -708,7 +718,7 @@ struct ListenerShelf: View {
         if !book.lists.isEmpty || sheet != nil {
             listRows = Dictionary(tracks.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         } else { listRows.removeAll() }
-        if let selectedGroup, !results.groups.contains(where: { $0.key == selectedGroup }) {
+        if selectedGroup != nil && results.detail(selectedGroup, source: source) == nil {
             self.selectedGroup = nil
         }
         // Restore only a display position. No rows leave the current search.
@@ -823,7 +833,7 @@ struct ListenerShelf: View {
 
     private var standardTabs: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 22) {
+            HStack(spacing: 19) {
                 ForEach(GalleryLayout.allCases) { mode in
                     Button {
                         selectedGroup = nil
@@ -831,7 +841,7 @@ struct ListenerShelf: View {
                     } label: {
                         Text(mode.rawValue).font(.subheadline.weight(.semibold))
                             .foregroundStyle(mode == layout ? ivory : mist)
-                            .frame(minHeight: 44).contentShape(Rectangle())
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                             .overlay(alignment: .bottom) {
                                 if mode == layout { Capsule().fill(tint).frame(height: 2) }
                             }
@@ -842,9 +852,22 @@ struct ListenerShelf: View {
         }.scrollIndicators(.hidden)
     }
 
+    private var openGroup: GalleryGroup? {
+        guard player.connected, player.phase != .failed, connectionMessage == nil, !player.pages.isEmpty else { return nil }
+        return results.detail(selectedGroup, source: source)
+    }
+
     private var library: some View {
-        VStack(spacing: 0) {
-            if layout == .playlists, !searching, availableLists,
+        let group = openGroup
+        return VStack(spacing: 0) {
+            if group != nil && !localSearch {
+                Button { selectedGroup = nil } label: {
+                    Label(layout.rawValue, systemImage: "chevron.left")
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(tint)
+                    .accessibilityIdentifier("listener.groupBack")
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20)
+            } else if layout == .playlists, !searching, availableLists,
                let list = book.lists.first(where: { $0.id == book.selected }) {
                 HStack {
                     Button { book.selected = nil } label: {
@@ -869,8 +892,28 @@ struct ListenerShelf: View {
                     .accessibilityIdentifier("listener.clearOrder")
             }
             ZStack {
-                catalogResults.opacity(localSearch ? 0 : 1)
-                    .accessibilityHidden(localSearch).allowsHitTesting(!localSearch)
+                // Keep the shelf in place. Only the visible surface accepts
+                // touches, accessibility focus and requests for another batch.
+                catalogResults.opacity(localSearch || group != nil ? 0 : 1)
+                    .accessibilityHidden(localSearch || group != nil)
+                    .allowsHitTesting(!localSearch && group == nil)
+                if let group {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            searchAdvice
+                            release(group, artist: layout == .artists)
+                                .disabled(queryChanged || player.phase == .preparing || replacing)
+                            // Complete a release split across a page boundary. An
+                            // unrelated short album must not drain the catalog.
+                            if let tail = player.pages.last?.rows.last,
+                               group.tracks.contains(where: { $0.id == tail.id }) {
+                                moreResults
+                            }
+                        }.padding(.horizontal, 20).padding(.vertical, 16)
+                    }.scrollDismissesKeyboard(.interactively)
+                        .opacity(localSearch ? 0 : 1)
+                        .accessibilityHidden(localSearch).allowsHitTesting(!localSearch)
+                }
                 if localSearch && player.connected && displayedSource == source { loadedResults }
             }
         }
@@ -896,14 +939,18 @@ struct ListenerShelf: View {
         }.scrollDismissesKeyboard(.interactively)
     }
 
+    @ViewBuilder private var searchAdvice: some View {
+        if !ListenerCatalog.accepts(draft) {
+            Text("Use up to 256 characters on one line.").foregroundStyle(tint)
+        } else if searching && queryChanged {
+            Button("Restore search") { draft = query }.frame(minHeight: 44)
+        }
+    }
+
     private var catalogResults: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if !ListenerCatalog.accepts(draft) {
-                    Text("Use up to 256 characters on one line.").foregroundStyle(tint)
-                } else if searching && queryChanged {
-                    Button("Restore search") { draft = query }.frame(minHeight: 44)
-                }
+                searchAdvice
                 if let message = connectionMessage {
                     Text(message).foregroundStyle(mist)
                         .fixedSize(horizontal: false, vertical: true).padding(.vertical, 16)
@@ -935,17 +982,23 @@ struct ListenerShelf: View {
                             .foregroundStyle(mist).padding(.vertical, 24)
                     }
                     content.disabled(queryChanged || player.phase == .preparing || replacing)
-                    if layout != .playlists || searching, let tail = player.pages.last, tail.hasNext, player.stream == nil, !replacing, !queryChanged, restore == nil {
-                        if tail.number < 66 {
-                            Color.clear.frame(height: 20).id(tail.id)
-                                .onAppear { advance(tail) }
-                        } else {
-                            Text("Refine your search to see more recordings.").foregroundStyle(mist)
-                        }
-                    }
+                    if selectedGroup == nil { moreResults }
                 }
             }.scrollTargetLayout().padding(.horizontal, 20).padding(.vertical, 16)
         }.scrollPosition(id: $scrollAnchor, anchor: .top).scrollDismissesKeyboard(.interactively).id(listKey)
+    }
+
+    @ViewBuilder private var moreResults: some View {
+        if layout != .playlists || searching, let tail = player.pages.last, tail.hasNext, player.stream == nil, !replacing, !queryChanged, restore == nil {
+            if tail.number < 66 {
+                // A wide grid can fit several batches without the footer
+                // leaving the screen. Run once for each visible cursor.
+                Color.clear.frame(height: 20)
+                    .task(id: tail.id) { advance(tail) }
+            } else {
+                Text("Refine your search to see more recordings.").foregroundStyle(mist)
+            }
+        }
     }
 
     private var sleeveColumns: [GridItem] {
@@ -1206,44 +1259,53 @@ struct ListenerShelf: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let selectedGroup, let group = results.groups.first(where: { $0.key == selectedGroup }) {
-            Button { self.selectedGroup = nil } label: {
-                Label(layout.rawValue, systemImage: "chevron.left").frame(minHeight: 44)
-            }.buttonStyle(.plain).foregroundStyle(tint)
-            release(group, artist: layout == .artists)
-        } else {
-            switch layout {
-            case .feed:
-                ForEach(results.groups) { group in release(group, artist: false) }
-            case .playlists:
-                if searching {
-                    ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
-                } else if availableLists { playlistContent }
-            case .tracks:
+        switch layout {
+        case .feed:
+            ForEach(results.groups) { group in release(group, artist: false) }
+        case .playlists:
+            if searching {
                 ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
-            case .artists:
+            } else if availableLists { playlistContent }
+        case .tracks:
+            ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
+        case .artists:
+            ForEach(results.groups) { group in
+                Button { self.selectedGroup = group.key } label: {
+                    HStack(spacing: 14) {
+                        art(group.lead).frame(width: 64)
+                        Text(verbatim: group.lead.artist.isEmpty ? "Unknown artist" : group.lead.artist)
+                            .font(.headline).multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(mist)
+                    }.padding(.vertical, 8).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("listener.artist." + String(group.id))
+            }
+        case .albums, .matrix:
+            LazyVGrid(columns: sleeveColumns, alignment: .leading, spacing: 20) {
                 ForEach(results.groups) { group in
+                    let current = player.stream.map { stream in
+                        group.tracks.contains { $0.id == stream.recording.row.id }
+                    } ?? false
                     Button { self.selectedGroup = group.key } label: {
-                        HStack(spacing: 14) {
-                            art(group.lead).frame(width: 64)
-                            Text(verbatim: group.lead.artist.isEmpty ? "Unknown artist" : group.lead.artist)
-                                .font(.headline).multilineTextAlignment(.leading)
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(mist)
-                        }.padding(.vertical, 8).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityIdentifier("listener.artist." + String(group.id))
-                }
-            case .albums, .matrix:
-                LazyVGrid(columns: sleeveColumns, alignment: .leading, spacing: 20) {
-                    ForEach(results.groups) { group in
-                        Button { self.selectedGroup = group.key } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                art(group.lead)
-                                if layout == .albums || type.isAccessibilitySize { credits(group.lead) }
-                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: albumName(group.lead) + ", " + group.lead.artist))
-                            .accessibilityIdentifier((layout == .matrix ? "listener.tile." : "listener.album.") + String(group.id))
-                    }
+                        VStack(alignment: .leading, spacing: 7) {
+                            art(group.lead).overlay(alignment: .bottomTrailing) {
+                                if current && layout == .matrix && !type.isAccessibilitySize {
+                                    Image(systemName: "waveform").font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(ivory).padding(6)
+                                        .background(midnight, in: RoundedRectangle(cornerRadius: 8))
+                                        .padding(5).accessibilityHidden(true)
+                                }
+                            }
+                            if layout == .albums || type.isAccessibilitySize {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    credits(group.lead)
+                                    if current { Image(systemName: "waveform").foregroundStyle(tint) }
+                                }
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: albumName(group.lead) + ", " + group.lead.artist))
+                        .accessibilityValue(current ? "Now playing" : "")
+                        .accessibilityIdentifier((layout == .matrix ? "listener.tile." : "listener.album.") + String(group.id))
                 }
             }
         }
@@ -1302,7 +1364,7 @@ struct ListenerShelf: View {
         let sequence: [GalleryTrack]
         if localSearch { sequence = loadedMatches }
         else if let selectedGroup {
-            sequence = results.groups.first { $0.key == selectedGroup }?.tracks ?? []
+            sequence = results.detail(selectedGroup, source: source)?.tracks ?? []
         } else { sequence = tracks }
         let id = stream.recording.row.id
         guard let index = sequence.firstIndex(where: { $0.id == id }) else { return GallerySteps() }
@@ -1455,12 +1517,29 @@ struct ListenerShelf: View {
             .background(ivory.opacity(0.09))
     }
 
+    private var connectionOptions: some View {
+        Section("Connection") {
+            if !player.label.isEmpty { Text(verbatim: player.label) }
+            if let cancelConnection { Button("Cancel connection") { showingOptions = false; cancelConnection() } }
+            else if player.connected { Button("Disconnect") { showingOptions = false; (disconnect ?? player.stop)() } }
+            else if let reconnect { Button("Connect") { showingOptions = false; reconnect() } }
+            else if let disconnect { Button("Back to library") { showingOptions = false; disconnect() } }
+            if forget != nil {
+                Button("Forget server", role: .destructive) { pendingForget = true; showingOptions = false }
+            }
+        }
+    }
+
     private var options: some View {
         NavigationStack {
             Form {
+                if type.isAccessibilitySize { connectionOptions }
                 Section {
-                    Picker("View", selection: $layout) {
-                        ForEach(GalleryLayout.allCases) { item in Text(item.rawValue).tag(item) }
+                    if expanded || (openGroup != nil && !localSearch) ||
+                        (layout == .playlists && !searching && availableLists && book.selected != nil) {
+                        Picker("Library view", selection: $layout) {
+                            ForEach(GalleryLayout.allCases) { item in Text(item.rawValue).tag(item) }
+                        }
                     }
                     Toggle("Compact sleeves", isOn: $compactArt)
                     Toggle("Playable tracks only", isOn: $playableOnly)
@@ -1471,20 +1550,20 @@ struct ListenerShelf: View {
                 } header: {
                     Text("Library")
                 } footer: {
-                    Text("MPX draws original illustrations when cover art is unavailable.")
+                    Text("Missing covers use MPX illustrations.")
                 }
-                Section("Connection") {
-                    if !player.label.isEmpty { Text(verbatim: player.label) }
-                    if let cancelConnection { Button("Cancel connection") { showingOptions = false; cancelConnection() } }
-                    else if player.connected { Button("Disconnect") { showingOptions = false; (disconnect ?? player.stop)() } }
-                    else if let reconnect { Button("Connect") { showingOptions = false; reconnect() } }
-                    else if let disconnect { Button("Back to library") { showingOptions = false; disconnect() } }
-                    if forget != nil {
-                        Button("Forget server", role: .destructive) { pendingForget = true; showingOptions = false }
-                    }
-                }
-            }.navigationTitle("Library options")
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingOptions = false } } }
+                if !type.isAccessibilitySize { connectionOptions }
+            }.safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    Text("Library options").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button { showingOptions = false } label: {
+                        Text("Done").font(.headline).padding(.horizontal, 8)
+                            .frame(minWidth: 52, minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(tint).fixedSize()
+                }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 4)
+                    .background(.regularMaterial)
+            }
                 .sheet(isPresented: $showingIcons) {
                     AppSettings(icons: player.stream == nil ? IconSystem.device : nil, playing: player.active)
                 }
