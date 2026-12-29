@@ -136,9 +136,10 @@ final class ListenerPlayer {
         }
         if case .next = action { appending = true } else { pages.removeAll() }
         attempt = PlaybackJournal.shared.begin(.catalog)
-        // A tap can join a page that started before capture. Cancelling the
-        // fetch retires the connection, so all its appends can share one flag.
-        if appending {
+        // A tap can join an append that started before capture. Every load
+        // has a fresh attempt during capture. Cancellation or retirement
+        // ends this connection, so its loads can reuse one marker.
+        if appending || attempt != nil {
             if pageTrace == nil { pageTrace = SelectionTrace(stage: .catalog) }
             selectionTrace = pageTrace
         }

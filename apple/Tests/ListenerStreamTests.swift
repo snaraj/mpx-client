@@ -17,6 +17,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
     private let lock = NSLock()
     private var live = true
     private var retired: (@Sendable () -> Void)?
+    private var changeOnRelease = false
     private var next = 0
     private var trace: [UInt64] = []
     private let hold: Int?
@@ -185,6 +186,16 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
         if !ready { handler() }
     }
 
+    // Delay only notification. Revocation itself remains immediate.
+    func stagePageFailure(changed: Bool, delayed: Bool) -> (@Sendable () -> Void)? {
+        lock.withLock {
+            changeOnRelease = changed
+            guard delayed else { return nil }
+            defer { retired = nil }
+            return retired
+        }
+    }
+
     func exchange(_ request: Data, limit: Int) throws -> Data {
         let index = lock.withLock {
             defer { next += 1 }
@@ -195,6 +206,7 @@ private final class StreamScript: ListenerChannel, @unchecked Sendable {
         }
         if holdPage && index == 4 && replies.count == 6 {
             guard release.wait(timeout: .now() + 5) == .success else { throw LocalError.file }
+            if lock.withLock({ changeOnRelease }) { throw ListenerCatalogError.changed }
             let fields = try JSONSerialization.jsonObject(with: request) as! [String: Any]
             precondition(fields["op"] as? String == "search" && fields["after"] == nil)
         }
@@ -360,6 +372,49 @@ enum ListenerStreamTests {
             }
         }
         print("Listener output rejected denied scheduling and startup, then stopped on retirement.")
+    }
+
+    private static func catalogEvents() async throws {
+        let journal = PlaybackJournal.shared
+        defer { journal.disable() }
+        enum End: CaseIterable { case cancellation, retirement, change }
+        for delayed in [false, true] {
+            for end in End.allCases {
+                for which in 0..<3 {
+                    journal.disable()
+                    let channel = try StreamScript(20, holdPage: true, revisit: true)
+                    let player = ListenerPlayer(output: StreamOutput())
+                    await player.connect(channel, label: "Demo")
+                    let first = player.page!, key = player.generation
+                    channel.release.signal()
+                    await player.load(.next(first), source: key, displayed: first.id)
+                    let page = player.page!
+                    let actions: [ListenerPageRequest] = [.search("Secret query"), .first(page), .previous(page)]
+                    journal.start()
+                    let task = Task { await player.load(actions[which], source: key, displayed: page.id) }
+                    try await waitUntil { channel.requestCount == 5 }
+                    let notify = channel.stagePageFailure(changed: end == .change, delayed: delayed)
+                    precondition((notify != nil) == delayed)
+                    switch end {
+                    case .cancellation: task.cancel()
+                    case .retirement: channel.cancel()
+                    case .change: channel.release.signal()
+                    }
+                    await task.value
+                    notify?()
+                    await Task.yield()
+                    let report = journal.snapshot()!
+                    let rows = report.records
+                    let expected: PlaybackResult = end == .cancellation ? .cancelled : .failed
+                    precondition(!channel.active && !player.connected && !report.jsonLines().contains("Secret query"))
+                    precondition(Set(rows.map(\.op)).count == 1)
+                    precondition(rows.filter { $0.stage == .catalog }.map(\.result) == [.pending, expected])
+                    precondition(rows.filter { $0.stage == .publication }.count == (end == .change ? 1 : 0))
+                    if end == .cancellation { precondition(rows.count == 2) }
+                }
+            }
+        }
+        print("PASS catalog cancellation, retirement and confirmed changes across notification orders")
     }
 
     private static func selectionEvents() async throws {
@@ -1217,6 +1272,7 @@ enum ListenerStreamTests {
         try await flacBlocks()
         try await flacIntegration()
         try await selectionCancellation()
+        try await catalogEvents()
         try await selectionEvents()
         let output = StreamOutput()
         let player = ListenerPlayer(output: output)
