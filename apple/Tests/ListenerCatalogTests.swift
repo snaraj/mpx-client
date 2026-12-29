@@ -719,6 +719,65 @@ enum ListenerCatalogTests {
         precondition(complete.release == ["Live", "Stereo", "2020-11-05", "2021", "1999-09-09"])
         precondition(complete.originals(for: blue) == ["Title · Original song", "Album · Original album",
                                                      "Disc 02/04", "Track 07/13"])
+        let fullFields = ShelfDisplay.Fields(catalogNumber: true, medium: true)
+        let oneField = ShelfDisplay.Fields(catalogNumber: false, medium: true)
+        func extraVisit(_ fields: ShelfDisplay.Fields) -> UUID {
+            display.begin(source: visit, page: firstBatch, approved: exact,
+                          permissions: [blue.id: fields], until: expiry)!
+        }
+        func extra(_ id: UUID, _ catalog: String?, _ media: String?,
+                   row: UUID? = nil, track: String? = nil, version: String? = nil) -> ShelfDisplay.Originals {
+            .init(visit: id, row: row ?? blue.id, track: track ?? (item(1)["id"] as! String),
+                  version: version ?? (wav["version"] as! String), catalogNumber: catalog, medium: media)
+        }
+        let supplement = extraVisit(fullFields)
+        let request = extra(supplement, "CT-001", "Vinyl")
+        precondition(display.present(supplement, row: blue.id, originals: request) { (tagged, pixels) })
+        let credit = display.entry(for: blue, source: visit)!
+        precondition(credit.originals(for: blue) == complete.originals(for: blue) +
+                     ["Catalog · CT-001", "Medium · Vinyl"])
+        precondition(credit.release == complete.release && credit.image != nil)
+        // A missing response differs from an explicit answer with absent tags.
+        precondition(!display.present(supplement, row: blue.id) { (tagged, pixels) })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        let narrowed = extraVisit(oneField)
+        let mediaOnly = extra(narrowed, nil, "Shellac")
+        precondition(display.present(narrowed, row: blue.id, originals: mediaOnly) { (doc, pixels) })
+        precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == ["Medium · Shellac"])
+        let wrongField = extra(narrowed, "CT-002", nil)
+        precondition(!display.present(narrowed, row: blue.id, originals: wrongField) { (tagged, pixels) })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        let regular = beginDisplayVisit()
+        let noGrant = extra(regular, "CT-002", "CD")
+        precondition(!display.present(regular, row: blue.id, originals: noGrant) { (tagged, pixels) })
+        let onlyCatalog = extraVisit(.init(catalogNumber: true, medium: false))
+        let number = extra(onlyCatalog, "001-02", nil)
+        precondition(display.present(onlyCatalog, row: blue.id, originals: number) { (doc, pixels) })
+        precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == ["Catalog · 001-02"])
+        let wrongMedium = extra(onlyCatalog, nil, "Vinyl")
+        precondition(!display.present(onlyCatalog, row: blue.id, originals: wrongMedium) { (doc, pixels) })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        for defect in 0..<9 {
+            let token = extraVisit(fullFields)
+            let missing = extra(token, nil, nil)
+            precondition(display.present(token, row: blue.id, originals: missing) { (doc, pixels) })
+            precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == [])
+            let bad = [request, extra(token, "CT-001", nil, row: amber.id),
+                       extra(token, nil, "CD", track: item(2)["id"] as? String),
+                       extra(token, "CT-001", "CD", version: String(repeating: "0", count: 64)),
+                       extra(token, "abc\nxyz", "CD"), extra(token, "CT", "  "),
+                       extra(token, nil, String(repeating: "a", count: 121)),
+                       extra(token, "A\u{202e}B", nil),
+                       extra(token, String(repeating: "💿", count: 121), nil)][defect]
+            precondition(!display.present(token, row: blue.id, originals: bad) { (tagged, pixels) })
+            precondition(display.entry(for: blue, source: visit) == nil)
+        }
+        precondition(display.begin(source: visit, page: firstBatch, approved: [blue.id],
+                                   permissions: [amber.id: fullFields], until: expiry) == nil)
+        let neither = ShelfDisplay.Fields(catalogNumber: false, medium: false)
+        precondition(display.begin(source: visit, page: firstBatch, approved: [blue.id],
+                                   permissions: [blue.id: neither], until: expiry) == nil)
+        print("PASS separate catalog and medium, omission, narrowing and changed identity")
         for field in allTags.keys {
             var invalid = metadata.merging(allTags) { _, new in new }
             invalid[field] = "hidden\nline"

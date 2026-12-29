@@ -264,7 +264,23 @@ final class ShelfDisplay {
         let representative: Int
     }
 
+    // The host authenticates this exact field table together with the
+    // ordered recording identities, visit, publication and expiry.
+    // Never infer this permission from a display row or its JSON.
+    struct Fields {
+        let catalogNumber, medium: Bool
+    }
+
+    // Supply both nullable values only from the additional bounded
+    // callback for this slot. An omitted callback is not an empty reply.
+    struct Originals {
+        let visit, row: UUID
+        let track, version: String
+        let catalogNumber, medium: String?
+    }
+
     struct Entry {
+        let catalogNumber, medium: String?
         let image: CGImage?
         var cover: Cover? { image.map { Cover(image: $0, external: external) } }
         let revision: String?
@@ -285,6 +301,8 @@ final class ShelfDisplay {
             if let album, !album.utf8.elementsEqual(row.album.utf8) { fields.append("Album · " + album) }
             if let discNumber { fields.append("Disc " + discNumber) }
             if let trackNumber { fields.append("Track " + trackNumber) }
+            if let catalogNumber { fields.append("Catalog · " + catalogNumber) }
+            if let medium { fields.append("Medium · " + medium) }
             return fields
         }
     }
@@ -309,6 +327,7 @@ final class ShelfDisplay {
         let deadline: ContinuousClock.Instant
         let rows: [UUID: ListenerRow.PlaylistKey]
         let albums: [Set<UUID>: UUID]
+        let permissions: [UUID: Fields]
     }
 
     private var visit: Visit?
@@ -318,7 +337,7 @@ final class ShelfDisplay {
     // Only called by a host with an independent decision. Never infer a
     // display approval from the current connection or the playing track.
     func begin(source: UUID, page: ListenerPage, approved: [UUID], albums: [Album] = [],
-               editions: [Edition] = [],
+               editions: [Edition] = [], permissions: [UUID: Fields] = [:],
                until deadline: ContinuousClock.Instant) -> UUID? {
         withdraw()
         let now = ContinuousClock.now
@@ -329,6 +348,9 @@ final class ShelfDisplay {
             guard rows[id] == nil, let row = page.rows.first(where: { $0.id == id }) else { return nil }
             rows[id] = row.playlistKey
         }
+        guard permissions.count <= approved.count, permissions.allSatisfy({ row, grant in
+            rows[row] != nil && (grant.medium || grant.catalogNumber)
+        }) else { return nil }
         guard albums.count <= approved.count, editions.count <= approved.count - albums.count else { return nil }
         var covered: UInt16 = 0
         var groups = [Set<UUID>: UUID]()
@@ -364,7 +386,8 @@ final class ShelfDisplay {
             groups[ids] = representative
         }
         guard ContinuousClock.now < deadline else { return nil }
-        let current = Visit(source: source, pages: pages, deadline: deadline, rows: rows, albums: groups)
+        let current = Visit(source: source, pages: pages, deadline: deadline, rows: rows,
+                            albums: groups, permissions: permissions)
         visit = current
         let id = current.id
         timer = Task { [weak self] in
@@ -391,13 +414,15 @@ final class ShelfDisplay {
     // picture and visit. Copy just the bounded, admitted presentation.
     // A missing callback clears even a previously visible warm response.
     @discardableResult
-    func present(_ id: UUID, row: UUID, admitted: () -> (Data, Data)?) -> Bool {
+    func present(_ id: UUID, row: UUID, originals: Originals? = nil,
+                 admitted: () -> (Data, Data)?) -> Bool {
         // A delayed result from another visit cannot clear its successor.
         // A row outside this visit's approval invalidates the current page.
         guard let current = visit, id == current.id else { return false }
         guard let key = current.rows[row], ContinuousClock.now < current.deadline,
+              Self.permitted(originals, for: row, key: key, in: current),
               let (bytes, pixels) = admitted(),
-              let entry = Self.entry(key, document: bytes, pixels: pixels),
+              let entry = Self.entry(key, document: bytes, pixels: pixels, originals: originals),
               visit?.id == id, ContinuousClock.now < current.deadline else {
             if visit?.id == id { withdraw() }
             return false
@@ -432,7 +457,19 @@ final class ShelfDisplay {
         return cover
     }
 
-    private static func entry(_ key: ListenerRow.PlaylistKey, document: Data, pixels: Data) -> Entry? {
+    private static func permitted(_ extra: Originals?, for row: UUID,
+                                  key: ListenerRow.PlaylistKey, in visit: Visit) -> Bool {
+        guard let fields = visit.permissions[row] else { return extra == nil }
+        guard let extra, extra.visit == visit.id, extra.row == row,
+              extra.track.utf8.prefix(33).count == 32,
+              extra.version.utf8.prefix(65).count == 64,
+              key.matches(track: extra.track, version: extra.version) else { return false }
+        return (fields.catalogNumber || extra.catalogNumber == nil) &&
+            (fields.medium || extra.medium == nil)
+    }
+
+    private static func entry(_ key: ListenerRow.PlaylistKey, document: Data, pixels: Data,
+                              originals: Originals?) -> Entry? {
         guard document.count <= 32 * 1024, pixels.count <= 128 * 128 * 3,
               let doc = try? JSONDecoder().decode(Document.self, from: document),
               doc.schema == 1, doc.source == "embedded", key.matches(track: doc.track, version: doc.version),
@@ -446,10 +483,11 @@ final class ShelfDisplay {
             guard credit.position == position else { return nil }
             last = role
         }
-        let tags = [doc.title, doc.album, doc.discNumber, doc.trackNumber, doc.edition,
+        let tags = [originals?.catalogNumber, originals?.medium, doc.title, doc.album, doc.discNumber, doc.trackNumber, doc.edition,
                     doc.releaseVersion, doc.date, doc.year, doc.originalDate].compactMap { $0 }
         guard (tags + doc.credits.map(\.label)).allSatisfy({ text in
-            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            text.utf8.prefix(481).count <= 480 &&
+                !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                 text.unicodeScalars.count <= 120 && text.unicodeScalars.allSatisfy {
                     !$0.properties.isBidiControl && $0.properties.generalCategory != .control
                 }
@@ -468,7 +506,8 @@ final class ShelfDisplay {
                                         shouldInterpolate: true, intent: .defaultIntent) else { return nil }
             image = decoded
         } else if !pixels.isEmpty { return nil }
-        return Entry(image: image, revision: doc.art?.revision, external: doc.art?.origin == "external", credits: doc.credits,
+        return Entry(catalogNumber: originals?.catalogNumber, medium: originals?.medium,
+                     image: image, revision: doc.art?.revision, external: doc.art?.origin == "external", credits: doc.credits,
                      title: doc.title, album: doc.album, discNumber: doc.discNumber, trackNumber: doc.trackNumber,
                      edition: doc.edition, releaseVersion: doc.releaseVersion, date: doc.date,
                      originalDate: doc.originalDate, year: doc.year)

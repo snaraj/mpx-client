@@ -419,7 +419,10 @@ The standard listening connection cannot fetch unselected covers or credits.
 An Apple host with a separate, active display visit can show approved previews
 in the library, search results, playlists and player. Look below the release
 for the original title and album when they differ from the displayed labels.
-Disc and track numbers keep their original formatting. The year remains
+Disc and track numbers keep their original formatting. When separately
+approved, the catalog number and medium appear alongside them. Look for
+**Catalog** to distinguish copies with similar names and **Medium** for
+the original format, such as vinyl. The year remains
 visible if the date contains different information. Expand **Recording credits**
 in the player to read the names in each role in source order. The album view
 names the recording when several tracks share the screen. Different copies
