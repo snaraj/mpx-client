@@ -14,6 +14,10 @@
 
 ## Earlier development · 0.1.0-alpha.1
 
+- Add an offline Rust worker for separately approved cover previews.
+  It checks ordered credits and discards late replies. A separate locator
+  finds a front cover in verified bytes of a selected FLAC. The player and
+  listening permissions remain unchanged.
 - Moving a track up or down in the browser queue now updates just the
   two rows that change places.
 - Add a Windows development player for one local PCM WAV. Open it to
