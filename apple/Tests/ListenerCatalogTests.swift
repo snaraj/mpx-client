@@ -71,7 +71,28 @@ enum ListenerCatalogTests {
         }
     }
 
+    private static func playerGestures() {
+        let selection = UUID()
+        for minimizing in [true, false] {
+            let sign: CGFloat = minimizing ? 1 : -1
+            func pull(_ y: CGFloat, sideways: CGFloat = 0) -> GalleryPull? {
+                GalleryPull(selection: selection, minimizing: minimizing,
+                            translation: CGSize(width: sideways, height: sign * y))
+            }
+            precondition(pull(-200) == nil && pull(0) == nil)
+            precondition(pull(90, sideways: -125) == nil && pull(90, sideways: 125) == nil)
+            let short = pull(28)!, committed = pull(170)!
+            precondition(committed.selection == selection && committed.minimizing == minimizing)
+            precondition(!short.commits(height: 650, projected: sign * 250))
+            precondition(committed.commits(height: 650, projected: sign * 180))
+            precondition(!committed.commits(height: 650, projected: sign * 20))
+            precondition(!pull(60)!.commits(height: 320, projected: sign * 180))
+            precondition(pull(75)!.commits(height: 320, projected: sign * 90))
+        }
+    }
+
     static func run() throws {
+        playerGestures()
         func transcript(_ name: String) throws -> [Data] {
             let url = URL(fileURLWithPath: "fixtures/" + name + "-v1.jsonl")
             return try Data(contentsOf: url).split(separator: 10).map { line in
@@ -594,11 +615,35 @@ enum ListenerCatalogTests {
         precondition(results.detail(key, source: visit)?.tracks.contains { $0.id == firstRow.id } == true)
         precondition(results.detail(key, source: UUID()) == nil)
         precondition(results.detail(nil, source: visit) == nil)
+        let trail = GalleryTrail(visit: visit, layout: .matrix, destination: .group(key))
+        var book = VisitPlaylists()
+        func valid(_ hint: GalleryTrail, _ view: GalleryLayout) -> Bool {
+            hint.matches(visit, layout: view, results: results, book: book)
+        }
+        precondition(valid(trail, .matrix) && !valid(trail, .albums))
+        precondition(!valid(GalleryTrail(visit: UUID(), layout: .matrix, destination: .group(key)), .matrix))
         check([refreshedBatch, secondBatch], .matrix, source: visit)
+        precondition(valid(trail, .matrix))
         let freshRows = results.detail(key, source: visit)?.tracks.map(\.id) ?? []
         precondition(!freshRows.contains(firstRow.id) && freshRows.contains(refreshedBatch.rows[0].id))
+        check(both, .playlists, source: visit)
+        precondition(!valid(trail, .matrix))
+        book.update(secondBatch, connected: true)
+        let list = VisitPlaylists.Playlist(name: "Repeat")
+        book.save(list)
+        let repeatTrack = GalleryTrack(secondBatch.rows[0])
+        let first = book.add(repeatTrack, to: list.id)
+        let duplicate = book.add(repeatTrack, to: list.id)
+        precondition(first != nil && duplicate != nil && duplicate != first)
+        book.playing = duplicate
+        let saved = GalleryTrail(visit: visit, layout: .playlists, destination: .playlist(list.id))
+        precondition(valid(saved, .playlists) && book.playing == duplicate && book.position?.index == 2)
+        book.remove(list.id)
+        precondition(!valid(saved, .playlists))
         check([], .tracks, source: UUID())
+        precondition(!valid(trail, .matrix))
         precondition(results.detail(key, source: visit) == nil)
+        print("PASS player drag direction, reversal, visit-scoped return and duplicate playlist position")
         precondition(results.tracks.isEmpty && results.groups.isEmpty)
         check(both, .artists, source: UUID())
         print("PASS incremental shelf order, title ties, filters and refreshed row identities")

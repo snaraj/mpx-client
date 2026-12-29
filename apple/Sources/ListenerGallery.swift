@@ -739,14 +739,57 @@ struct GalleryResults {
     }
 }
 
+// A forward hint is scoped to one visit and shelf. Resolve again on use.
+// It contains neither a row nor a capability to start playback.
+struct GalleryTrail: Equatable {
+    enum Destination: Equatable {
+        case group(GalleryGroup.Key), playlist(UUID)
+    }
+    let visit: UUID
+    let layout: GalleryLayout
+    let destination: Destination
+
+    func matches(_ source: UUID, layout: GalleryLayout, results: GalleryResults,
+                 book: VisitPlaylists) -> Bool {
+        guard source == visit, layout == self.layout, results.source == source else { return false }
+        switch destination {
+        case .group(let key): return results.detail(key, source: source) != nil
+        case .playlist(let id): return book.lists.contains { $0.id == id }
+        }
+    }
+}
+
+// Use actual travel to commit. A fast flick over the threshold followed by
+// a reversal must not become a dismissal based on an earlier velocity.
+struct GalleryPull {
+    let selection: UUID
+    let minimizing: Bool
+    let travel: CGFloat
+
+    init?(selection: UUID, minimizing: Bool, translation: CGSize) {
+        let travel = minimizing ? translation.height : -translation.height
+        guard travel > abs(translation.width), travel.isFinite else { return nil }
+        self.selection = selection
+        self.minimizing = minimizing
+        self.travel = travel
+    }
+
+    func commits(height: CGFloat, projected: CGFloat) -> Bool {
+        let threshold = min(128, max(72, height / 5))
+        return travel >= threshold && (minimizing ? projected : -projected) >= threshold
+    }
+}
+
 // Keep a covered scroll view at its original size and offset. Opacity
 // alone can leave its UIKit scroll surface in the accessibility hit test.
 private struct ShelfLayer: ViewModifier {
     let covered: Bool
+    var reveal = false
     func body(content: Content) -> some View {
         GeometryReader { area in
             content.frame(width: area.size.width, height: area.size.height)
-                .offset(x: covered ? -area.size.width : 0)
+                .offset(x: covered && !reveal ? -area.size.width : 0)
+                .animation(nil, value: covered && !reveal)
                 .disabled(covered)
                 .accessibilityHidden(covered)
                 .allowsHitTesting(!covered)
@@ -778,6 +821,14 @@ struct ListenerShelf: View {
     @ViewState private var playableOnly = false
     @ViewState private var selectedGroup: GalleryGroup.Key?
     @ViewState private var expanded = false
+    @ViewState private var forward: GalleryTrail?
+    @ViewState private var preserveShelf = false
+    @ViewState private var detailTrack: UInt64?
+    @ViewState private var detailEntry: UUID?
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.2))) private var pull: GalleryPull?
+    @AccessibilityFocusState private var playerFocus: Bool?
+    @ViewState private var refocusSearch = false
     @ViewState private var book = VisitPlaylists()
     @ViewState private var sheet: PlaylistSheet?
     @ViewState private var added: (list: UUID, entry: UUID, name: String)?
@@ -829,35 +880,83 @@ struct ListenerShelf: View {
     private var source: UUID { player.generation }
     private var playing: GalleryTrack? { player.stream.map { GalleryTrack($0.recording.row) } }
 
+    private var validPull: GalleryPull? {
+        guard let pull, pull.selection == player.stream?.selection, pull.minimizing == expanded,
+              !replacing, source == displayedSource, sheet == nil, !showingOptions else { return nil }
+        return pull
+    }
+
+    private func playerDrag(minimizing: Bool, height: CGFloat) -> some Gesture {
+        let selection = player.stream?.selection
+        let visit = source
+        return DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($pull) { value, state, _ in
+                guard let selection else { return }
+                state = GalleryPull(selection: selection, minimizing: minimizing, translation: value.translation)
+            }
+            .onEnded { value in
+                guard let selection, selection == player.stream?.selection, visit == source,
+                      !replacing, sheet == nil, !showingOptions, expanded == minimizing,
+                      let motion = GalleryPull(selection: selection, minimizing: minimizing, translation: value.translation),
+                      motion.commits(height: height, projected: value.predictedEndTranslation.height) else { return }
+                withAnimation(reduced ? nil : .easeOut(duration: 0.2)) { expanded = !minimizing }
+            }
+    }
+
+    @ViewBuilder private var playback: some View {
+        if replacing, let outgoing {
+            GalleryPlayback(player: player, row: outgoing.track, format: outgoing.format,
+                            tint: tint, steps: GallerySteps(),
+                            listPosition: availableLists ? outgoing.position : nil, lastPosition: outgoing.elapsed)
+        } else if let stream = player.stream {
+            GalleryPlayback(player: player, row: GalleryTrack(stream.recording.row),
+                            format: stream.format, tint: tint, steps: steps(for: stream),
+                            listPosition: availableLists ? book.position : nil, front: activeFront)
+                .id(stream.recording.row.id)
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            header
+        GeometryReader { area in
+            let drag = validPull
+            let height = max(1, area.size.height)
+            let travel = min(height, drag?.travel ?? 0)
+            let offset = expanded ? travel : height - travel
             ZStack {
-                library.modifier(ShelfLayer(covered: expanded))
-                if expanded {
+                VStack(spacing: 0) {
+                    header(playing: false, height: height)
+                    library
+                    if !expanded && sheet == nil { addition }
                     if replacing, let outgoing {
-                        GalleryPlayback(player: player, row: outgoing.track, format: outgoing.format,
-                                        tint: tint, steps: GallerySteps(),
-                                        listPosition: availableLists ? outgoing.position : nil, lastPosition: outgoing.elapsed)
-                    } else if let stream = player.stream {
-                        GalleryPlayback(player: player, row: GalleryTrack(stream.recording.row),
-                                        format: stream.format, tint: tint, steps: steps(for: stream),
-                                        listPosition: availableLists ? book.position : nil, front: activeFront)
-                            .id(stream.recording.row.id)
-                    }
+                        HStack {
+                            ChangingSleeve().frame(width: 44)
+                            miniCredits(outgoing.track)
+                            Spacer()
+                            ChangingTrack().frame(maxWidth: 100)
+                        }.padding(.horizontal, 16).padding(.vertical, 8).background(ivory.opacity(0.09))
+                    } else if let stream = player.stream { mini(stream, height: height) }
+                }.modifier(ShelfLayer(covered: expanded, reveal: drag != nil))
+                if expanded || drag != nil {
+                    VStack(spacing: 0) {
+                        header(playing: true, height: height)
+                        playback
+                    }.background(midnight)
+                        #if os(iOS)
+                        .overlay(alignment: .top) {
+                            Capsule().fill(mist.opacity(0.54)).frame(width: 36, height: 4)
+                                .padding(.horizontal, 6).padding(.bottom, 8).contentShape(Rectangle())
+                                .gesture(playerDrag(minimizing: true, height: height))
+                                .accessibilityHidden(true)
+                        }
+                        #endif
+                        .transition(reduced ? .opacity : .move(edge: .bottom))
+                        .offset(y: reduced ? 0 : offset)
+                        .opacity(reduced ? 1 - offset / height : 1)
+                        .accessibilityHidden(!expanded)
+                        .allowsHitTesting(expanded)
+                        .accessibilityAction(.escape) { expanded = false }
                 }
-            }
-            if !expanded {
-                if sheet == nil { addition }
-                if replacing, let outgoing {
-                    HStack {
-                        ChangingSleeve().frame(width: 44)
-                        miniCredits(outgoing.track)
-                        Spacer()
-                        ChangingTrack().frame(maxWidth: 100)
-                    }.padding(.horizontal, 16).padding(.vertical, 8).background(ivory.opacity(0.09))
-                } else if let stream = player.stream { mini(stream) }
-            }
+            }.clipped()
         }.frame(maxWidth: 780, maxHeight: .infinity)
             .frame(maxWidth: .infinity).foregroundStyle(ivory).tint(tint)
             .background(midnight.ignoresSafeArea()).preferredColorScheme(.dark)
@@ -866,7 +965,17 @@ struct ListenerShelf: View {
                 if pendingForget { pendingForget = false; forget?() }
             }) { options.dynamicTypeSize(type) }
             .onChange(of: player.pages.map(\.id), initial: true) { rebuild() }
+            .onChange(of: expanded) {
+                if expanded {
+                    refocusSearch = focused
+                    focused = false
+                } else if refocusSearch && searching && source == displayedSource {
+                    focused = true
+                }
+                playerFocus = player.stream == nil ? nil : expanded
+            }
             .onChange(of: layout) {
+                forward = nil
                 selectedGroup = nil
                 book.selected = nil
                 rebuild()
@@ -874,6 +983,10 @@ struct ListenerShelf: View {
                 scrollAnchor = nil
                 restore = nil
                 listKey = UUID()
+            }
+            .onChange(of: Array(draft.utf8)) {
+                preserveShelf = false
+                forward = nil
             }
             .onChange(of: staleSubmission) {
                 if staleSubmission { pending = nil }
@@ -884,6 +997,13 @@ struct ListenerShelf: View {
             }
             .onChange(of: source) {
                 cover = nil
+                forward = nil
+                detailTrack = nil
+                detailEntry = nil
+                preserveShelf = false
+                refocusSearch = false
+                focused = false
+                playerFocus = nil
                 lookup = GalleryLookup()
                 pending = nil
                 hits = nil
@@ -914,6 +1034,9 @@ struct ListenerShelf: View {
                 if player.stream != nil && searching && !localSearch {
                     focused = false
                     pending = nil
+                    // A committed library filter still owns its open album.
+                    // Switch to local matches only when that text changes.
+                    preserveShelf = !regex && !queryChanged
                     localSearch = true
                 }
                 if player.stream == nil && !replacing { book.playing = nil }
@@ -988,10 +1111,11 @@ struct ListenerShelf: View {
         }
     }
 
-    private var header: some View {
+    private func header(playing: Bool, height: CGFloat) -> some View {
         HStack(spacing: 9) {
             WizardButton(icon: icon, connected: player.connected) { showingOptions = true }
-            if searching && !expanded {
+            if searching && !playing {
+                forwardButton
                 TextField(regex ? "Pattern" : "Search music", text: $draft)
                     .textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
                     .submitLabel(.search).onSubmit {
@@ -1014,20 +1138,26 @@ struct ListenerShelf: View {
                 Button(action: clearSearch) { symbol("xmark") }
                     .accessibilityLabel("Clear search").accessibilityIdentifier("listener.clearSearch")
             } else {
-                let confirming = expanded && sheet == nil && additionIndex != nil
-                Text(expanded ? "Now playing" : "Library").font(.title2.weight(.bold))
+                let confirming = playing && sheet == nil && additionIndex != nil
+                Text(playing ? "Now playing" : "Library").font(.title2.weight(.bold))
                     .accessibilityAddTraits(.isHeader).lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    #if os(iOS)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .gesture(playerDrag(minimizing: true, height: height), including: playing ? .gesture : .none)
+                    #endif
                     .opacity(confirming ? 0 : 1).accessibilityHidden(confirming)
                     .overlay(alignment: .leading) { if confirming { addition } }
-                if expanded {
-                    if availableLists, let playing, !replacing {
+                if playing {
+                    if availableLists, let playing = self.playing, !replacing {
                         Button { addAction(playing) } label: { symbol("text.badge.plus") }
                             .accessibilityLabel("Add to playlist").accessibilityIdentifier("listener.addPlaying")
                     }
                     Button { expanded = false } label: { symbol("chevron.down") }
                         .accessibilityLabel("Minimize player").accessibilityIdentifier("listener.minimize")
+                        .accessibilityFocused($playerFocus, equals: true)
                 } else {
+                    forwardButton
                     Button {
                         if query.isEmpty {
                             unfilteredAnchor = scrollAnchor
@@ -1038,6 +1168,7 @@ struct ListenerShelf: View {
                                 priorBatchCount = min(priorBatchCount, batch.number + 1)
                             }
                         }
+                        preserveShelf = false
                         localSearch = player.stream != nil
                         searching = true
                         focused = true
@@ -1063,6 +1194,7 @@ struct ListenerShelf: View {
         restore = text.isEmpty ? unfilteredAnchor : nil
         scrollAnchor = nil
         selectedGroup = nil
+        forward = nil
         listKey = UUID()
         Task { await player.load(.search(text), source: key, displayed: page.id) }
     }
@@ -1097,7 +1229,7 @@ struct ListenerShelf: View {
                             .foregroundStyle(mode == layout ? ivory : mist)
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                             .overlay(alignment: .bottom) {
-                                if mode == layout { Capsule().fill(tint).frame(height: 2) }
+                                if mode == layout { Capsule().fill(tint).frame(height: 2).padding(.bottom, 3) }
                             }
                     }.buttonStyle(.plain).accessibilityAddTraits(mode == layout ? .isSelected : [])
                         .accessibilityIdentifier("listener.mode." + mode.rawValue)
@@ -1111,79 +1243,160 @@ struct ListenerShelf: View {
         return results.detail(selectedGroup, source: source)
     }
 
-    private var library: some View {
-        let group = openGroup
-        let live = liveQuery
-        let filtering = showingMatches
-        return VStack(spacing: 0) {
-            if filtering {
-                EmptyView()
-            } else if group != nil {
-                Button { selectedGroup = nil } label: {
-                    Label(layout.rawValue, systemImage: "chevron.left")
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(tint)
-                    .accessibilityIdentifier("listener.groupBack")
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20)
-            } else if layout == .playlists, !searching, availableLists,
-               let list = book.lists.first(where: { $0.id == book.selected }) {
-                HStack {
-                    Button { book.selected = nil } label: {
-                        Label("Playlists", systemImage: "chevron.left").frame(minHeight: 44).contentShape(Rectangle())
-                    }.accessibilityIdentifier("listener.listsBack")
-                    Spacer()
-                    Button { present(.edit(list.id)) } label: { Text("Edit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
-                        .accessibilityIdentifier("listener.editList")
-                }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 20)
-            } else { tabs }
-            if (playableOnly || sorted) && (layout != .playlists || searching) {
-                Button {
-                    sorted = false
-                    playableOnly = false
-                } label: {
-                    Label([playableOnly ? "Playable" : "", sorted ? "Loaded tracks A–Z" : ""]
-                        .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "xmark.circle.fill")
-                        .font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
-                        .frame(minHeight: 48).contentShape(Rectangle())
-                }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 16)
-                    .accessibilityHint("Clear filter and sorting.")
-                    .accessibilityIdentifier("listener.clearOrder")
-            }
-            // Offscreen scroll views can still vend stale rows to VoiceOver.
-            // Give search its own tree and keep the browsing anchor in state.
-            if filtering {
-                if let live { loadedResults(live) }
+    private var openList: VisitPlaylists.Playlist? {
+        guard layout == .playlists, !searching, availableLists else { return nil }
+        return book.lists.first { $0.id == book.selected }
+    }
+
+    private var inDetail: Bool { !showingMatches && (openGroup != nil || openList != nil) }
+
+    private func hint(_ destination: GalleryTrail.Destination) -> GalleryTrail {
+        GalleryTrail(visit: source, layout: layout, destination: destination)
+    }
+
+    private func canOpen(_ item: GalleryTrail) -> Bool {
+        guard !showingMatches, !replacing, player.connected, player.phase != .failed, connectionMessage == nil,
+              layout != .playlists || (!searching && availableLists) else { return false }
+        return item.matches(source, layout: layout, results: results, book: book)
+    }
+
+    private func open(_ item: GalleryTrail) {
+        guard canOpen(item) else { return }
+        if forward != item {
+            detailTrack = nil
+            detailEntry = nil
+        }
+        forward = item
+        switch item.destination {
+        case .group(let key): selectedGroup = key
+        case .playlist(let id): book.selected = id
+        }
+    }
+
+    private func back() {
+        selectedGroup = nil
+        book.selected = nil
+    }
+
+    @ViewBuilder private var forwardButton: some View {
+        if let forward, !inDetail, canOpen(forward) {
+            Button { open(forward) } label: { symbol("chevron.forward") }
+                .buttonStyle(.plain).foregroundStyle(tint)
+                .accessibilityLabel("Forward").accessibilityHint("Reopen the last library detail.")
+                .accessibilityIdentifier("listener.forward")
+        }
+    }
+
+    private var shelf: some View {
+        VStack(spacing: 0) {
+            if showingMatches {
+                if let live = liveQuery { loadedResults(live) }
                 else { Color.clear }
             } else {
-                ZStack {
-                    // Keep the shelf in place. Only the visible surface accepts
-                    // touches, accessibility focus and requests for another batch.
-                    catalogResults.modifier(ShelfLayer(covered: group != nil))
-                    if let group {
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                searchAdvice
-                                release(group, artist: layout == .artists)
-                                    .disabled(queryChanged || player.phase == .preparing || replacing)
-                                // Complete a release split across a page boundary. An
-                                // unrelated short album must not drain the catalog.
-                                if let tail = player.pages.last?.rows.last,
-                                   group.tracks.contains(where: { $0.id == tail.id }) {
-                                    moreResults
-                                }
-                            }.padding(.horizontal, 20).padding(.vertical, 16)
-                        }.scrollDismissesKeyboard(.interactively)
-                    }
+                tabs
+                orderControl
+                catalogResults
+            }
+        }
+    }
+
+    @ViewBuilder private var orderControl: some View {
+        if (playableOnly || sorted) && (layout != .playlists || searching) {
+            Button {
+                sorted = false
+                playableOnly = false
+            } label: {
+                Label([playableOnly ? "Playable" : "", sorted ? "Loaded tracks A–Z" : ""]
+                    .filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "xmark.circle.fill")
+                    .font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 48).contentShape(Rectangle())
+            }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 16)
+                .accessibilityHint("Clear filter and sorting.")
+                .accessibilityIdentifier("listener.clearOrder")
+        }
+    }
+
+    private var detailPane: some View {
+        VStack(spacing: 0) {
+            orderControl
+            if let group = openGroup {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        searchAdvice
+                        release(group, artist: layout == .artists)
+                            .disabled(queryChanged || player.phase == .preparing || replacing)
+                        // Complete a release split across a page boundary. An
+                        // unrelated short album must not drain the catalog.
+                        if let tail = player.pages.last?.rows.last,
+                           group.tracks.contains(where: { $0.id == tail.id }) {
+                            moreResults
+                        }
+                    }.padding(.horizontal, 20).padding(.vertical, 16)
+                }.scrollDismissesKeyboard(.interactively)
+                    .scrollPosition(id: $detailTrack, anchor: .top)
+            } else if let list = openList {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        playlistDetail(list)
+                    }.scrollTargetLayout().padding(.horizontal, 20).padding(.vertical, 16)
+                }.scrollPosition(id: $detailEntry, anchor: .top)
+                    .disabled(queryChanged || player.phase == .preparing || replacing)
+            }
+        }
+    }
+
+    private var editList: some View {
+        Button {
+            if let list = openList { present(.edit(list.id)) }
+        } label: { Text("Edit").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+            .accessibilityIdentifier("listener.editList")
+    }
+
+    private var library: some View {
+        #if os(iOS)
+        let visit = source
+        let presented = Binding(get: { inDetail }, set: { showing in
+            if !showing, visit == source, inDetail { back() }
+        })
+        return NavigationStack {
+            shelf.background(midnight).navigationTitle(layout.rawValue)
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(isPresented: presented) {
+                    detailPane.background(midnight).navigationTitle(layout.rawValue)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar(.visible, for: .navigationBar)
+                        .toolbar {
+                            if openList != nil {
+                                ToolbarItem(placement: .topBarTrailing) { editList }
+                            }
+                        }
+                }
+        }.id(visit)
+        #else
+        ZStack {
+            shelf.modifier(ShelfLayer(covered: inDetail))
+            if inDetail {
+                VStack(spacing: 0) {
+                    HStack {
+                        Button(action: back) {
+                            Label(layout.rawValue, systemImage: "chevron.backward")
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }.accessibilityIdentifier(openList == nil ? "listener.groupBack" : "listener.listsBack")
+                        Spacer()
+                        if openList != nil { editList }
+                    }.buttonStyle(.plain).foregroundStyle(tint).padding(.horizontal, 20)
+                    detailPane
                 }
             }
         }
+        #endif
     }
 
     // Keep the underlying shelf hidden between a page arriving and the
     // search index being refreshed. Only current results accept a tap.
     private var showingMatches: Bool {
         searching && player.connected && player.phase != .failed && connectionMessage == nil &&
-            displayedSource == source && !player.pages.isEmpty && (localSearch || regex || queryChanged)
+            displayedSource == source && !player.pages.isEmpty && ((localSearch && !preserveShelf) || regex || queryChanged)
     }
 
     private var liveQuery: GalleryQuery? {
@@ -1208,6 +1421,7 @@ struct ListenerShelf: View {
             if !query.isEmpty || player.phase == .browsing { submit("") }
         }
         localSearch = false
+        preserveShelf = false
     }
 
     // Never cancel a channel read to supersede a keyboard request. Only
@@ -1333,7 +1547,7 @@ struct ListenerShelf: View {
                             .foregroundStyle(mist).padding(.vertical, 24)
                     }
                     content.disabled(queryChanged || player.phase == .preparing || replacing)
-                        .accessibilityHidden(expanded || openGroup != nil)
+                        .accessibilityHidden(expanded || inDetail)
                     if selectedGroup == nil && fillingGrid == nil { moreResults }
                 }
             }.scrollTargetLayout().padding(.horizontal, 20).padding(.vertical, 16)
@@ -1449,7 +1663,7 @@ struct ListenerShelf: View {
                 Text(count(list)).font(.subheadline).foregroundStyle(mist)
             }.multilineTextAlignment(.leading)
             Spacer()
-            Image(systemName: adding ? "plus" : "chevron.right").font(.footnote).foregroundStyle(mist)
+            Image(systemName: adding ? "plus" : "chevron.forward").font(.footnote).foregroundStyle(mist)
         }.padding(.vertical, 10).contentShape(Rectangle())
     }
 
@@ -1472,57 +1686,58 @@ struct ListenerShelf: View {
         return { advance(tail) }
     }
 
+    @ViewBuilder private func playlistDetail(_ list: VisitPlaylists.Playlist) -> some View {
+        HStack(spacing: 16) {
+            if !type.isAccessibilitySize { cover(list).frame(width: 90, height: 90) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: list.name).font(.system(.title, design: .serif, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(count(list)).font(.subheadline).foregroundStyle(mist)
+            }
+            Spacer(minLength: 0)
+        }.padding(.vertical, 10)
+        Button { present(.addTo(list.id)) } label: {
+            Label("Add tracks", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.addTracks")
+        if list.entries.contains(where: { listRows[$0.key] == nil }) {
+            Text("Some tracks are outside the loaded results. Search in Tracks to find them.")
+                .font(.callout).foregroundStyle(mist)
+            if let loadMore { Button("Load more tracks", action: loadMore).frame(minHeight: 44) }
+        }
+        ForEach(Array(list.entries.enumerated()), id: \.element.id) { index, entry in
+            if let track = listRows[entry.key] {
+                recording(track, detail: true, entry: entry, number: index + 1)
+            } else {
+                Text("\(index + 1)  Outside loaded results").font(.subheadline)
+                    .foregroundStyle(mist).frame(minHeight: 56)
+            }
+        }
+    }
+
     @ViewBuilder private var playlistContent: some View {
-        if let list = book.lists.first(where: { $0.id == book.selected }) {
-            HStack(spacing: 16) {
-                if !type.isAccessibilitySize { cover(list).frame(width: 90, height: 90) }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: list.name).font(.system(.title, design: .serif, weight: .semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    Text(count(list)).font(.subheadline).foregroundStyle(mist)
-                }
-                Spacer(minLength: 0)
-            }.padding(.vertical, 10)
-            Button { present(.addTo(list.id)) } label: {
-                Label("Add tracks", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.addTracks")
-            if list.entries.contains(where: { listRows[$0.key] == nil }) {
-                Text("Some tracks are outside the loaded results. Search in Tracks to find them.")
-                    .font(.callout).foregroundStyle(mist)
-                if let loadMore { Button("Load more tracks", action: loadMore).frame(minHeight: 44) }
+        if book.lists.isEmpty {
+            if !type.isAccessibilitySize {
+                HStack(spacing: -15) {
+                    ForEach(Array(playlistSamples.enumerated()), id: \.offset) { i, seed in
+                        Sleeve(seed: seed).clipShape(RoundedRectangle(cornerRadius: 8))
+                            .shadow(color: .black.opacity(0.36), radius: 6, y: 3)
+                            .rotationEffect(.degrees(Double(i - 1) * 7))
+                    }
+                }.frame(maxWidth: 390).padding(.horizontal, 16)
+                    .padding(.vertical, 24).accessibilityHidden(true)
             }
-            ForEach(Array(list.entries.enumerated()), id: \.element.id) { index, entry in
-                if let track = listRows[entry.key] {
-                    recording(track, detail: true, entry: entry, number: index + 1)
-                } else {
-                    Text("\(index + 1)  Outside loaded results").font(.subheadline)
-                        .foregroundStyle(mist).frame(minHeight: 56)
-                }
-            }
-        } else {
-            if book.lists.isEmpty {
-                if !type.isAccessibilitySize {
-                    HStack(spacing: -15) {
-                        ForEach(Array(playlistSamples.enumerated()), id: \.offset) { i, seed in
-                            Sleeve(seed: seed).clipShape(RoundedRectangle(cornerRadius: 8))
-                                .shadow(color: .black.opacity(0.36), radius: 6, y: 3)
-                                .rotationEffect(.degrees(Double(i - 1) * 7))
-                        }
-                    }.frame(maxWidth: 390).padding(.horizontal, 16)
-                        .padding(.vertical, 24).accessibilityHidden(true)
-                }
-                Text("Your playlists").font(.system(.title, design: .serif, weight: .semibold))
-                    .padding(.top, 20).accessibilityAddTraits(.isHeader)
-            }
-            Text("Playlists last until you leave this library.").font(.callout).foregroundStyle(mist)
-                .padding(.vertical, 8)
-            Button { present(.create(nil)) } label: {
-                Label("New playlist", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.newList")
-            ForEach(book.lists) { list in
-                Button { book.selected = list.id } label: { summary(list) }
-                    .buttonStyle(TrackStyle()).accessibilityIdentifier("listener.list")
-            }
+            Text("Your playlists").font(.system(.title, design: .serif, weight: .semibold))
+                .padding(.top, 20).accessibilityAddTraits(.isHeader)
+        }
+        Text("Playlists last until you leave this library.").font(.callout).foregroundStyle(mist)
+            .padding(.vertical, 8)
+        Button { present(.create(nil)) } label: {
+            Label("New playlist", systemImage: "plus").frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(tint).accessibilityIdentifier("listener.newList")
+        ForEach(book.lists) { list in
+            let item = hint(.playlist(list.id))
+            Button { open(item) } label: { summary(list) }
+                .buttonStyle(TrackStyle()).accessibilityIdentifier("listener.list")
         }
     }
 
@@ -1559,7 +1774,7 @@ struct ListenerShelf: View {
                             add(track, to: list.id)
                             sheet = nil
                         } else {
-                            book.selected = list.id
+                            open(hint(.playlist(list.id)))
                             present(.addTo(list.id))
                         }
                     }
@@ -1641,13 +1856,14 @@ struct ListenerShelf: View {
             ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
         case .artists:
             ForEach(results.groups) { group in
-                Button { self.selectedGroup = group.key } label: {
+                let item = hint(.group(group.key))
+                Button { open(item) } label: {
                     HStack(spacing: 14) {
                         art(group.lead, group: group).frame(width: 64)
                         Text(verbatim: group.lead.artist.isEmpty ? "Unknown artist" : group.lead.artist)
                             .font(.headline).multilineTextAlignment(.leading)
                         Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(mist)
+                        Image(systemName: "chevron.forward").foregroundStyle(mist)
                     }.padding(.vertical, 8).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("listener.artist." + String(group.id))
             }
@@ -1657,7 +1873,8 @@ struct ListenerShelf: View {
                     let current = player.stream.map { stream in
                         group.tracks.contains { $0.id == stream.recording.row.id }
                     } ?? false
-                    Button { self.selectedGroup = group.key } label: {
+                    let item = hint(.group(group.key))
+                    Button { open(item) } label: {
                         VStack(alignment: .leading, spacing: 7) {
                             art(group.lead, group: group).overlay(alignment: .bottomTrailing) {
                                 if current && layout == .matrix && !type.isAccessibilitySize {
@@ -1717,7 +1934,7 @@ struct ListenerShelf: View {
             }
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(group.tracks, id: \.order) { row in recording(row, detail: artist) }
-            }
+            }.scrollTargetLayout(isEnabled: layout != .feed)
         }.frame(maxWidth: 490).frame(maxWidth: .infinity).padding(.bottom, 28)
     }
 
@@ -1743,7 +1960,7 @@ struct ListenerShelf: View {
             return actions
         }
         let sequence: [GalleryTrack]
-        if localSearch { sequence = loadedMatches }
+        if localSearch && showingMatches { sequence = loadedMatches }
         else if let selectedGroup {
             sequence = results.detail(selectedGroup, source: source)?.tracks ?? []
         } else { sequence = tracks }
@@ -1883,7 +2100,7 @@ struct ListenerShelf: View {
         }.lineLimit(1)
     }
 
-    private func mini(_ stream: ListenerStream) -> some View {
+    private func mini(_ stream: ListenerStream, height: CGFloat) -> some View {
         let track = GalleryTrack(stream.recording.row)
         let value = [track.title, track.artist, track.album].filter { !$0.isEmpty }.joined(separator: ", ")
         return HStack {
@@ -1895,8 +2112,14 @@ struct ListenerShelf: View {
                 }.contentShape(Rectangle())
             }.accessibilityLabel("Show player").accessibilityValue(Text(verbatim: value))
                 .accessibilityIdentifier("listener.mini")
+                .accessibilityFocused($playerFocus, equals: false)
+                #if os(iOS)
+                .highPriorityGesture(playerDrag(minimizing: false, height: height))
+                #endif
             Button { if player.active { player.pause() } else { player.play() } } label: {
                 symbol(player.active ? "pause.fill" : "play.fill")
+                    .contentTransition(.identity)
+                    .transaction { $0.animation = nil }
             }.accessibilityLabel(player.active ? "Pause" : "Play")
             if let returnToResults {
                 Button { book.playing = nil; Task { await returnToResults() } } label: { symbol("xmark") }
@@ -2114,6 +2337,8 @@ private struct GalleryPlayback: View {
                             Circle().fill(tint)
                             if current || !waiting {
                                 Image(systemName: player.active || holding ? "pause.fill" : "play.fill")
+                                    .contentTransition(.identity)
+                                    .transaction { $0.animation = nil }
                             } else if reduced {
                                 Image(systemName: "hourglass")
                             } else {
