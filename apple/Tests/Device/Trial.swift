@@ -446,6 +446,10 @@ struct MPX: App {
             stage = "reopen_resume_capture"
             status = "Checking repeated recordings"
             let (format, captured) = try await resume(library, files: files, expected: expected, report: report)
+            stage = "manual_next"
+            for row in try await MeasuredOutput.manualNext([files[1].source, files[0].source]) {
+                try await report.record(row)
+            }
             stage = "search"
             var complete = captured
             for count in [1_000, 100_000, 1_000_000] {

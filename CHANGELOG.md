@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.1
 
+- Measure manual Next separately from automatic advance in the Apple
+  test player and the offline browser trial.
 - Moving a track up or down in the browser queue now updates just the
   two rows that change places.
 - Add a Windows development player for one local PCM WAV. Open it to

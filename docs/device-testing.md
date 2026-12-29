@@ -75,6 +75,11 @@ The capture draws only its dedicated view while paused in the foreground.
 A still image replaces that view. Inspect the PNG separately for visual
 defects. The image gives no evidence about interactive gestures or VoiceOver.
 
+After capture, a separate temporary library runs the [manual Next
+trial](manual-playback.md#silent-apple-adapter-trial). It uses two of
+the same silent sources. Keep its command-to-cursor rows separate from
+the natural completion and resume checks above.
+
 The worker then builds separate 1,000, 100,000 and 1,000,000-row catalogs.
 For each size it checks the last album (`needle`), last title and
 `Artist 172` against the generated order. It reports index preparation,
