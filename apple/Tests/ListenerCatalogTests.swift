@@ -842,10 +842,10 @@ enum ListenerCatalogTests {
         precondition(display.entry(for: blue, source: visit)?.image == nil)
         precondition(display.entry(for: blue, source: visit)?.credits.count == 2)
         precondition(display.present(bare, row: blue.id) { (tagged, pixels) })
-        var original = metadata
-        original["title"] = blue.title
-        original["album"] = blue.album.isEmpty ? nil : blue.album
-        let duplicate = try JSONSerialization.data(withJSONObject: original)
+        var repeatedLabels = metadata
+        repeatedLabels["title"] = blue.title
+        repeatedLabels["album"] = blue.album.isEmpty ? nil : blue.album
+        let duplicate = try JSONSerialization.data(withJSONObject: repeatedLabels)
         precondition(display.present(bare, row: blue.id) { (duplicate, Data()) })
         precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == [])
         precondition(!display.present(bare, row: blue.id) { nil })
