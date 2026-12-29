@@ -37,6 +37,59 @@ final class Navigation<T> {
         return Math.min(progress, 1) * (rightEdge && !expanded ? -1 : 1);
     }
 
+    // The platform can disable a seek bar during a drag without a stop
+    // callback. Capture the occurrence on DOWN, before tracking may start.
+    static final class Scrub {
+        interface Target { void cancelTouch(long downTime); }
+
+        private Target owner;
+        private long downTime;
+        private Shelf.Entry entry;
+        private Enum<?> phase;
+
+        boolean busy() { return owner != null; }
+
+        boolean begin(Target bar, long down, Shelf.Entry selected, Enum<?> state) {
+            if (busy() || selected == null) return false;
+            owner = bar;
+            downTime = down;
+            entry = selected;
+            phase = state;
+            return true;
+        }
+
+        boolean owns(Target bar, long down) { return busy() && bar == owner && down == downTime; }
+
+        void abandon(Target bar) {
+            if (owner == bar) cancel();
+        }
+
+        void changed(Shelf.Entry selected, Enum<?> state) {
+            if (entry != selected || phase != state) cancel();
+        }
+
+        void cancel() {
+            if (busy()) {
+                // Fence callbacks from the native cancellation itself.
+                try { owner.cancelTouch(downTime); }
+                finally { clear(); }
+            }
+        }
+
+        boolean finish(Target bar, long down, Shelf.Entry selected, Enum<?> state, boolean released) {
+            if (!owns(bar, down)) return false;
+            boolean apply = released && entry == selected && phase == state;
+            clear();
+            return apply;
+        }
+
+        private void clear() {
+            owner = null;
+            entry = null;
+            phase = null;
+        }
+    }
+
     // Only a labelled action button starts this gesture. Use raw coordinates
     // so translating the sheet cannot feed back into its own drag distance.
     static final class Pull {
