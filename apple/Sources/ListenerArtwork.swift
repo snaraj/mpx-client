@@ -1,3 +1,5 @@
+import CryptoKit
+import Observation
 import Compression
 import CoreGraphics
 import Foundation
@@ -219,5 +221,148 @@ actor FrontDecoder {
     func decode(_ data: Data) -> CGImage? {
         guard !Task.isCancelled else { return nil }
         return ListenerArtwork.decode(data)
+    }
+}
+
+// The listening channel cannot supply this input. A separate host is
+// responsible for authenticating the publication, peer and precise page,
+// and for withdrawing the visit synchronously on denial or retirement.
+@MainActor @Observable
+final class ShelfDisplay {
+    struct Credit: Decodable {
+        enum Role: String, Decodable, CaseIterable {
+            case artist, albumArtist, performer, composer, arranger
+        }
+        let role: Role
+        let label: String
+        let position: Int
+        let source: String
+    }
+
+    struct Entry {
+        let image: CGImage?
+        let external: Bool
+        let credits: [Credit]
+        let release: [String]
+    }
+
+    private struct Document: Decodable {
+        struct Picture: Decodable {
+            let width, height, bytes: Int
+            let format, origin, revision: String
+        }
+        let schema: Int
+        let source, track, version: String
+        let edition, releaseVersion, date, originalDate, year: String?
+        let credits: [Credit]
+        let art: Picture?
+    }
+
+    private struct Visit {
+        let id = UUID()
+        let source: UUID
+        let page: UUID
+        let deadline: ContinuousClock.Instant
+        let rows: [UUID: ListenerRow.PlaylistKey]
+    }
+
+    private var visit: Visit?
+    private var entries: [UUID: Entry] = [:]
+    @ObservationIgnored private var timer: Task<Void, Never>?
+
+    // Only called by a host with an independent decision. Never infer a
+    // display approval from the current connection or the playing track.
+    func begin(source: UUID, page: ListenerPage, approved: [UUID],
+               until deadline: ContinuousClock.Instant) -> UUID? {
+        withdraw()
+        let now = ContinuousClock.now
+        guard now < deadline, deadline <= now + .seconds(300),
+              page.playlistScope != nil, !approved.isEmpty, approved.count <= 16 else { return nil }
+        var rows = [UUID: ListenerRow.PlaylistKey]()
+        for id in approved {
+            guard rows[id] == nil, let row = page.rows.first(where: { $0.id == id }) else { return nil }
+            rows[id] = row.playlistKey
+        }
+        let current = Visit(source: source, page: page.id, deadline: deadline, rows: rows)
+        visit = current
+        let id = current.id
+        timer = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            if self?.visit?.id == id { self?.withdraw() }
+        }
+        return id
+    }
+
+    func withdraw() {
+        timer?.cancel()
+        timer = nil
+        visit = nil
+        entries.removeAll()
+    }
+
+    func update(source: UUID, pages: [ListenerPage]) {
+        if let visit, visit.source != source || !pages.contains(where: { $0.id == visit.page }) {
+            withdraw()
+        }
+    }
+
+    // The Rust worker has already checked the canonical document, slot,
+    // picture and visit. Copy just the bounded, admitted presentation.
+    // A missing callback clears even a previously visible warm response.
+    @discardableResult
+    func present(_ id: UUID, row: UUID, admitted: () -> (Data, Data)?) -> Bool {
+        guard let current = visit, id == current.id, let key = current.rows[row] else { return false }
+        guard ContinuousClock.now < current.deadline, let (bytes, pixels) = admitted(),
+              let entry = Self.entry(key, document: bytes, pixels: pixels),
+              visit?.id == id, ContinuousClock.now < current.deadline else {
+            if visit?.id == id { withdraw() }
+            return false
+        }
+        entries[row] = entry
+        return true
+    }
+
+    func entry(for row: GalleryTrack, source: UUID) -> Entry? {
+        guard let visit, visit.source == source, ContinuousClock.now < visit.deadline,
+              visit.rows[row.id] == row.key else { return nil }
+        return entries[row.id]
+    }
+
+    private static func entry(_ key: ListenerRow.PlaylistKey, document: Data, pixels: Data) -> Entry? {
+        guard document.count <= 32 * 1024, pixels.count <= 128 * 128 * 3,
+              let doc = try? JSONDecoder().decode(Document.self, from: document),
+              doc.schema == 1, doc.source == "embedded", key.matches(track: doc.track, version: doc.version),
+              doc.credits.count <= 32 else { return nil }
+        var last = 0
+        var position = 0
+        for credit in doc.credits {
+            guard let role = Credit.Role.allCases.firstIndex(of: credit.role),
+                  role >= last, credit.source == "embedded" else { return nil }
+            position = role == last ? position + 1 : 1
+            guard credit.position == position else { return nil }
+            last = role
+        }
+        let release = [doc.edition, doc.releaseVersion, doc.date ?? doc.year, doc.originalDate].compactMap { $0 }
+        guard (release + doc.credits.map(\.label)).allSatisfy({ text in
+            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                text.unicodeScalars.count <= 120 && text.unicodeScalars.allSatisfy {
+                    !$0.properties.isBidiControl && $0.properties.generalCategory != .control
+                }
+        }) else { return nil }
+        var image: CGImage?
+        if let art = doc.art {
+            guard art.format == "rgb8-srgb", ["external", "embedded"].contains(art.origin),
+                  (1...128).contains(art.width), (1...128).contains(art.height),
+                  pixels.count == art.width * art.height * 3, art.bytes == pixels.count,
+                  SHA256.hash(data: pixels).map({ String(format: "%02x", $0) }).joined() == art.revision,
+                  let provider = CGDataProvider(data: pixels as CFData),
+                  let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let decoded = CGImage(width: art.width, height: art.height, bitsPerComponent: 8,
+                                        bitsPerPixel: 24, bytesPerRow: art.width * 3, space: space,
+                                        bitmapInfo: [], provider: provider, decode: nil,
+                                        shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+            image = decoded
+        } else if !pixels.isEmpty { return nil }
+        return Entry(image: image, external: doc.art?.origin == "external", credits: doc.credits, release: release)
     }
 }

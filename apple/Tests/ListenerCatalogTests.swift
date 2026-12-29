@@ -71,7 +71,7 @@ enum ListenerCatalogTests {
         }
     }
 
-    static func run() throws {
+    @MainActor static func run() throws {
         func transcript(_ name: String) throws -> [Data] {
             let url = URL(fileURLWithPath: "fixtures/" + name + "-v1.jsonl")
             return try Data(contentsOf: url).split(separator: 10).map { line in
@@ -325,7 +325,7 @@ enum ListenerCatalogTests {
         print("PASS listening projection, pinned catalog, current-page preparation and single range binding")
     }
 
-    private static func checkPages(_ handshake: [Data], _ page: Data, _ detail: Data) throws {
+    @MainActor private static func checkPages(_ handshake: [Data], _ page: Data, _ detail: Data) throws {
         typealias Fields = [String: Any]
         let envelope = try JSONSerialization.jsonObject(with: page) as! Fields
         let result = envelope["result"] as! Fields
@@ -692,6 +692,88 @@ enum ListenerCatalogTests {
         check(both, .albums, source: visit)
         precondition(!results.canShow(sortedHits.query, for: find("suite").query))
         print("PASS live literal, expressions, options, playable filter and replaced visit rows")
+
+        let display = ShelfDisplay()
+        let blue = GalleryTrack(firstBatch.rows[0])
+        let amber = GalleryTrack(firstBatch.rows[1])
+        let exact = [blue.id, amber.id]
+        let expiry = ContinuousClock.now + .seconds(60)
+        let pixels = Data([255, 0, 0])
+        let picture: Fields = ["width": 1, "height": 1, "bytes": 3, "format": "rgb8-srgb",
+                               "origin": "external", "revision": "7fa54a42524916a1648ec76ce75d295024840b7a3a4f4bbaf3e43155d0014767"]
+        var metadata: Fields = ["schema": 1, "source": "embedded", "art": picture, "credits": [
+            ["role": "artist", "position": 1, "label": "Iris & Co.", "source": "embedded"],
+            ["role": "artist", "position": 2, "label": "Sana", "source": "embedded"]],
+            "edition": "Live", "track": item(1)["id"]!, "version": wav["version"]!]
+        let doc = try JSONSerialization.data(withJSONObject: metadata)
+        func start() -> UUID {
+            display.begin(source: visit, page: firstBatch, approved: exact, until: expiry)!
+        }
+        let old = start()
+        precondition(display.present(old, row: blue.id) { (doc, pixels) })
+        let shown = display.entry(for: blue, source: visit)
+        precondition(shown?.image?.width == 1 && shown?.external == true)
+        precondition(shown?.credits.map(\.label) == ["Iris & Co.", "Sana"] && shown?.release == ["Live"])
+        precondition(display.entry(for: blue, source: UUID()) == nil)
+        precondition(display.entry(for: GalleryTrack(refreshedBatch.rows[0]), source: visit) == nil)
+        precondition(!display.present(old, row: amber.id) { (doc, pixels) })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        for broken in [Data(), Data([255, 0]), Data([255, 1, 0])] {
+            let token = start()
+            precondition(display.present(token, row: blue.id) { (doc, pixels) })
+            precondition(!display.present(token, row: blue.id) { (doc, broken) })
+            precondition(display.entry(for: blue, source: visit) == nil)
+        }
+        let invalidCredit: Fields = ["role": "performer", "label": "A", "position": 2, "source": "embedded"]
+        let substitutions: [Fields] = [
+            ["source": "unknown"], ["version": String(repeating: "0", count: 64)],
+            ["credits": [invalidCredit]], ["edition": "Disc\nTwo"],
+            ["art": picture.merging(["width": 129]) { _, new in new }]
+        ]
+        for changes in substitutions {
+            let invalid = try JSONSerialization.data(withJSONObject: metadata.merging(changes) { _, new in new })
+            let current = start()
+            precondition(display.present(current, row: blue.id) { (doc, pixels) })
+            precondition(!display.present(current, row: blue.id) { (invalid, pixels) })
+            precondition(display.entry(for: blue, source: visit) == nil)
+        }
+        let detached = start()
+        precondition(display.present(detached, row: blue.id) { (doc, pixels) })
+        display.update(source: UUID(), pages: [firstBatch])
+        precondition(display.entry(for: blue, source: visit) == nil)
+        precondition(!display.present(detached, row: blue.id) { preconditionFailure() })
+        let superseded = start()
+        precondition(!display.present(superseded, row: blue.id) {
+            let newer = start()
+            precondition(display.present(newer, row: blue.id) { (doc, pixels) })
+            return nil
+        })
+        precondition(display.entry(for: blue, source: visit) != nil)
+        let replacement = start()
+        precondition(!display.present(old, row: blue.id) { preconditionFailure() })
+        precondition(display.present(replacement, row: blue.id) { (doc, pixels) })
+        display.update(source: visit, pages: [firstBatch, secondBatch])
+        precondition(display.entry(for: blue, source: visit) != nil)
+        display.update(source: visit, pages: [refreshedBatch])
+        precondition(display.entry(for: blue, source: visit) == nil)
+        let cancelled = start()
+        precondition(!display.present(cancelled, row: blue.id) {
+            display.withdraw()
+            return (doc, pixels)
+        })
+        precondition(display.begin(source: visit, page: firstBatch, approved: exact, until: .now) == nil)
+        precondition(display.begin(source: visit, page: firstBatch, approved: exact, until: .now + .seconds(310)) == nil)
+        precondition(display.begin(source: visit, page: secondBatch, approved: exact, until: expiry) == nil)
+        precondition(display.begin(source: visit, page: firstBatch, approved: [blue.id, blue.id], until: expiry) == nil)
+        metadata.removeValue(forKey: "art")
+        let noArt = try JSONSerialization.data(withJSONObject: metadata)
+        let bare = start()
+        precondition(display.present(bare, row: blue.id) { (noArt, Data()) })
+        precondition(display.entry(for: blue, source: visit)?.image == nil)
+        precondition(display.entry(for: blue, source: visit)?.credits.count == 2)
+        precondition(!display.present(bare, row: blue.id) { nil })
+        precondition(display.entry(for: blue, source: visit) == nil)
+        print("PASS exact display rows, admission, retirement and no-art credits")
 
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in

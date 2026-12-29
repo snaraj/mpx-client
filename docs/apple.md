@@ -410,6 +410,20 @@ pixels per side and 4,194,304 pixels overall. MPX renders at most 512
 pixels per side. Uncommon JPEG sampling layouts and unsupported PNG
 variants keep the illustration.
 
+### Separately approved previews
+
+Look for the MPX signature in the lower corner of larger illustrations.
+The app leaves original cover artwork unmarked.
+
+The standard listening connection cannot fetch unselected covers or credits.
+An Apple host with a separate, active display visit can show approved previews
+in the library, search results, playlists and player. Expand **Recording credits**
+in the player to read the names in each role in source order. The album view
+names the recording when several tracks share the screen. Different copies
+of the same title can have different credits. Expiry or withdrawal removes that
+visit’s previews and credits. An active recording can still supply its own
+embedded cover.
+
 ### Search while you browse
 
 Tap the magnifying glass and start typing. Results update after each edit.
@@ -623,6 +637,13 @@ switching. Check the expected pixels on the current release only. Compare
 media requests with the same selection without preview extraction. Repeat
 on a small screen at large text sizes and in Matrix. Refresh these captures
 whenever search or cover presentation changes. Keep them outside Git.
+
+To check separately approved previews, use two synthetic recordings with
+different covers. Open the shelf before playing either. Check the images,
+recording names and credit order, then withdraw permission while the shelf
+is visible. Approve the other recording alone. Confirm the first illustration
+remains even if the earlier response arrives again. Capture the replacements
+and check at large text sizes. Never use listener approval for this test.
 
 For a connected playlist check, use a synthetic library and a host that
 can change tracks. Capture the empty view, the picker after adding A, B,
