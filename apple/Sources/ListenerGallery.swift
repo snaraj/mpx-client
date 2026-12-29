@@ -797,6 +797,34 @@ private struct ShelfLayer: ViewModifier {
     }
 }
 
+// Drive visibility and position from the same presentation value. In
+// particular the shelf must stay behind the panel until the last frame,
+// even when SwiftUI has already committed the changed accessibility tree.
+private struct PlayerPresentation<Shelf: View, Panel: View>: View, Animatable {
+    nonisolated var fraction: CGFloat
+    let height: CGFloat
+    let expanded: Bool
+    @ViewBuilder let shelf: Shelf
+    @ViewBuilder let panel: Panel
+
+    nonisolated var animatableData: CGFloat {
+        get { fraction }
+        set { fraction = newValue }
+    }
+
+    var body: some View {
+        ZStack {
+            shelf.modifier(ShelfLayer(covered: expanded, reveal: fraction < 1))
+            if expanded || fraction > 0 {
+                panel.transition(.identity)
+                    .offset(y: height * (1 - fraction))
+                    .accessibilityHidden(!expanded)
+                    .allowsHitTesting(expanded)
+            }
+        }.clipped()
+    }
+}
+
 /// A source host supplies a foreground visit. Only the host can grant another
 /// selection. The single-selection path never acquires that capability.
 struct ListenerShelf: View {
@@ -920,9 +948,8 @@ struct ListenerShelf: View {
         GeometryReader { area in
             let drag = validPull
             let height = max(1, area.size.height)
-            let travel = min(height, drag?.travel ?? 0)
-            let offset = expanded ? travel : height - travel
-            ZStack {
+            let travel = reduced ? 0 : min(1, (drag?.travel ?? 0) / height)
+            PlayerPresentation(fraction: expanded ? 1 - travel : travel, height: height, expanded: expanded) {
                 VStack(spacing: 0) {
                     header(playing: false, height: height)
                     library
@@ -935,28 +962,22 @@ struct ListenerShelf: View {
                             ChangingTrack().frame(maxWidth: 100)
                         }.padding(.horizontal, 16).padding(.vertical, 8).background(ivory.opacity(0.09))
                     } else if let stream = player.stream { mini(stream, height: height) }
-                }.modifier(ShelfLayer(covered: expanded, reveal: drag != nil))
-                if expanded || drag != nil {
-                    VStack(spacing: 0) {
-                        header(playing: true, height: height)
-                        playback
-                    }.background(midnight)
-                        #if os(iOS)
-                        .overlay(alignment: .top) {
-                            Capsule().fill(mist.opacity(0.54)).frame(width: 36, height: 4)
-                                .padding(.horizontal, 6).padding(.bottom, 8).contentShape(Rectangle())
-                                .gesture(playerDrag(minimizing: true, height: height))
-                                .accessibilityHidden(true)
-                        }
-                        #endif
-                        .transition(reduced ? .opacity : .move(edge: .bottom))
-                        .offset(y: reduced ? 0 : offset)
-                        .opacity(reduced ? 1 - offset / height : 1)
-                        .accessibilityHidden(!expanded)
-                        .allowsHitTesting(expanded)
-                        .accessibilityAction(.escape) { expanded = false }
                 }
-            }.clipped()
+            } panel: {
+                VStack(spacing: 0) {
+                    header(playing: true, height: height)
+                    playback
+                }.background(midnight)
+                    #if os(iOS)
+                    .overlay(alignment: .top) {
+                        Capsule().fill(mist.opacity(0.54)).frame(width: 36, height: 4)
+                            .padding(.horizontal, 6).padding(.bottom, 8).contentShape(Rectangle())
+                            .gesture(playerDrag(minimizing: true, height: height))
+                            .accessibilityHidden(true)
+                    }
+                    #endif
+                    .accessibilityAction(.escape) { expanded = false }
+            }
         }.frame(maxWidth: 780, maxHeight: .infinity)
             .frame(maxWidth: .infinity).foregroundStyle(ivory).tint(tint)
             .background(midnight.ignoresSafeArea()).preferredColorScheme(.dark)
@@ -1331,7 +1352,9 @@ struct ListenerShelf: View {
                            group.tracks.contains(where: { $0.id == tail.id }) {
                             moreResults
                         }
-                    }.padding(.horizontal, 20).padding(.vertical, 16)
+                    }.padding(.horizontal, 20)
+                        .padding(.top, type.isAccessibilitySize ? 4 : 16)
+                        .padding(.bottom, 16)
                 }.scrollDismissesKeyboard(.interactively)
                     .scrollPosition(id: $detailTrack, anchor: .top)
             } else if let list = openList {
@@ -2119,7 +2142,7 @@ struct ListenerShelf: View {
             Button { if player.active { player.pause() } else { player.play() } } label: {
                 symbol(player.active ? "pause.fill" : "play.fill")
                     .contentTransition(.identity)
-                    .transaction { $0.animation = nil }
+                    .animation(nil, value: player.active)
             }.accessibilityLabel(player.active ? "Pause" : "Play")
             if let returnToResults {
                 Button { book.playing = nil; Task { await returnToResults() } } label: { symbol("xmark") }
@@ -2338,7 +2361,7 @@ private struct GalleryPlayback: View {
                             if current || !waiting {
                                 Image(systemName: player.active || holding ? "pause.fill" : "play.fill")
                                     .contentTransition(.identity)
-                                    .transaction { $0.animation = nil }
+                                    .animation(nil, value: player.active || holding)
                             } else if reduced {
                                 Image(systemName: "hourglass")
                             } else {
