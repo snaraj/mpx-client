@@ -442,7 +442,9 @@ variants keep the illustration.
 ### Separately approved previews
 
 Look for the MPX signature in the lower corner of larger illustrations.
-The app leaves original cover artwork unmarked.
+The app leaves original cover artwork unmarked. In Artists the button
+identifies the playing song’s embedded front while that cover is visible,
+even when another song comes first in the list.
 
 The standard listening connection cannot fetch unselected covers or credits.
 An Apple host with a separate, active display visit can show approved previews

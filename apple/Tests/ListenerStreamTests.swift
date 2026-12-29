@@ -1162,11 +1162,33 @@ enum ListenerStreamTests {
         precondition(player.prepareDisplay(page: page.id, rows: [ids[0], ids[0]]) == nil)
         precondition(player.prepareDisplay(page: page.id, rows: [UUID()]) == nil)
         precondition(player.prepareDisplay(page: page.id, rows: page.rows.prefix(17).map(\.id)) == nil)
+        // A playing second song can lend its own front to the artist tile.
+        // The image and button value must agree, even with no display visit.
+        let artist = GalleryGroup(key: .artist("Demo"), lead: rows[0], tracks: rows)
+        let context = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        guard let front = context?.makeImage() else { throw LocalError.format }
+        func tile(_ image: CGImage?, playing: UUID? = nil, switching: Bool = false) -> GallerySleeve {
+            let preview = shelf.display?.entry(for: artist.lead, source: key)?.cover
+            return GallerySleeve(row: artist.lead, group: artist, playing: playing ?? ids[1],
+                                 front: image, switching: switching, opening: false, covers: preview.map { [$0] } ?? [])
+        }
+        let active = tile(front)
+        precondition(active.front === front && active.description == "Embedded front cover")
+        precondition(tile(nil).description == "MPX illustration")
+        precondition(tile(front, playing: UUID()).description == "MPX illustration")
         let first = request()
         precondition(show(first, slots(first)) && visible())
+        let withPreview = tile(front)
+        precondition(withPreview.front === front && withPreview.description == "Embedded front cover")
+        let changing = tile(front, switching: true)
+        precondition(changing.front == nil && changing.covers.isEmpty && changing.description.isEmpty)
+        let stopped = tile(nil)
+        precondition(stopped.front == nil && stopped.covers.first?.image.width == 1 && stopped.description == "Embedded cover")
         let previous = shelf.display!
         let second = request()
         precondition(shelf.display == nil && previous.entry(for: rows[0], source: key) == nil)
+        precondition(tile(nil).description == "MPX illustration" && tile(front).description == "Embedded front cover")
         precondition(!show(first, slots(first)) && show(second, slots(second)))
         player.previews.retire(first)
         precondition(!show(second, slots(second)) && visible())
