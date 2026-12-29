@@ -190,10 +190,29 @@ impl<R: Read + Seek> Wave<R> {
     }
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+mod diagnostics;
+#[cfg(any(target_os = "macos", windows, test))]
+use diagnostics::Trace;
+
 /// Plays an explicit local selection to the default macOS output. Returns the
 /// source frame count only after host queue drain. No device settings are changed.
 #[cfg(target_os = "macos")]
 pub fn play(path: &Path) -> io::Result<u64> {
+    play_mac(path, None)
+}
+
+/// Capture one local playback attempt. Emit only after the queue is released.
+#[cfg(target_os = "macos")]
+pub fn diagnose(path: &Path) -> (io::Result<u64>, String) {
+    let mut trace = Trace::new();
+    let result = play_mac(path, Some(&mut trace));
+    let report = trace.finish(&result);
+    (result, report)
+}
+
+#[cfg(target_os = "macos")]
+fn play_mac(path: &Path, mut trace: Option<&mut Trace>) -> io::Result<u64> {
     use std::os::unix::fs::OpenOptionsExt;
     // Darwin O_NONBLOCK | O_NOFOLLOW. Check the opened object before parsing.
     let source = std::fs::File::options()
@@ -203,7 +222,16 @@ pub fn play(path: &Path) -> io::Result<u64> {
     if !source.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    host::output(Wave::open(source)?)
+    if let Some(t) = &mut trace {
+        t.mark("input.open");
+        t.step("wave.validate");
+    }
+    let wave = Wave::open(source)?;
+    if let Some(t) = &mut trace {
+        t.mark("wave.validate");
+        t.step("output.open");
+    }
+    host::output(wave, trace)
 }
 
 #[cfg(any(windows, test))]
@@ -211,7 +239,12 @@ pub fn play(path: &Path) -> io::Result<u64> {
 mod wave_out;
 
 #[cfg(windows)]
-pub use wave_out::play_while;
+pub use wave_out::{diagnose_while, play_while};
+
+#[cfg(windows)]
+pub fn diagnose(path: &Path) -> (io::Result<u64>, String) {
+    diagnose_while(path, || true)
+}
 
 #[cfg(windows)]
 pub fn play(path: &Path) -> io::Result<u64> {
@@ -320,7 +353,10 @@ mod host {
         Ok(())
     }
 
-    pub(super) fn output(mut wave: Wave<std::fs::File>) -> io::Result<u64> {
+    pub(super) fn output(
+        mut wave: Wave<std::fs::File>,
+        mut trace: Option<&mut Trace>,
+    ) -> io::Result<u64> {
         let format = wave.format();
         let stride = format.frame_bytes();
         let description = Description {
@@ -350,6 +386,10 @@ mod host {
         if handle.is_null() {
             return Err(io::Error::other("no audio output"));
         }
+        if let Some(t) = &mut trace {
+            t.mark("output.open");
+            t.step("output.prepare");
+        }
         let queue = Queue {
             handle,
             ready: Box::new(std::array::from_fn(|_| AtomicBool::new(true))),
@@ -377,13 +417,22 @@ mod host {
         let mut sent = 0;
         let mut started = false;
         for (index, &buffer) in buffers.iter().cycle().enumerate() {
+            if let Some(t) = &mut trace {
+                t.step("input.read");
+            }
             let count = wave.read_frames(&mut samples)?;
             if count == 0 {
                 break;
             }
             let ready = &queue.ready[index % SLOTS];
+            if let Some(t) = &mut trace {
+                t.step("output.reclaim");
+            }
             wait(|| Ok(ready.load(Ordering::Acquire)))?;
             ready.store(false, Ordering::Relaxed);
+            if let Some(t) = &mut trace {
+                t.step("output.write");
+            }
             let bytes = count * stride;
             // SAFETY: only this producer writes newly allocated or returned buffers.
             // Source and destination are distinct and fit the validated capacity.
@@ -392,15 +441,29 @@ mod host {
                 (*buffer).used = bytes as u32;
                 check(AudioQueueEnqueueBuffer(handle, buffer, 0, null_mut()))?;
             }
+            if sent == 0
+                && let Some(t) = &mut trace
+            {
+                t.mark("output.first_buffer");
+            }
             sent += count as u64;
             if !started && (index + 1 == SLOTS || sent == wave.frames()) {
                 // SAFETY: queue is populated and starts immediately.
+                if let Some(t) = &mut trace {
+                    t.step("output.start");
+                }
                 check(unsafe { AudioQueueStart(handle, null()) })?;
+                if let Some(t) = &mut trace {
+                    t.mark("output.start");
+                }
                 started = true;
             }
         }
         // SAFETY: asynchronous stop drains pending frames. A buffer callback alone
         // only confirms host consumption, so also wait for IsRunning to clear.
+        if let Some(t) = &mut trace {
+            t.step("output.drain");
+        }
         check(unsafe { AudioQueueStop(handle, 0) })?;
         wait(|| {
             if !queue
@@ -423,6 +486,9 @@ mod host {
             })?;
             Ok(size == 4 && running == 0)
         })?;
+        if let Some(t) = trace {
+            t.mark("output.drain");
+        }
         Ok(sent)
     }
 }

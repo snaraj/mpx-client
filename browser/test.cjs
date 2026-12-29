@@ -246,3 +246,28 @@ test("bounded queue and 10,000 deterministic edits with delayed events", () => {
     deck.stop();
     assert.equal(live.size, 0);
 });
+
+test("explicit diagnostics stay bounded, expire, and reject old callbacks and labels", async () => {
+    const {LocalEvidence} = require("./local.js");
+    let now = 0;
+    const evidence = new LocalEvidence(() => now);
+    const stale = evidence.begin();
+    const secret = "DO-NOT-SHARE";
+    evidence.clear();
+    evidence.add(stale, "opened");
+    assert.equal(evidence.report(), "");
+    const deck = new LocalDeck(() => { throw new Error(secret); }, () => {});
+    deck.evidence = evidence;
+    const entry = deck.append({file: {name: secret}});
+    for (let i = 0; i < 500; i++) deck.select(entry);
+    evidence.add(stale, secret);
+    const lines = evidence.report(true).trim().split("\n").map(JSON.parse);
+    assert.equal(lines.length, 130);
+    assert.equal(lines.at(-1).lost, 872);
+    assert.ok(!evidence.report(true).includes(secret));
+    const current = evidence.report().trim().split("\n").map(JSON.parse);
+    assert.equal(current[2].event, "input.open");
+    assert.equal(current[2].op, 1);
+    now = 300000;
+    assert.equal(evidence.report(), "");
+});

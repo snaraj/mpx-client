@@ -60,6 +60,39 @@ error. The CLI reports frames only after every block has returned and
 the device closes. Stopping resets queued buffers. A file or driver
 operation already in progress can delay shutdown.
 
+## One playback report
+
+With the renderer enabled, request diagnostics for one local WAV on Mac
+or Windows. The command plays audio. Use a quiet test window and a
+synthetic file. On Windows supply the full local drive path.
+
+```sh
+target/release/mpx play --local "Selected.wav" --diagnostics
+```
+
+```powershell
+.\target\release\mpx.exe play --local "C:\Samples\Selected.wav" --diagnostics
+```
+
+The command prints a [JSON Lines snapshot](apple.md#playback-diagnostics)
+after playback or a failure. It exits with code 4 on playback failure
+and 5 if it cannot write the report. Without the flag the original
+single-object output is unchanged. Review the report before sending it
+to another person or an AI. It contains relative times and fixed stages.
+
+To view the same evidence in a dialog after the Windows GUI player
+stops, pass the flag **before** the path.
+
+```powershell
+.\target\release\mpx-player.exe --diagnostics "C:\Samples\Selected.wav"
+```
+
+“input.open” checks file access. “wave.validate” checks the PCM container.
+“output.open” is device acceptance. “output.first_buffer” means the host
+accepted a block. “output.drain” requires successful queue completion,
+including a successful close on Windows. Cancellation is a separate
+result. None of these stages measures a signal at the speaker.
+
 ## Reproduction
 
 Run the silent checks on any supported Rust host with

@@ -23,9 +23,9 @@ case "${1:-}" in
         shift
         build_host
         build_mac -j4 apple/Sources/Library.swift apple/Sources/Output.swift apple/Sources/Player.swift \
-            apple/Sources/Interface.swift apple/Sources/AppIcon.swift apple/Sources/LocalFLAC.swift apple/Sources/Listener*.swift apple/Tests/Listener*.swift \
+            apple/Sources/Diagnostics*.swift apple/Sources/Interface.swift apple/Sources/AppIcon.swift apple/Sources/LocalFLAC.swift apple/Sources/Listener*.swift apple/Tests/Listener*.swift \
             apple/Tests/Device/MeasuredOutput.swift apple/Tests/Offline/*.swift \
-            apple/Tests/WaveSeriesTests.swift apple/Tests/Native.swift -o target/apple/native-test
+            apple/Tests/WaveSeriesTests.swift apple/Tests/DiagnosticsTests.swift apple/Tests/Native.swift -o target/apple/native-test
         [ "${1:-}" = --build ] || target/apple/native-test "$@"
         ;;
     simulator|device)

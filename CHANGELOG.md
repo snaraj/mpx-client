@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased · 0.1.0-alpha.1
+## Unreleased · 0.1.0-alpha.2
+
+- Inspect playback events on Mac and iPhone in **Settings → Developer
+  mode**. Preview and copy one attempt or save a JSON Lines report.
+  Events stay in memory until cleared or expired. Capture starts off.
+- Review and copy the most recent Android playback attempt in Settings.
+- Inspect the latest playback attempt in the browser player under
+  **Help → Settings**, with opt-in copying and export.
+- Diagnose one explicit WAV selection in the Mac and Windows command-line
+  players or the Windows desktop player. Separate file, validation,
+  buffer and drain failures without including paths or audio.
+
+## Earlier development · 0.1.0-alpha.1
 
 - Search a connected Apple library as you type, including during
   playback. Tap a suggestion to finish a name or use `.*` for a regular

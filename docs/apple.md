@@ -5,6 +5,55 @@ The native shell uses the Rust queue and PCM WAV reader through
 iOS 17 or later. A macOS 14+ host build exercises the same SwiftUI views,
 storage, queue and output. The host build works entirely offline.
 
+## Playback diagnostics
+
+If pressing Play produces silence, collect just the failed attempt.
+
+1. Open **Settings** from Library or Queue. In a connected library,
+   tap the wizard and choose **Settings**. Turn on **Developer mode**.
+   The Diagnostics sheet opens. It can only observe new work.
+2. Close both sheets with **Done**. Press Play once. Return to **Settings →
+   Diagnostics** and choose **Stop** to freeze the list. You can also read
+   the list while recording. Selecting a track or resuming starts an attempt.
+3. Choose **Latest**, a numbered attempt or **All**. The newest events
+   appear first. Search for a stage such as “output” or choose **Failures
+   only**. Read the earlier rows to see what succeeded before the failure.
+4. Choose **Preview report**. Search and failure filters affect the view.
+   The report includes the selected attempt or window in time order.
+   Check it, then choose **Copy events** or **Export JSON Lines** to save
+   a file. Share the snapshot with a person or a tool only if you choose.
+   A clipboard can sync, and recipients can keep copies.
+5. **Clear** discards events and starts an empty window if recording
+   continues. Switching off **Developer mode** clears and stops capture.
+   Delete any saved copies separately.
+
+The last five minutes can hold up to 512 records, including a short
+lead-in to the first failure. Older entries expire even after Stop.
+Recording stops automatically after 15 minutes. The stopped view clears
+within five minutes. Quitting or a crash can erase all evidence. An
+unfinished report alone cannot identify a crash. Nothing is uploaded.
+
+An export starts with “capture.begin” and ends with “capture.end”.
+Each UTF-8 line contains one version 1 JSON object. Sequence numbers
+give the order. “ms” is elapsed time from the first selected event.
+“op” identifies an attempt within that file. Zero marks report boundaries.
+The footer reports lost events, expired rows and repeated events that
+were combined across the session. An incomplete report may omit the cause.
+The player includes no track titles, paths, server addresses, credentials,
+queries, device names or audio. Even relative times can reveal activity.
+
+| Stage | What the player observed |
+| --- | --- |
+| output.route | The output disconnected or became unavailable |
+| catalog.changed or catalog.stale | The player saw a publication change or could no longer confirm a selection |
+| stream.session | The listening session was unavailable. The reason may be unknown. |
+| stream.prepare or stream.probe | Selection or format checks for the connected recording |
+| range.first_fragment | The built-in transport took its first range fragment. “duration_ms” includes scheduling from request dispatch. Server time is unknown. |
+| decode.first_pcm | The decoder supplied samples |
+| output.start | The engine started. The queue depth, when present, is in blocks. |
+| queue.empty before drain | The main actor observed no scheduled blocks left before the end. A pending refill may explain the wait. |
+| output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
+
 ## Listener audio formats
 
 The standard build accepts PCM WAV. An optional private build can also

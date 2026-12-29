@@ -140,3 +140,11 @@ dialog p { margin: .4rem 0; color: var(--muted) }
   footer { position: static }
   html { scroll-padding-bottom: 0 }
 }
+
+#content button[aria-pressed] { margin: .3rem .4rem .3rem 0; border: 1px solid var(--line) }
+#content button[aria-pressed="true"] { color: var(--citrus); border-color: currentColor }
+#content textarea {
+    width: 100%; height: 12rem; margin-block: .7rem; padding: .7rem; resize: vertical;
+    font: .85rem/1.5 monospace; background: #10141b; color: var(--paper);
+    border: 1px solid var(--line); border-radius: .5rem;
+}
