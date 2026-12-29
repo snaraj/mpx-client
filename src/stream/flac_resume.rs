@@ -498,7 +498,11 @@ mod tests {
                     Error::Rejected
                 }
             };
-            assert_eq!(w.run(next, copy_frames, |_, _| case == 1), Err(expected));
+            let result = w.run(next, copy_frames, |_, _| {
+                assert_eq!(case, 1, "unadmitted replacement reached output");
+                true
+            });
+            assert_eq!(result, Err(expected));
         }
     }
 
