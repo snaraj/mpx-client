@@ -916,6 +916,18 @@ struct GallerySearchDraft {
     }
     private(set) var pending = false
 
+    // Done may arrive as a newline in a wrapping field. It can dismiss
+    // the keyboard, even when the original text remains unchanged.
+    mutating func edit(_ value: String) -> Bool {
+        guard value.contains(where: \.isNewline) else { text = value; return true }
+        pending = false
+        let lines = value.split(whereSeparator: \.isNewline)
+        if !text.utf8.elementsEqual(lines.joined(separator: "").utf8) {
+            text = lines.joined(separator: " ")
+        }
+        return false
+    }
+
     mutating func cancel() { pending = false }
 
     mutating func submit(local: Bool, browsing: Bool) -> String? {
@@ -1235,17 +1247,23 @@ struct ListenerShelf: View {
         }
     }
 
+    private var queryText: Binding<String> {
+        Binding(get: { input.text }, set: { value in
+            if !input.edit(value) { focused = false }
+        })
+    }
+
     private func header(playing: Bool, height: CGFloat) -> some View {
         HStack(spacing: 9) {
             WizardButton(icon: icon, connected: player.connected) { showingOptions = true }
             if searching && !playing {
                 forwardButton
-                TextField(regex ? "Pattern" : "Search music", text: $input.text,
+                TextField(regex ? "Pattern" : "Search music", text: queryText,
                           prompt: Text(regex ? "Pattern" : "Search").foregroundColor(mist),
                           axis: .vertical)
                     .lineLimit(1...3)
                     .textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
-                    .submitLabel(.search).onSubmit { submit() }
+                    .submitLabel(.done).onSubmit { focused = false }
                     .accessibilityLabel(regex ? "Search by regular expression" : "Search music")
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 44).contentShape(Rectangle())
@@ -1602,6 +1620,35 @@ struct ListenerShelf: View {
             .accessibilityIdentifier("listener.pendingMatches")
     }
 
+    @ViewBuilder private func matchSummary(_ hits: GalleryHits, more: Bool) -> some View {
+        let count = Text(hits.rows.isEmpty ? (more ? "Checking more music…" : "No matches in loaded music.") :
+            (more ? "Matches so far · \(hits.rows.count)" : "\(hits.rows.count) in loaded music"))
+            .font(.subheadline).foregroundStyle(mist).padding(.vertical, 8)
+            .accessibilityIdentifier("listener.matchCount")
+        if searchLocally || draft.isEmpty {
+            count
+        } else {
+            let button = Button {
+                guard !searchLocally, !input.pending, liveQuery == hits.query else { return }
+                submit()
+            } label: {
+                Label("Search library", systemImage: "magnifyingglass")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(input.pending || replacing || hits.query != liveQuery)
+            .accessibilityHint("Send this search to the connected library.")
+            .accessibilityIdentifier("listener.searchLibrary")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) { count; Spacer(); button }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 0) { count; button }
+            }
+        }
+    }
+
     private func loadedResults(_ request: GalleryQuery) -> some View {
         let current = hits.map { results.canShow($0.query, for: request) } == true
         let retain = hits.map { results.canRetain($0.query, for: request, options: $0.suggestions) } == true
@@ -1632,10 +1679,7 @@ struct ListenerShelf: View {
                         }
                         let more = player.pages.last.map { $0.hasNext && $0.number < 66 } == true &&
                             player.stream == nil && !localSearch && !replacing
-                        Text(hits.rows.isEmpty ? (more ? "Checking more music…" : "No matches in loaded music.") :
-                            (more ? "Matches so far · \(hits.rows.count)" : "\(hits.rows.count) in loaded music"))
-                            .font(.subheadline).foregroundStyle(mist).padding(.vertical, 8)
-                            .accessibilityIdentifier("listener.matchCount")
+                        matchSummary(hits, more: more)
                         ForEach(hits.rows, id: \.order) { row in
                             recording(row, detail: true, request: hits.query)
                                 .disabled(replacing || player.phase == .preparing)

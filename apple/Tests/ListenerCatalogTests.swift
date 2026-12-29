@@ -100,6 +100,16 @@ enum ListenerCatalogTests {
         for browsing in [false, true] {
             var input = GallerySearchDraft()
             input.text = "Blue"
+            for edit in ["\nBlue", "Bl\nue", "Blue\n", "Bl\r\nue", "B\r lue", "Bl\u{2028}ue"] {
+                precondition(!input.edit(edit))
+                precondition(!input.pending && input.resume(local: false) == nil)
+                precondition(input.edit("Blue"))
+            }
+            precondition(!input.edit("Blue\nMoon") && input.text == "Blue Moon")
+            precondition(input.edit("Blue"))
+            precondition(input.submit(local: false, browsing: true) == nil && input.pending)
+            precondition(!input.edit("Bl\nue") && input.text == "Blue" && !input.pending)
+            precondition(input.resume(local: false) == nil)
             for edit in ["\nBlue", "Bl\nue", "Blue\n", "Bl\r\nue", "B\rue", "Blues"] {
                 input.text = edit
                 precondition(input.text == edit && !input.pending)

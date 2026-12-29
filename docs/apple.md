@@ -463,11 +463,11 @@ and 16 levels of grouping.
 **Matches so far** counts results in the batches already checked.
 MPX searches the visible collection on the device. It can fetch more
 batches of the current results as you browse. During playback it checks
-only music already loaded. Patterns stay on this device. Pasting a line
-break never requests a search. Editing a queued search cancels that
-request. Before playback,
-press **Search** on the keyboard in plain text mode to request a fresh
-search across the source. This uses the server’s matching rules.
+only music already loaded. Patterns stay on this device. **Done** closes
+the keyboard. Before playback, tap **Search library** by the match count
+in plain text mode to send the words to the connected library. This uses
+the server’s matching rules. Editing a queued search cancels that request.
+Pasting text with line breaks keeps the search on this device.
 
 Tap a title to listen. If the recording came from an earlier batch, MPX
 rechecks that batch with the server first. A general observer can restart a
