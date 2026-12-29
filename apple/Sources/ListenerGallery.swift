@@ -907,7 +907,7 @@ struct ListenerShelf: View {
                         miniCredits(outgoing.track)
                         Spacer()
                         ChangingTrack().frame(maxWidth: 100)
-                    }.padding(.horizontal, 16).padding(.vertical, 8).background(ivory.opacity(0.09))
+                    }.padding(.horizontal, 16).padding(.vertical, 8).background(ivory.opacity(0.09)).background(midnight)
                 } else if let stream = player.stream { mini(stream) }
             }
         }.frame(maxWidth: 780, maxHeight: .infinity)
@@ -1045,7 +1045,8 @@ struct ListenerShelf: View {
         HStack(spacing: 9) {
             WizardButton(icon: icon, connected: player.connected) { showingOptions = true }
             if searching && !expanded {
-                TextField(regex ? "Pattern" : "Search music", text: $draft)
+                TextField(regex ? "Pattern" : "Search music", text: $draft,
+                          prompt: Text(regex ? "Pattern" : "Search music").foregroundColor(mist))
                     .textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
                     .submitLabel(.search).onSubmit {
                         if localSearch || regex { focused = false } else { submit(draft) }
@@ -1156,7 +1157,7 @@ struct ListenerShelf: View {
                         .accessibilityIdentifier("listener.mode." + mode.rawValue)
                 }
             }.padding(.horizontal, 20)
-        }.scrollIndicators(.hidden)
+        }.scrollIndicators(.hidden).padding(.bottom, 4)
     }
 
     private var openGroup: GalleryGroup? {
@@ -1965,7 +1966,7 @@ struct ListenerShelf: View {
                     .accessibilityLabel("Stop and browse").disabled(player.phase == .preparing)
             }
         }.buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 8)
-            .background(ivory.opacity(0.09))
+            .background(ivory.opacity(0.09)).background(midnight)
     }
 
     private var connectionOptions: some View {
