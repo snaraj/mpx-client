@@ -54,6 +54,11 @@ queries, device names or audio. Even relative times can reveal activity.
 | queue.empty before drain | The main actor observed no scheduled blocks left before the end. A pending refill may explain the wait. |
 | output.drain | The final scheduled block completed. Speaker output needs separate confirmation. |
 
+If you cancel while the player checks a selection, the report marks
+preparation or the format probe and the end of that attempt as
+`cancelled`. The connection still ends. A damaged reply or an unexpected
+retirement can instead record a failure.
+
 ## Share live events on a Mac
 
 The native Mac app can send **new events only** to one local reader.

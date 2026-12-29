@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- Mark a cancelled preparation or format check as cancelled through
+  the end of that playback attempt, including late callbacks.
 - Keep playback attempts, server timing permission and report previews
   separate across diagnostic sessions. In the Apple report, see how
   long the first callback took to hand off data and how much longer
