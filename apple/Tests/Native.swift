@@ -81,15 +81,9 @@ struct Native {
     }
 
     static func main() async throws {
-        for rows in [0, 1_000, 100_000, 1_000_000] {
-            let limit = 192 * 1024 * 1024 + rows * 256
-            precondition(!trialFits(rows, process: 0))
-            precondition(!trialFits(rows, process: limit))
-            precondition(trialFits(rows, process: limit + 1))
-            precondition(!trialFits(rows, process: 0, simulatorFree: 0))
-            precondition(!trialFits(rows, process: limit + 1, simulatorFree: limit))
-            precondition(!trialFits(rows, process: limit, simulatorFree: limit + 1))
-            precondition(trialFits(rows, process: 0, simulatorFree: limit + 1))
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--diagnostics-workload" {
+            try await ListenerStreamTests.diagnosticsWorkload(CommandLine.arguments[2])
+            return
         }
         if CommandLine.arguments.contains("--manual-next") {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -111,6 +105,16 @@ struct Native {
                 exit(42)
             }
             return
+        }
+        for rows in [0, 1_000, 100_000, 1_000_000] {
+            let limit = 192 * 1024 * 1024 + rows * 256
+            precondition(!trialFits(rows, process: 0))
+            precondition(!trialFits(rows, process: limit))
+            precondition(trialFits(rows, process: limit + 1))
+            precondition(!trialFits(rows, process: 0, simulatorFree: 0))
+            precondition(!trialFits(rows, process: limit + 1, simulatorFree: limit))
+            precondition(!trialFits(rows, process: limit, simulatorFree: limit + 1))
+            precondition(trialFits(rows, process: 0, simulatorFree: limit + 1))
         }
         try await DiagnosticsTests.run()
         verifyRenderClock()
@@ -304,20 +308,28 @@ struct Native {
             try await capture(unqueued, "remove-unqueued", 320, 570)
             try await capture(OfflineHelp(), "help", 320, 570)
             let icons = IconSystem(current: { "Amethyst" }, change: { _ in })
-            let journal = PlaybackJournal.shared
+            let journal = PlaybackJournal()
+            let reader = DiagnosticsTests.openPipe(journal)
+            defer { close(reader) }
             journal.start()
+            let source = UUID()
+            journal.offerTiming(for: source)
             let play = journal.begin()!
-            play.record(.probe)
-            play.record(.first)
-            play.record(.start, queued: 4)
-            play.record(.progress, queued: 3)
-            play.record(.low, queued: 1)
-            play.record(.empty, .failed, queued: 0)
-            play.record(.refill, .pending)
-            play.record(.end, .failed)
-            try await capture(DiagnosticsView(), "diagnostics", 390, 820)
-            try await capture(DiagnosticsView(), "diagnostics-desktop", 720, 720)
-            try await capture(DiagnosticsView().dynamicTypeSize(.accessibility5), "diagnostics-large", 320, 1300)
+            journal.add(play, .probe, .ok)
+            journal.add(play, .firstByte, .ok, duration: 48,
+                        split: RangeSplit(wait: 48_250, arrival: 48_018, server: 45_210))
+            journal.add(play, .first, .ok)
+            journal.add(play, .start, .ok, queued: 4)
+            journal.add(play, .progress, .ok, queued: 3)
+            journal.add(play, .low, .ok, queued: 1)
+            journal.add(play, .empty, .failed, queued: 0)
+            journal.add(play, .refill, .pending)
+            journal.add(play, .end, .failed)
+            try await capture(DiagnosticsView(journal: journal), "diagnostics", 390, 820)
+            journal.grantLive()
+            journal.allowTiming(for: source)
+            try await capture(DiagnosticsView(journal: journal), "diagnostics-desktop", 720, 720)
+            try await capture(DiagnosticsView(journal: journal).dynamicTypeSize(.accessibility5), "diagnostics-large", 320, 1300)
             journal.disable()
             let settings = AppSettings(icons: icons)
             try await capture(settings, "settings", 390, 700)

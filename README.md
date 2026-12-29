@@ -4,7 +4,7 @@
 
 # MPX Client
 
-[![Client 0.1.0-alpha.2](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
+[![Client 0.1.0-alpha.3](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
 
 Play local WAV files without an account or server.
 
@@ -88,7 +88,10 @@ versioned fixtures without a general source reuse grant.
 
 In the [Apple app](docs/apple.md#playback-diagnostics), open **Settings**
 and switch on **Developer mode**. Reproduce the problem, then return to
-**Diagnostics** to inspect or share one attempt. On Mac and Windows,
+**Diagnostics** to inspect or share one attempt. On a Mac, you can
+[let a local reader follow new events](docs/apple.md#share-live-events-on-a-mac).
+On a compatible server, you can [time the first range](docs/apple.md#time-one-connected-read).
+On Mac and Windows,
 the [command-line player](docs/renderer.md#one-playback-report) can
 produce a report for one local WAV. These features are off by default.
 In the [browser player](browser/README.md#diagnostics), open **Help → Settings**.

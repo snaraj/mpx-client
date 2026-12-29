@@ -1,5 +1,47 @@
 import Foundation
 import Observation
+import os
+
+enum RangeClock {
+    static func milliseconds(_ duration: Duration) -> Int {
+        let parts = duration.components
+        return Int(parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000)
+    }
+}
+
+// A revocable permission shared with the range worker. A request already
+// dispatched cannot be recalled. The response never extends permission.
+final class RangePermission: Sendable {
+    private let pending = OSAllocatedUnfairLock(initialState: true)
+    let end: ContinuousClock.Instant
+    init(end: ContinuousClock.Instant) { self.end = end }
+    func revoke() { pending.withLock { $0 = false } }
+    func claim(at now: ContinuousClock.Instant) -> Bool {
+        pending.withLock { available in
+            defer { available = false }
+            return available && now < end
+        }
+    }
+}
+
+struct RangeSplit: Sendable {
+    let wait: UInt32
+    let arrival: UInt32
+    let server: UInt32?
+
+    var paired: Bool { arrival <= wait && (server.map { $0 <= arrival } ?? false) }
+    var label: String {
+        guard let server else { return "server time absent" }
+        guard paired else { return "inconsistent server time" }
+        return "\(server) µs server · \(arrival - server) µs path and scheduling · \(wait - arrival) µs reader"
+    }
+    var fields: String {
+        let first = #","wait_us":\#(wait),"client_us":\#(wait - min(arrival, wait))"#
+        guard let server else { return first + #","timing":"absent""# }
+        guard paired else { return first + #","timing":"inconsistent""# }
+        return first + #","timing":"paired","server_us":\#(server),"residual_us":\#(arrival - server)"#
+    }
+}
 
 /// Only fixed codes cross the boundary from playback to a report.
 enum PlaybackStage: String, Sendable {
@@ -37,11 +79,21 @@ struct PlaybackRecord: Identifiable, Sendable {
     let result: PlaybackResult
     let queued: UInt8?
     let duration: UInt32?
+    let split: RangeSplit?
+
+    var fields: String {
+        var text = #""event":"\#(stage.rawValue)","result":"\#(result.rawValue)""#
+        if let duration { text += #","duration_ms":\#(duration)"# }
+        if let queued { text += #","q":\#(queued)"# }
+        if let split { text += split.fields }
+        return text
+    }
 
     var label: String {
         var text = stage.rawValue + " · " + result.rawValue
         if let queued { text += " · \(queued) queued" }
         if let duration { text += " · \(duration) ms wait" }
+        if let split { text += " · \(split.label)" }
         return text
     }
 
@@ -76,8 +128,7 @@ struct PlaybackRecord: Identifiable, Sendable {
     }
 
     func elapsed(from start: ContinuousClock.Instant) -> Int {
-        let parts = start.duration(to: time).components
-        return Int(parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000)
+        RangeClock.milliseconds(start.duration(to: time))
     }
 }
 
@@ -100,9 +151,7 @@ struct PlaybackReport: Sendable {
             operations[row.op] = op
             elapsed = row.elapsed(from: records[0].time)
             lines += prefix + "\(index + 1),\"ms\":\(elapsed),\"op\":\(op),"
-            lines += "\"event\":\"\(row.stage.rawValue)\",\"result\":\"\(row.result.rawValue)\""
-            if let duration = row.duration { lines += ",\"duration_ms\":\(duration)" }
-            if let queued = row.queued { lines += ",\"q\":\(queued)" }
+            lines += row.fields
             lines += "}\n"
         }
         lines += prefix + "\(records.count + 1),\"ms\":\(elapsed),\"op\":0,\"event\":\"capture.end\","
@@ -117,6 +166,59 @@ struct PlaybackReport: Sendable {
     static let shared = PlaybackJournal()
     enum Mode { case off, recording, stopped }
     private(set) var mode = Mode.off
+    #if os(macOS)
+    let live = LiveEvidence()
+
+    func grantLive() {
+        refresh()
+        guard mode == .recording else { return }
+        live.grant(at: now())
+    }
+
+    func revokeLive() { live.revoke(at: now()) }
+    #endif
+
+    private(set) var permission: RangePermission?
+
+    // Replacing a connection invalidates both a pending confirmation and
+    // an armed request. This in-process key never enters an evidence row.
+    private(set) var timingSource: UUID?
+
+    func offerTiming(for source: UUID) {
+        cancelTiming()
+        timingSource = source
+    }
+
+    func withdrawTiming(for source: UUID) {
+        guard timingSource == source else { return }
+        cancelTiming()
+        timingSource = nil
+    }
+
+    func allowTiming(for source: UUID) {
+        refresh()
+        guard mode == .recording, timingSource == source, let deadline else { return }
+        cancelTiming()
+        permission = RangePermission(end: min(deadline, now() + .seconds(120)))
+    }
+
+    func cancelTiming() {
+        permission?.revoke()
+        permission = nil
+    }
+
+    func timing(for attempt: PlaybackAttempt, source: UUID) -> RangePermission? {
+        refresh()
+        guard mode == .recording, attempt.epoch == epoch, source == timingSource else { return nil }
+        return permission
+    }
+
+    private func revoke() {
+        cancelTiming()
+        #if os(macOS)
+        revokeLive()
+        #endif
+    }
     private(set) var epoch: UInt64 = 0
     private(set) var deadline: ContinuousClock.Instant?
     @ObservationIgnored private var timer: Task<Void, Never>?
@@ -149,11 +251,12 @@ struct PlaybackReport: Sendable {
         }
 
         func append(_ op: Int, _ stage: PlaybackStage, _ result: PlaybackResult,
-                    _ queued: UInt8?, _ duration: UInt32?, _ time: ContinuousClock.Instant) {
+                    _ queued: UInt8?, _ duration: UInt32?, _ time: ContinuousClock.Instant,
+                    _ split: RangeSplit?) -> PlaybackRecord? {
             if count > 0, let last = rows[(head + count - 1) % rows.count],
                last.op == op, last.stage == stage, last.result == result, last.queued == queued {
                 suppressed = min(suppressed + 1, Int(Int32.max))
-                return
+                return nil
             }
             if count == rows.count {
                 if let old = rows[head], !pinned.contains(where: { $0.id == old.id }) {
@@ -164,7 +267,7 @@ struct PlaybackReport: Sendable {
                 count -= 1
             }
             next += 1
-            let row = PlaybackRecord(id: next, time: time, op: op, stage: stage, result: result, queued: queued, duration: duration)
+            let row = PlaybackRecord(id: next, time: time, op: op, stage: stage, result: result, queued: queued, duration: duration, split: split)
             rows[(head + count) % rows.count] = row
             count += 1
             if result.failed && pinned.isEmpty {
@@ -172,6 +275,7 @@ struct PlaybackReport: Sendable {
                     if let entry = rows[(head + index) % rows.count] { pinned.append(entry) }
                 }
             }
+            return row
         }
     }
 
@@ -192,12 +296,14 @@ struct PlaybackReport: Sendable {
 
     func stop() {
         guard mode == .recording else { return }
+        revoke()
         mode = .stopped
         deadline = min(now(), deadline ?? now()) + .seconds(300)
         refresh()
     }
 
     func clear() {
+        revoke()
         refresh()
         if mode == .recording {
             epoch &+= 1
@@ -206,6 +312,7 @@ struct PlaybackReport: Sendable {
     }
 
     func disable() {
+        revoke()
         epoch &+= 1
         timer?.cancel()
         timer = nil
@@ -217,6 +324,10 @@ struct PlaybackReport: Sendable {
     func refresh() {
         guard let deadline else { return }
         let time = now()
+        if let permission, time >= permission.end { cancelTiming() }
+        #if os(macOS)
+        live.expire(at: time)
+        #endif
         if time >= deadline {
             if mode == .recording { stop() } else { disable() }
         }
@@ -234,12 +345,18 @@ struct PlaybackReport: Sendable {
     }
 
     func add(_ attempt: PlaybackAttempt, _ stage: PlaybackStage, _ result: PlaybackResult,
-             queued: Int? = nil, duration: Int? = nil) {
+             queued: Int? = nil, duration: Int? = nil, split: RangeSplit? = nil) {
         guard mode == .recording, epoch == attempt.epoch else { return }
         refresh()
         guard mode == .recording else { return }
-        store?.append(attempt.number, stage, result, queued.map { UInt8(clamping: min(4, $0)) },
-                      duration.map { UInt32(clamping: min(300_000, $0)) }, now())
+        let depth = queued.map { UInt8(clamping: min(4, $0)) }
+        let delay = duration.map { UInt32(clamping: min(300_000, $0)) }
+        guard let row = store?.append(attempt.number, stage, result, depth, delay, now(), split) else { return }
+        #if os(macOS)
+        if live.state == .sharing { live.publish(row) }
+        #else
+        _ = row
+        #endif
     }
 
     func snapshot() -> PlaybackReport? {

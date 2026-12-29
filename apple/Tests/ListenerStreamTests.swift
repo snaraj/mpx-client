@@ -537,6 +537,75 @@ enum ListenerStreamTests {
         return count
     }
 
+    // A separate host trial. Decode both channels through the real Rust
+    // reader without opening a device. The sink can be deliberately stalled.
+    static func diagnosticsWorkload(_ mode: String) async throws {
+        precondition(["off", "local", "live", "blocked"].contains(mode))
+        let journal = PlaybackJournal.shared
+        let sharing = mode == "live" || mode == "blocked"
+        var fds = [Int32](repeating: -1, count: 2)
+        if sharing {
+            precondition(Darwin.pipe(&fds) == 0)
+            precondition(fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0)
+            journal.live.prepare(["--diagnostics-fd=\(fds[1])"])
+        }
+        defer {
+            journal.disable()
+            if sharing { close(fds[0]) }
+        }
+        if mode != "off" { journal.start() }
+        if sharing { journal.grantLive() }
+        if mode == "blocked" {
+            // Start with a full test pipe regardless of host capacity. This
+            // padding stays in the abandoned pipe, never in a real report.
+            precondition(fcntl(fds[1], F_GETFL) & O_NONBLOCK != 0)
+            let pad = [UInt8](repeating: 32, count: 512)
+            for _ in 0..<4096 {
+                if write(fds[1], pad, pad.count) == -1 { break }
+            }
+            precondition(write(fds[1], pad, pad.count) == -1 && errno == EAGAIN)
+        }
+        let start = ContinuousClock.now
+        let cpu = clock()
+        var total = 0, events = 0
+        var buffer = [UInt8](repeating: 0, count: 65536)
+        for cycle in 0..<32 {
+            let source = try StreamScript(1)
+            let output = StreamOutput()
+            let player = ListenerPlayer(output: output)
+            defer { player.stop() }
+            await player.connect(source, label: "Synthetic")
+            let before = ContinuousClock.now
+            await player.select(player.rows[0])
+            guard let stream = player.stream else { throw LocalError.file }
+            let decoder = Decoder(stream: stream, start: 0)
+            let first = try await silentBlock(decoder)
+            let delay = before.duration(to: .now).components
+            total += first
+            for _ in 1..<40 { total += try await silentBlock(decoder) }
+            player.pause()
+            precondition(player.phase == .paused && output.starts.count == 1)
+            if mode == "live" {
+                let n = read(fds[0], &buffer, buffer.count)
+                precondition(n > 0)
+                events += buffer.prefix(n).filter { $0 == 10 }.count
+            }
+            var usage = rusage()
+            precondition(getrusage(RUSAGE_SELF, &usage) == 0)
+            let us = delay.seconds * 1_000_000 + delay.attoseconds / 1_000_000_000_000
+            print(mode, "sample", cycle, us, usage.ru_maxrss)
+            try await Task.sleep(until: start + .milliseconds(500 * (cycle + 1)), clock: .continuous)
+        }
+        let elapsed = start.duration(to: .now).components
+        let cpuUS = Double(clock() - cpu) * 1_000_000 / Double(CLOCKS_PER_SEC)
+        precondition(total == 32 * 176_400 && (journal.snapshot() != nil) == (mode != "off"))
+        if sharing { precondition(journal.live.state == .sharing) }
+        if mode == "live" { precondition(events > 0 && journal.live.dropped == 0) }
+        if mode == "blocked" { precondition(journal.live.dropped > 0) }
+        print(mode, "complete", total, elapsed.seconds * 1_000_000 + elapsed.attoseconds / 1_000_000_000_000,
+              Int(cpuUS), events, journal.live.dropped)
+    }
+
     // A WAV decoder may fetch its initial queue in one validated range.
     // Only the consumer of that exact attempt may use the remaining PCM.
     private static func waveStart() async throws {
