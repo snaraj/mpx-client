@@ -1420,7 +1420,9 @@ struct ListenerShelf: View {
         VStack(spacing: 0) {
             if showingMatches {
                 if let live = liveQuery { loadedResults(live) }
-                else { Color.clear }
+                else {
+                    ScrollView { pendingMatches.padding(.horizontal, 20) }
+                }
             } else {
                 tabs
                 orderControl
@@ -1582,11 +1584,32 @@ struct ListenerShelf: View {
         }
     }
 
+    // Cover the first edit and any change for which prior rows are unsafe.
+    // These shapes carry no labels or pixels from a previous visit.
+    private var pendingMatches: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Searching loaded music…").font(.subheadline).foregroundStyle(mist)
+            ForEach(0..<5, id: \.self) { index in
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 7).frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Capsule().frame(maxWidth: index.isMultiple(of: 2) ? 164 : 124, maxHeight: 10)
+                        Capsule().frame(maxWidth: 92, maxHeight: 8)
+                    }
+                }.foregroundStyle(ivory.opacity(0.09)).accessibilityHidden(true)
+            }
+        }.padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("listener.pendingMatches")
+    }
+
     private func loadedResults(_ request: GalleryQuery) -> some View {
         let current = hits.map { results.canShow($0.query, for: request) } == true
+        let retain = hits.map { results.canRetain($0.query, for: request, options: $0.suggestions) } == true
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let hits, results.canRetain(hits.query, for: request, options: hits.suggestions) {
+                if let hits, retain {
                     if let problem = hits.problem {
                         Text(problem).foregroundStyle(mist).padding(.top, 16)
                             .accessibilityIdentifier("listener.patternHelp")
@@ -1628,10 +1651,12 @@ struct ListenerShelf: View {
                             }
                         }
                     }
+                } else {
+                    pendingMatches
                 }
             }.padding(.horizontal, 20)
         }.scrollDismissesKeyboard(.interactively)
-            .disabled(!current).allowsHitTesting(current).accessibilityHidden(!current)
+            .disabled(!current).allowsHitTesting(current).accessibilityHidden(retain && !current)
             .id(hits?.query.text)
             .task(id: request) {
                 guard hits?.query != request, let result = await lookup.find(request, in: tracks),
@@ -1643,7 +1668,8 @@ struct ListenerShelf: View {
     @ViewBuilder private var searchAdvice: some View {
         if !ListenerCatalog.accepts(draft) {
             Text("Use up to 256 characters on one line.").foregroundStyle(tint)
-        } else if searching && queryChanged {
+        } else if searching && queryChanged && player.phase == .results &&
+                    !player.pages.isEmpty && pending == nil {
             Button("Restore search") { draft = query }.frame(minHeight: 44)
         }
     }

@@ -419,7 +419,8 @@ variants keep the illustration.
 ### Search while you browse
 
 Tap the magnifying glass and start typing. Results update after each edit.
-Long searches can wrap onto three lines. Tap anywhere in the field
+If a new search needs a moment, dim rows stand in for results. They
+cannot start playback. Long searches can wrap onto three lines. Tap anywhere in the field
 to edit the same query after you minimize the player.
 Tap a suggested title, artist or album to complete the search. When the
 choices do not fit side by side, they stack above the matches. Tap a
