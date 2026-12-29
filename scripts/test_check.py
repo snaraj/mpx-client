@@ -1,5 +1,6 @@
-"""Exercise the gate's lanes with synthetic commands."""
+"""Exercise source extraction and the gate's lanes with synthetic commands."""
 from contextlib import chdir, redirect_stdout
+from hashlib import sha1
 import io
 import os
 from pathlib import Path
@@ -11,6 +12,56 @@ import unittest
 from unittest.mock import patch
 
 from scripts import check
+
+
+class Snapshot(unittest.TestCase):
+    data = b"A\0\n"
+    oid = sha1(b"blob 3\0" + data).hexdigest().encode()
+    empty = sha1(b"blob 0\0").hexdigest().encode()
+    name = "dir/test\t\n.bin" if os.name == "posix" else "dir/test.bin"
+    tree = b"100755 blob " + oid + b"       3\t" + name.encode() + b"\0"
+    reply = oid + b" blob 3\n" + data + b"\n"
+
+    def copy(self, tree, reply):
+        root = Path(self.enterContext(TemporaryDirectory()))
+
+        def emit(args, *, input, stdout, check):
+            self.assertEqual(args, ["git", "--no-replace-objects", "cat-file", "--batch"])
+            self.assertTrue(check)
+            self.assertEqual(input, b"".join(row.split()[2] + b"\n" for row in tree[:-1].split(b"\0")))
+            stdout.write(reply)
+
+        with (patch.object(subprocess, "check_output", return_value=tree) as listing,
+              patch.object(subprocess, "run", emit)):
+            check.snapshot("revision", root)
+        listing.assert_called_once_with(["git", "--no-replace-objects", "ls-tree", "-rzl", "revision"])
+        return root
+
+    def test_binary_executable_and_empty_file(self):
+        root = self.copy(self.tree + b"100644 blob " + self.empty + b"       0\tempty\0",
+                         self.reply + self.empty + b" blob 0\n\n")
+        for name, mode, data in ((self.name, 0o755, self.data), ("empty", 0o644, b"")):
+            self.assertEqual((root / name).read_bytes(), data)
+            if os.name == "posix":
+                self.assertEqual((root / name).stat().st_mode & 0o777, mode)
+
+    def test_rejects_invalid_source_before_reading_blobs(self):
+        for bad in (self.tree[:-1], self.tree.replace(b"100755", b"120000"),
+                    self.tree.replace(b"100755 blob", b"160000 commit"),
+                    self.tree.replace(b"100755", b"100664"), self.tree.replace(b" 3\t", b" -\t"),
+                    self.tree.replace(b"dir/", b"dir/../")):
+            with (self.subTest(bad=bad), patch.object(subprocess, "check_output", return_value=self.tree + bad),
+                  patch.object(subprocess, "run") as batch, self.assertRaises(SystemExit)):
+                check.snapshot("revision", self.enterContext(TemporaryDirectory()))
+            batch.assert_not_called()
+
+    def test_rejects_wrong_object_content_and_framing(self):
+        for bad in (self.oid + b" missing\n", self.reply.replace(self.oid, self.empty),
+                    self.reply.replace(b"blob", b"tree"), self.reply.replace(b"3\n", b"4\n"),
+                    self.reply.replace(self.data, b"B\0\n"), self.reply[:-2], self.reply[:-1] + b"!",
+                    self.reply + self.reply):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.copy(self.tree, bad)
 
 
 class Lanes(unittest.TestCase):

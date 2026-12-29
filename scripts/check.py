@@ -1,7 +1,7 @@
 """Local-only source and release-profile checks. Run only on trusted local changes."""
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
-from hashlib import sha256
+from hashlib import sha1, sha256
 import json
 from contextlib import chdir
 import os
@@ -398,21 +398,49 @@ def contract():
     print("PASS mpx/contract", flush=True)
 
 
+def snapshot(head, root):
+    """Copy only tracked regular files, without filters, links or local replacement objects."""
+    git = ["git", "--no-replace-objects"]
+    tree = subprocess.check_output([*git, "ls-tree", "-rzl", head])
+    require(tree.endswith(b"\0"), "incomplete source listing")
+    files = []
+    for item in tree[:-1].split(b"\0"):
+        attrs, name = item.split(b"\t", 1)
+        mode, kind, oid, size = attrs.split()
+        require(mode in (b"100644", b"100755") and kind == b"blob", "unexpected source type")
+        require(size.isdigit() and len(oid) in (40, 64), "invalid source metadata")
+        path = Path(os.fsdecode(name))
+        require(not path.anchor and ".." not in path.parts, "unexpected source path")
+        files.append((path, int(mode, 8) & 0o777, oid, size))
+
+    # Spool once so a failed Git command stops verification before any file is
+    # installed and Python need not hold every file's contents in memory.
+    with TemporaryFile(dir=root) as batch:
+        requests = b"".join(oid + b"\n" for _, _, oid, _ in files)
+        subprocess.run([*git, "cat-file", "--batch"], input=requests, stdout=batch, check=True)
+        batch.seek(0)
+        for name, mode, oid, size in files:
+            header = oid + b" blob " + size + b"\n"
+            require(batch.read(len(header)) == header, "wrong source header")
+            data = batch.read(int(size))
+            require(len(data) == int(size) and batch.read(1) == b"\n", "incomplete source")
+            digest = (sha1 if len(oid) == 40 else sha256)(b"blob " + size + b"\0")
+            digest.update(data)
+            require(digest.hexdigest().encode() == oid, "changed source bytes")
+            dest = Path(root, name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("xb") as out:
+                out.write(data)
+            dest.chmod(mode)
+        require(not batch.read(1), "unexpected extra source object")
+
+
 def verify():
     require(not output("git", "status", "--porcelain"), "commit or isolate pending changes")
     head = output("git", "rev-parse", "HEAD")
     print("Verifying", head, flush=True)
     with TemporaryDirectory(prefix="mpx-verify-") as root:
-        # Copy tracked regular files from the exact local commit. No siblings,
-        # untracked inputs, working tree filters, target caches, or Git links.
-        for item in output("git", "ls-tree", "-rz", head).rstrip("\0").split("\0"):
-            attrs, name = item.split("\t", 1)
-            mode, kind, oid = attrs.split()
-            require(mode in ("100644", "100755") and kind == "blob", "unexpected source type")
-            dest = Path(root, name)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(subprocess.check_output(["git", "cat-file", "blob", oid]))
-            dest.chmod(int(mode, 8) & 0o777)
+        snapshot(head, root)
         with chdir(root):
             source()
             contract()

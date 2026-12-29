@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- Read tracked files in one Git batch during `make verify`. Check each
+  file's mode, length and object ID before running the local checks.
 - Keep the iPhone player protected from extra taps when a drag reverses
   past its starting point.
 - Let an Apple host present separately approved library images, recording
