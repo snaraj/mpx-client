@@ -5,6 +5,9 @@
 - Connect separately approved pages to the Apple library. Show a complete
   page together and remove it when the visit ends. A picture-only approval
   adds no metadata labels. The listening profile remains unchanged.
+- Let a Rust playback host confirm source frames from a clock that restarts
+  at zero on each new visit. Late reports and cancellation from an earlier
+  visit cannot change the replacement. Existing players are unchanged.
 - See separate covers on one Apple album tile when the artist and album
   names match and every displayed edition has an approved cover. Opening
   the album keeps the original song order.
@@ -25,6 +28,8 @@
   long the first callback took to hand off data and how much longer
   the first range took to assemble.
 
+- Speed up Apple pattern searches with a fixed ending on large loaded
+  shelves. Keep the same matches, ordering and suggestions.
 - Keep search suggestions readable at large text sizes, match repeated
   labels once per edit and reuse illustrated sleeves in dense Apple grids.
   Wrap long queries and keep the mini player legible as the keyboard closes.
