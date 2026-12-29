@@ -49,6 +49,42 @@ pub unsafe extern "C" fn mpx_stream_flac_probe(
     exchange: Option<Exchange>,
     layout: *mut FlacLayout,
 ) -> bool {
+    // SAFETY: same arguments and no image callback.
+    unsafe {
+        mpx_stream_flac_probe_front(
+            server,
+            library,
+            track,
+            sha256,
+            bytes,
+            context,
+            exchange,
+            layout,
+            std::ptr::null_mut(),
+            None,
+        )
+    }
+}
+
+type Front = unsafe extern "C" fn(*mut c_void, *const u8, u32);
+
+/// # Safety
+/// Same as mpx_stream_flac_probe. If provided, front and its capture
+/// context remain valid until return. The image is borrowed only for
+/// the synchronous callback, which must not reenter the reader.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mpx_stream_flac_probe_front(
+    server: u64,
+    library: *const c_char,
+    track: *const c_char,
+    sha256: *const c_char,
+    bytes: u64,
+    context: *mut c_void,
+    exchange: Option<Exchange>,
+    layout: *mut FlacLayout,
+    capture: *mut c_void,
+    front: Option<Front>,
+) -> bool {
     if layout.is_null() || !layout.is_aligned() {
         return false;
     }
@@ -66,11 +102,20 @@ pub unsafe extern "C" fn mpx_stream_flac_probe(
     let Some(channel) = (unsafe { binding.observer(context, exchange) }) else {
         return false;
     };
-    let Some(found) = engine::probe(binding, channel) else {
+    let mut prefix = Vec::new();
+    let Some(found) = engine::probe(binding, channel, front.map(|_| &mut prefix)) else {
         return false;
     };
     // SAFETY: same exclusive output as above, after all callbacks return.
     unsafe { layout.write(found) };
+    if let Some(report) = front
+        && let Some(range) = crate::stream::preview::flac_front_cover(&prefix)
+        && let Some(image) = prefix.get(range)
+    {
+        // SAFETY: bounded by MAX_FLAC_PREFIX. The immutable bytes are
+        // owned here through the callback and no audio request is made.
+        unsafe { report(capture, image.as_ptr(), image.len() as u32) };
+    }
     true
 }
 
@@ -128,7 +173,11 @@ pub unsafe extern "C" fn mpx_stream_flac_decode(
 mod engine {
     use super::*;
 
-    pub(super) fn probe(_: Binding, _: Observer<'_>) -> Option<FlacLayout> {
+    pub(super) fn probe(
+        _: Binding,
+        _: Observer<'_>,
+        _: Option<&mut Vec<u8>>,
+    ) -> Option<FlacLayout> {
         None
     }
 
@@ -173,11 +222,30 @@ mod engine {
         layout.supported().then_some(layout)
     }
 
-    pub(super) fn probe(binding: Binding, channel: Observer<'_>) -> Option<FlacLayout> {
+    // The decoder determines all reads. Mirror only the authenticated
+    // prefix it actually consumes. Oversized tags still decode as audio.
+    struct Selected<'a, R>(R, Option<&'a mut Vec<u8>>);
+
+    impl<R: Read> Read for Selected<'_, R> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buffer)?;
+            if let Some(prefix) = &mut self.1 {
+                let remaining = crate::stream::preview::MAX_FLAC_PREFIX - prefix.len();
+                prefix.extend_from_slice(&buffer[..remaining.min(n)]);
+            }
+            Ok(n)
+        }
+    }
+
+    pub(super) fn probe(
+        binding: Binding,
+        channel: Observer<'_>,
+        prefix: Option<&mut Vec<u8>>,
+    ) -> Option<FlacLayout> {
         let deadline = Instant::now().checked_add(OVERHEAD)?;
         let (reader, stop) =
             RangeReader::sequential(channel.detail, channel, Flac, deadline).ok()?;
-        let decoder = mpx_flac::Decoder::new(reader).ok()?;
+        let decoder = mpx_flac::Decoder::new(Selected(reader, prefix)).ok()?;
         let layout = inspect(binding, &decoder)?;
         stop.check().ok()?;
         stop.retire();

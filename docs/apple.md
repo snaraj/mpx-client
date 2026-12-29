@@ -296,9 +296,8 @@ to clear sorting and any active filter.
 
 Feed groups neighboring tracks with the same artist and album, keeping
 playback in the order you see. Albums and Matrix
-group matching tracks across all loaded results. MPX draws the illustrations
-locally, without requesting cover art. Tap an album or artist to see its
-tracks. After listening, minimize the player and tap the back arrow above
+group matching tracks across all loaded results. Tap an album or artist
+to see its tracks. After listening, minimize the player and tap the back arrow above
 the tracks to return to the same spot in **Albums**, **Artists** or
 **Matrix**. You can also choose **Library view** in the expanded player’s
 wizard menu to change the view you’ll see when you minimize.
@@ -308,10 +307,55 @@ host offers reconnection, tap **Connect** below the message to return
 to your library. You can also find **Connect** in the wizard. A single-use
 session still requires a new approval.
 
+### Recognize the playing cover
+
+When a supported host plays a FLAC with one usable embedded front cover,
+look for it in **Now playing**, the mini player and the playing song’s
+row. The cover also appears on the album or artist containing that
+recording. Changing songs clears the previous image. Two releases with
+the same title never share a cover based on that title alone.
+
+Before playback, the restricted listener shows MPX illustrations.
+It makes no extra media request for a picture. Only the selected
+recording’s own metadata is eligible. Missing, ambiguous or damaged
+images keep the illustration while the music plays. MPX discards the
+picture on disconnect and never saves a copy.
+
+The thumbnail uses a single JPEG or non-interlaced PNG in the first
+2 MiB of complete FLAC metadata. The original must fit within 4,096
+pixels per side and 4,194,304 pixels overall. MPX renders at most 512
+pixels per side. Uncommon JPEG sampling layouts and unsupported PNG
+variants keep the illustration.
+
+### Search while you browse
+
+Tap the magnifying glass and start typing. Results update after each edit.
+Tap a suggested title, artist or album to complete the search, or tap a
+recording to play it. **×** returns to browsing. Ordinary text ignores
+case and accents. Punctuation in names such as **A+B** is literal.
+
+Tap `.*` to use a regular expression. For example, `^blue` matches
+labels starting with “blue” and `rain|river` matches either word. The
+button lights up in pattern mode. Tap it again for plain text. An
+unfinished pattern shows a hint. **Use plain text** keeps the characters
+you typed and treats them literally. The app checks each title, artist and
+album separately. It supports `.`, `^`, `$`, `|`, groups, ranges such as
+`[a-z]`, negated classes, `?`, `*`, `+`, `\d`, `\s`, `\w` and escaped
+punctuation. Use up to 256 characters on one line, 128 pattern positions
+and 16 levels of grouping.
+
+**Matches so far** counts results in the batches already checked.
+MPX searches the visible collection on the device. It can fetch more
+batches of the current results as you browse. During playback it checks
+only music already loaded. Patterns stay on this device. Before playback,
+press **Search** on the keyboard in plain text mode to request a fresh
+search across the source. This uses the server’s matching rules.
+
 Tap a title to listen. If the recording came from an earlier batch, MPX
-rechecks that batch with the server first. Editing a search pauses selection
-until you submit or restore it. A general observer can restart a changed
-search once. In a listening visit, a changed catalog ends the visit.
+rechecks that batch with the server first. A general observer can restart a
+changed search once. In a listening visit, a changed catalog ends the visit.
+
+### Listen and return
 
 Use the slider to seek. On tracks longer than ten seconds, ten-second
 jumps appear when the player has no previous and next track controls.
@@ -454,6 +498,26 @@ and check that the titles appear only after the host grants access. Repeat
 with large text and in Matrix. With no reconnect action supplied, verify
 that the message has no Connect button. Refresh captures when this flow
 changes and keep them outside the source tree.
+
+For the connected search check, use 2,029 generated recordings in batches
+of 32. Give several songs the same title on different albums. Compare a
+first edit, a new query and repeated edits separately. Time each edit
+through the next result update and display refresh. For a matching-only
+comparison, use the same rows and case handling, and verify the ordered
+row identities. Screen response also includes layout and drawing.
+
+Record a partial title, a suggested completion, an unfinished pattern,
+a completed pattern and an empty result. Keep typing as the next batch
+arrives. Check that only visible matches accept taps. Repeat while playing.
+Disconnect and reconnect. Check that the old matches and artwork are gone.
+
+On a host with the local FLAC decoder, use a generated recording with
+a distinctive embedded front and one without a picture. Capture the
+player, the minimized player, the album and the library before and after
+switching. Check the expected pixels on the current release only. Compare
+media requests with the same selection without preview extraction. Repeat
+on a small screen at large text sizes and in Matrix. Refresh these captures
+whenever search or cover presentation changes. Keep them outside Git.
 
 For a connected playlist check, use a synthetic library and a host that
 can change tracks. Capture the empty view, the picker after adding A, B,
