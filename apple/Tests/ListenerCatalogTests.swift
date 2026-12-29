@@ -706,10 +706,10 @@ enum ListenerCatalogTests {
             ["role": "artist", "position": 2, "label": "Sana", "source": "embedded"]],
             "edition": "Live", "track": item(1)["id"]!, "version": wav["version"]!]
         let doc = try JSONSerialization.data(withJSONObject: metadata)
-        func start() -> UUID {
+        func beginDisplayVisit() -> UUID {
             display.begin(source: visit, page: firstBatch, approved: exact, until: expiry)!
         }
-        let old = start()
+        let old = beginDisplayVisit()
         precondition(display.present(old, row: blue.id) { (doc, pixels) })
         let shown = display.entry(for: blue, source: visit)
         precondition(shown?.image?.width == 1 && shown?.external == true)
@@ -719,7 +719,7 @@ enum ListenerCatalogTests {
         precondition(!display.present(old, row: amber.id) { (doc, pixels) })
         precondition(display.entry(for: blue, source: visit) == nil)
         for broken in [Data(), Data([255, 0]), Data([255, 1, 0])] {
-            let token = start()
+            let token = beginDisplayVisit()
             precondition(display.present(token, row: blue.id) { (doc, pixels) })
             precondition(!display.present(token, row: blue.id) { (doc, broken) })
             precondition(display.entry(for: blue, source: visit) == nil)
@@ -732,31 +732,31 @@ enum ListenerCatalogTests {
         ]
         for changes in substitutions {
             let invalid = try JSONSerialization.data(withJSONObject: metadata.merging(changes) { _, new in new })
-            let current = start()
+            let current = beginDisplayVisit()
             precondition(display.present(current, row: blue.id) { (doc, pixels) })
             precondition(!display.present(current, row: blue.id) { (invalid, pixels) })
             precondition(display.entry(for: blue, source: visit) == nil)
         }
-        let detached = start()
+        let detached = beginDisplayVisit()
         precondition(display.present(detached, row: blue.id) { (doc, pixels) })
         display.update(source: UUID(), pages: [firstBatch])
         precondition(display.entry(for: blue, source: visit) == nil)
         precondition(!display.present(detached, row: blue.id) { preconditionFailure() })
-        let superseded = start()
+        let superseded = beginDisplayVisit()
         precondition(!display.present(superseded, row: blue.id) {
-            let newer = start()
+            let newer = beginDisplayVisit()
             precondition(display.present(newer, row: blue.id) { (doc, pixels) })
             return nil
         })
         precondition(display.entry(for: blue, source: visit) != nil)
-        let replacement = start()
+        let replacement = beginDisplayVisit()
         precondition(!display.present(old, row: blue.id) { preconditionFailure() })
         precondition(display.present(replacement, row: blue.id) { (doc, pixels) })
         display.update(source: visit, pages: [firstBatch, secondBatch])
         precondition(display.entry(for: blue, source: visit) != nil)
         display.update(source: visit, pages: [refreshedBatch])
         precondition(display.entry(for: blue, source: visit) == nil)
-        let cancelled = start()
+        let cancelled = beginDisplayVisit()
         precondition(!display.present(cancelled, row: blue.id) {
             display.withdraw()
             return (doc, pixels)
@@ -767,7 +767,7 @@ enum ListenerCatalogTests {
         precondition(display.begin(source: visit, page: firstBatch, approved: [blue.id, blue.id], until: expiry) == nil)
         metadata.removeValue(forKey: "art")
         let noArt = try JSONSerialization.data(withJSONObject: metadata)
-        let bare = start()
+        let bare = beginDisplayVisit()
         precondition(display.present(bare, row: blue.id) { (noArt, Data()) })
         precondition(display.entry(for: blue, source: visit)?.image == nil)
         precondition(display.entry(for: blue, source: visit)?.credits.count == 2)
