@@ -1715,6 +1715,7 @@ struct ListenerShelf: View {
                         Image(systemName: "chevron.right").foregroundStyle(mist)
                     }.padding(.vertical, 8).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("listener.artist." + String(group.id))
+                    .accessibilityValue(Text(verbatim: coverSource(group.lead)))
             }
         case .albums, .matrix:
             LazyVGrid(columns: sleeveColumns, alignment: .leading, spacing: 20) {
@@ -1770,8 +1771,14 @@ struct ListenerShelf: View {
         var value = current ? "Now playing" : ""
         guard display != nil else { return value }
         if current { value += ", " }
-        if current && activeFront != nil { return value + "Embedded front cover" }
-        return value + (preview(row)?.image == nil ? "MPX illustration" : "Library cover")
+        return value + coverSource(row, selected: current)
+    }
+
+    private func coverSource(_ row: GalleryTrack, selected: Bool = false) -> String {
+        guard display != nil else { return "" }
+        if (selected || playing?.id == row.id) && activeFront != nil { return "Embedded front cover" }
+        guard let entry = preview(row), entry.image != nil else { return "MPX illustration" }
+        return entry.external ? "Library cover" : "Embedded cover"
     }
 
     private func albumName(_ row: GalleryTrack) -> String { row.album.isEmpty ? row.title : row.album }
@@ -1793,8 +1800,9 @@ struct ListenerShelf: View {
             if !artist && !lead.artist.isEmpty {
                 Text(verbatim: lead.artist).font(.subheadline.weight(.medium)).foregroundStyle(tint).padding(.top, 3)
             }
-            if !artist, let entry = preview(lead) {
-                ReleaseDetails(entry: entry, recording: group.tracks.count > 1 ? lead.title : nil).padding(.top, 6)
+            if !artist, display != nil {
+                ReleaseSlot(entry: preview(lead), recording: group.tracks.count > 1 ? lead.title : nil,
+                            holding: !expanded && (openingCover != nil || replacing))
             }
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(group.tracks, id: \.order) { row in recording(row, detail: artist) }
@@ -1946,6 +1954,7 @@ struct ListenerShelf: View {
             .accessibilityLabel(Text(verbatim: (number.map { "Track \($0), " } ?? "") +
                 (current ? "Now playing " : row.playable ? "Play " : "Unavailable ") +
                 [row.title, row.artist, row.album].filter { !$0.isEmpty }.joined(separator: ", ")))
+            .accessibilityValue(Text(verbatim: detail ? coverSource(row) : ""))
             .accessibilityIdentifier(number.map { "listener.entry." + String($0) } ??
                 ((layout == .tracks ? "listener.track." : "listener.play.") + String(row.order)))
             .accessibilityHidden(expanded)
@@ -2072,6 +2081,28 @@ private struct ChangingTrack: View {
                 do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
                 visible = true
             }
+    }
+}
+
+// Revalidating a page retires its display visit before the player opens.
+// Preserve only the previous height so the tapped row stays under the finger.
+private struct ReleaseSlot: View {
+    let entry: ShelfDisplay.Entry?
+    let recording: String?
+    let holding: Bool
+    @ViewState private var height: CGFloat = 0
+
+    var body: some View {
+        Group {
+            if let entry {
+                ReleaseDetails(entry: entry, recording: recording).padding(.top, 6)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            } else if holding && height > 0 {
+                Color.clear.frame(height: height).accessibilityHidden(true).allowsHitTesting(false)
+            }
+        }.onChange(of: holding || entry != nil) {
+            if !holding && entry == nil { height = 0 }
+        }
     }
 }
 
