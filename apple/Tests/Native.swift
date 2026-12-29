@@ -81,6 +81,19 @@ struct Native {
     }
 
     static func main() async throws {
+        if CommandLine.arguments.contains("--manual-next") {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = try [UInt16(16), 24].map { bits in
+                let url = root.appendingPathComponent("fixture-\(bits).wav")
+                try wave(bits, silent: true).write(to: url, options: .withoutOverwriting)
+                return url
+            }
+            for line in try await MeasuredOutput.manualNext(files) { print(line) }
+            return
+        }
         if CommandLine.arguments.contains("--admission-only") {
             do { try await ListenerStreamTests.outputAdmission() }
             catch let failure as ListenerStreamTests.AdmissionFailure {

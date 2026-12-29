@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.2
 
+- Measure manual Next separately from automatic advance in the Apple
+  test player and the offline browser trial.
 - Inspect playback events on Mac and iPhone in **Settings → Developer
   mode**. Preview and copy one attempt or save a JSON Lines report.
   Events stay in memory until cleared or expired. Capture starts off.
