@@ -93,6 +93,12 @@ struct PlaybackAttempt: Equatable, Sendable {
     }
 }
 
+// Only the current output visit can adopt a fresh attempt. The owner checks
+// its existing playback token before the journal reserves an operation.
+@MainActor protocol PlaybackCaptureTarget: AnyObject {
+    func attachCapture(for token: UUID, make: () -> PlaybackAttempt?)
+}
+
 struct PlaybackRecord: Identifiable, Sendable {
     let id: Int
     let time: ContinuousClock.Instant
@@ -305,12 +311,38 @@ struct PlaybackReport: Sendable {
         }
     }
 
+    // The app has one active player. Keep no history, user data or strong
+    // reference while off. Never retag an old attempt or grant timing here.
+    @ObservationIgnored private weak var target: (any PlaybackCaptureTarget)?
+    @ObservationIgnored private var playback: UUID?
+
+    func follow(_ target: any PlaybackCaptureTarget, playback: UUID) {
+        self.target = target
+        self.playback = playback
+    }
+
+    // A selection can finish preparing after recording was enabled or
+    // cleared. Never move its old measurements into the new epoch.
+    func continuing(_ attempt: PlaybackAttempt?) -> PlaybackAttempt? {
+        guard mode == .recording else { return nil }
+        if let attempt {
+            guard attempt.owner == owner else { return nil }
+            if attempt.epoch == epoch { return attempt }
+        }
+        return begin(.alreadyPlaying, .ok)
+    }
+
+    private func rebind(_ make: () -> PlaybackAttempt?) {
+        guard let playback else { return }
+        target?.attachCapture(for: playback, make: make)
+    }
+
     func start(inProgress: Bool = false) {
         disable()
         mode = .recording
         store = Store()
         deadline = now() + .seconds(900)
-        if inProgress { _ = begin(.alreadyPlaying, .ok) }
+        if inProgress { rebind { begin(.alreadyPlaying, .ok) } }
         timer = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -324,6 +356,7 @@ struct PlaybackReport: Sendable {
         guard mode == .recording else { return }
         revoke()
         mode = .stopped
+        rebind { nil }
         deadline = min(now(), deadline ?? now()) + .seconds(300)
         refresh()
     }
@@ -334,6 +367,8 @@ struct PlaybackReport: Sendable {
         if mode == .recording {
             epoch &+= 1
             store = Store()
+            // Keep the new window empty until the next observation.
+            rebind { reserve() }
         } else { disable() }
     }
 
@@ -345,6 +380,7 @@ struct PlaybackReport: Sendable {
         store = nil
         deadline = nil
         mode = .off
+        rebind { nil }
     }
 
     func refresh() {
@@ -360,12 +396,16 @@ struct PlaybackReport: Sendable {
         store?.expire(time)
     }
 
+    private func reserve() -> PlaybackAttempt? {
+        guard mode == .recording, let store else { return nil }
+        store.operations += 1
+        return PlaybackAttempt(owner: owner, epoch: epoch, number: store.operations)
+    }
+
     func begin(_ stage: PlaybackStage = .play, _ result: PlaybackResult = .pending) -> PlaybackAttempt? {
         guard mode == .recording else { return nil }
         refresh()
-        guard mode == .recording, let store else { return nil }
-        store.operations += 1
-        let attempt = PlaybackAttempt(owner: owner, epoch: epoch, number: store.operations)
+        guard let attempt = reserve() else { return nil }
         add(attempt, stage, result)
         return attempt
     }

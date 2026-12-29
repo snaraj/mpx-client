@@ -227,6 +227,32 @@ struct Native {
             journal.disable()
             while trial.writing { await Task.yield() }
         }
+        do {
+            // Do not yield until cancellation. Exercise the real output's
+            // attempt binding before its asynchronous open can reach audio.
+            let journal = PlaybackJournal.shared
+            let output = Output()
+            let trial = try await Player.open(library, output: output)
+            trial.toggle()
+            precondition(output.attempt == nil)
+            journal.start(inProgress: trial.active)
+            trial.attachCapture(for: UUID()) { preconditionFailure("Attached a stale queue token") }
+            let former = output.attempt!
+            journal.clear()
+            precondition(output.attempt != nil && output.attempt != former)
+            former.record(.engine, .failed)
+            precondition(journal.snapshot()!.records.isEmpty)
+            journal.disable()
+            precondition(output.attempt == nil)
+            journal.start(inProgress: trial.active)
+            output.attempt?.record(.low, queued: 1)
+            trial.pause()
+            let rows = journal.snapshot()!.records
+            precondition(rows.map(\.stage) == [.alreadyPlaying, .low, .pause])
+            precondition(Set(rows.map(\.op)).count == 1 && output.attempt == nil)
+            journal.disable()
+            while trial.writing { await Task.yield() }
+        }
         try await verifyExclusiveAccess(root)
         try await verifyAudioChanges(root, valid)
         try await verifyTeardown(root, valid)

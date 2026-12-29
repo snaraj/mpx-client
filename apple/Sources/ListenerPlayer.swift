@@ -8,7 +8,7 @@ import AVFoundation
 /// Foreground player for one explicit, preauthorized observer. No local
 /// checkpoint, control grant, speculative selection or implicit fallback.
 @MainActor @Observable
-final class ListenerPlayer {
+final class ListenerPlayer: PlaybackCaptureTarget {
     enum Phase: String {
         case idle = "Disconnected", browsing = "Searching", results = "Choose a recording"
         case preparing = "Checking recording", buffering = "Buffering", playing = "Playing"
@@ -260,13 +260,21 @@ final class ListenerPlayer {
         }
     }
 
+    func attachCapture(for token: UUID, make: () -> PlaybackAttempt?) {
+        guard playback == token, active else { return }
+        attempt = make()
+        (output as? Output)?.attempt = attempt
+    }
+
     func play() {
         guard let stream, phase == .preparing || phase == .paused || phase == .ended else { return }
-        if phase != .preparing { attempt = PlaybackJournal.shared.begin(.resume) }
+        let journal = PlaybackJournal.shared
+        attempt = phase == .preparing ? journal.continuing(attempt) : journal.begin(.resume)
         guard stream.recording.active else { attempt?.record(.session, .unavailable); stop(.failed); return }
         if position >= stream.format.seconds { position = 0 }
         let key = UUID()
         playback = key
+        journal.follow(self, playback: key)
         phase = .buffering
         (output as? Output)?.attempt = attempt
         output.play(stream: stream, seconds: position) { [weak self] event in

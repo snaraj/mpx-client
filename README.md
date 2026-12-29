@@ -4,7 +4,7 @@
 
 # MPX Client
 
-[![Client 0.1.0-alpha.4](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
+[![Client 0.1.0-alpha.5](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
 
 Play local WAV files without an account or server.
 
@@ -89,8 +89,10 @@ versioned fixtures without a general source reuse grant.
 ## When Play is silent
 
 In the [Apple app](docs/apple.md#playback-diagnostics), open **Settings**
-and switch on **Developer mode**. Reproduce the problem, then return to
-**Diagnostics** to inspect or share one attempt. On a Mac, you can
+and switch on **Developer mode**. If playback is already underway, keep
+listening to capture what happens next. To include startup, switch it on
+before pressing Play. Return to **Diagnostics** to inspect or share one
+attempt. On a Mac, you can
 [let a local reader follow new events](docs/apple.md#share-live-events-on-a-mac).
 On a compatible server, you can [time the first range](docs/apple.md#time-one-connected-read).
 On Mac and Windows,
