@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.3
 
+- Let an opt-in Rust host resume WAV or FLAC after transport loss
+  with a fresh approved visit and confirmed output. Existing players
+  and listening permissions are unchanged.
 - On a Mac, grant one trusted local reader up to two minutes of new
   playback events. Revoke sharing without stopping local capture.
 - With a compatible MPX listener, ask once for the first audio range's

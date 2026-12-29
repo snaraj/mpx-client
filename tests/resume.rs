@@ -129,7 +129,8 @@ impl Channel<'static> for Peer<'_> {
                 Fault::Revoke(stop) => stop.revoke(),
                 Fault::ConfirmDuringRead(stop, slot) => {
                     if let Some(ticket) = slot.lock().unwrap().take() {
-                        stop.confirm(&ticket, 1_337).unwrap();
+                        stop.confirm(&ticket, ticket.frames().start + 1_337)
+                            .unwrap();
                         return Err(ErrorKind::ConnectionReset.into());
                     }
                 }
@@ -667,5 +668,338 @@ mod recovery_regression {
         assert_eq!(first.frames(), 0..1);
         assert_eq!(&output[..4], &fixture.media[44..48]);
         assert!(output[4..].iter().all(|&byte| byte == 0x5a));
+    }
+}
+
+mod host_playback {
+    use super::*;
+    use mpx_client::renderer::Format;
+    use mpx_client::stream::resume::host::{Codec, Host, OpenError, play};
+    use std::cell::Cell;
+
+    const FORMAT: Format = Format {
+        sample_rate: 44_100,
+        channels: 2,
+        bits: 16,
+    };
+
+    type Open<'a> = dyn FnMut(&Stop, Instant) -> Result<Peer<'a>, OpenError> + 'a;
+    type Render<'a> = dyn FnMut(&Stop, Ticket, &[u8]) -> bool + 'a;
+
+    struct Route<'a> {
+        next: &'a mut Open<'a>,
+        sink: &'a mut Render<'a>,
+        flush: &'a mut dyn FnMut() -> bool,
+    }
+
+    impl<'a> Host<'static> for Route<'a> {
+        type Reader = Peer<'a>;
+        fn open(&mut self, stop: &Stop, until: Instant) -> Result<(Peer<'a>, Duration), OpenError> {
+            (self.next)(stop, until).map(|peer| (peer, Duration::ZERO))
+        }
+        fn schedule(&mut self, stop: &Stop, ticket: Ticket, pcm: &[u8]) -> bool {
+            (self.sink)(stop, ticket, pcm)
+        }
+        fn flush(&mut self) -> bool {
+            (self.flush)()
+        }
+    }
+
+    #[test]
+    fn fresh_visit_follows_flush_and_starts_at_partial_confirmation() {
+        let fixture = Fixture::new(44_100, 16, 80_001);
+        let slot = Arc::default();
+        let mut old = None;
+        let mut rendered = Vec::new();
+        let opens = Cell::new(0);
+        let flushed = Cell::new(false);
+        let mut cutoff = None;
+        let mut route =
+            Route {
+                next: &mut |stop, until| {
+                    opens.set(opens.get() + 1);
+                    match opens.get() {
+                        1 => Ok(fixture
+                            .peer(1, Fault::ConfirmDuringRead(stop.clone(), Arc::clone(&slot)))),
+                        2 => {
+                            assert!(flushed.get());
+                            cutoff = Some(until);
+                            stop.path_changed();
+                            Err(OpenError::Disconnected)
+                        }
+                        3 => {
+                            assert_eq!(Some(until), cutoff);
+                            Ok(fixture.peer(2, Fault::None))
+                        }
+                        _ => panic!(),
+                    }
+                },
+                sink: &mut |stop, ticket, pcm| {
+                    let range = ticket.frames();
+                    assert_eq!(pcm.len() as u64, 4 * (range.end - range.start));
+                    assert!(pcm.len() <= 4 * 4410);
+                    if opens.get() == 1 {
+                        match range.start {
+                            0 => {
+                                rendered.extend_from_slice(&pcm[..4 * 1337]);
+                                *slot.lock().unwrap() = Some(ticket);
+                            }
+                            4410 => old = Some(ticket),
+                            _ => {}
+                        }
+                    } else {
+                        assert_eq!(range.start, rendered.len() as u64 / 4);
+                        stop.confirm(&ticket, range.end).unwrap();
+                        if let Some(stale) = old.take() {
+                            assert_eq!(stop.confirm(&stale, 5800), Err(Error::Invalid));
+                        }
+                        rendered.extend_from_slice(pcm);
+                    }
+                    true
+                },
+                flush: &mut || {
+                    assert!(!flushed.replace(true));
+                    true
+                },
+            };
+        play(fixture.selection(), FORMAT, 80_001, Codec::Wave, &mut route).unwrap();
+        assert_eq!(rendered, fixture.media[44..]);
+        assert_eq!(opens.get(), 3);
+        assert!(old.is_none());
+        let reads = fixture.calls.lock().unwrap();
+        assert_eq!(reads[3], (0, 64));
+        assert_eq!(reads[4].0, 44 + 4 * 1337);
+    }
+
+    #[test]
+    fn progress_does_not_allow_unbounded_reauthorization() {
+        let fixture = Fixture::new(44_100, 16, 80_001);
+        let slot = Arc::default();
+        let mut opens = 0;
+        let mut flushes = 0;
+        let mut route = Route {
+            next: &mut |stop, _| {
+                opens += 1;
+                assert!(opens <= 7);
+                Ok(fixture.peer(
+                    opens,
+                    Fault::ConfirmDuringRead(stop.clone(), Arc::clone(&slot)),
+                ))
+            },
+            sink: &mut |_, ticket, _| {
+                slot.lock().unwrap().get_or_insert(ticket);
+                true
+            },
+            flush: &mut || {
+                flushes += 1;
+                true
+            },
+        };
+        assert_eq!(
+            play(fixture.selection(), FORMAT, 80_001, Codec::Wave, &mut route),
+            Err(Error::Exhausted)
+        );
+        assert_eq!((opens, flushes), (7, 7));
+    }
+
+    #[test]
+    fn no_retry_of_ambiguous_replies_or_unconfirmed_flush() {
+        let fixture = Fixture::new(44_100, 16, 44_100);
+        for fault in [
+            Fault::Short,
+            Fault::Change,
+            Fault::Abort(ErrorKind::PermissionDenied),
+            Fault::Abort(ErrorKind::InvalidData),
+            Fault::Abort(ErrorKind::TimedOut),
+        ] {
+            let flush_ok = !matches!(fault, Fault::Abort(ErrorKind::TimedOut));
+            let mut first = Some(fault);
+            let mut flushed = 0;
+            let mut route = Route {
+                next: &mut |_, _| Ok(fixture.peer(1, first.take().unwrap())),
+                sink: &mut |_, _, _| panic!(),
+                flush: &mut || {
+                    flushed += 1;
+                    flush_ok
+                },
+            };
+            assert_eq!(
+                play(fixture.selection(), FORMAT, 44_100, Codec::Wave, &mut route),
+                Err(Error::Rejected)
+            );
+            assert_eq!(flushed, 1);
+        }
+    }
+
+    #[test]
+    fn stale_or_changed_grants_and_repeated_loss_cannot_reach_output() {
+        let fixture = Fixture::new(44_100, 16, 8192);
+        for (case, expected) in [
+            Error::Rejected,
+            Error::Rejected,
+            Error::Rejected,
+            Error::Expired,
+            Error::Exhausted,
+            Error::Revoked,
+            Error::Rejected,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut opens = 0;
+            let mut route = Route {
+                next: &mut |stop, _| {
+                    opens += 1;
+                    if opens == 1 {
+                        return Ok(fixture.peer(1, Fault::Abort(ErrorKind::UnexpectedEof)));
+                    }
+                    assert_eq!(opens, 2);
+                    let mut fresh = fixture.peer(2, Fault::None);
+                    match case {
+                        0 => fresh.grant.selection.publication = OTHER,
+                        1 => fresh.grant.selection.version = OTHER,
+                        2 => fresh.grant.serial = NonZeroU64::MIN,
+                        3 => fresh.grant.deadline = Instant::now(),
+                        4 => fresh.fault = Fault::Abort(ErrorKind::NetworkDown),
+                        5 => stop.revoke(),
+                        6 => return Err(OpenError::Denied),
+                        _ => unreachable!(),
+                    }
+                    Ok(fresh)
+                },
+                sink: &mut |_, _, _| panic!(),
+                flush: &mut || true,
+            };
+            let reads = fixture.calls.lock().unwrap().len();
+            assert_eq!(
+                play(fixture.selection(), FORMAT, 8192, Codec::Wave, &mut route),
+                Err(expected)
+            );
+            assert_eq!(opens, 2);
+            assert_eq!(
+                fixture.calls.lock().unwrap().len() - reads,
+                if case == 4 { 4 } else { 2 }
+            );
+        }
+    }
+
+    #[test]
+    fn declared_layout_and_sink_refusal_are_terminal() {
+        let fixture = Fixture::new(44_100, 16, 8192);
+        for (format, frames, outputs) in [
+            (Format { bits: 24, ..FORMAT }, 8192, 0),
+            (FORMAT, 8193, 0),
+            (FORMAT, 8192, 1),
+        ] {
+            let mut scheduled = 0;
+            let mut flushed = false;
+            let mut route = Route {
+                next: &mut |_, _| Ok(fixture.peer(1, Fault::None)),
+                sink: &mut |_, _, _| {
+                    scheduled += 1;
+                    false
+                },
+                flush: &mut || {
+                    flushed = true;
+                    true
+                },
+            };
+            assert_eq!(
+                play(fixture.selection(), format, frames, Codec::Wave, &mut route),
+                Err(Error::Rejected)
+            );
+            assert_eq!(scheduled, outputs);
+            assert!(flushed);
+        }
+    }
+
+    #[test]
+    fn wakeups_cannot_extend_retry_count_or_hide_revocation() {
+        let fixture = Fixture::new(44_100, 16, 8192);
+        for withdraw in [false, true] {
+            let mut opens = 0;
+            let mut route = Route {
+                next: &mut |stop, _| {
+                    opens += 1;
+                    stop.path_changed();
+                    if withdraw {
+                        stop.revoke();
+                    }
+                    Err(OpenError::Disconnected)
+                },
+                sink: &mut |_, _, _| panic!(),
+                flush: &mut || panic!(),
+            };
+            let error =
+                play(fixture.selection(), FORMAT, 8192, Codec::Wave, &mut route).unwrap_err();
+            assert_eq!(
+                (error, opens),
+                if withdraw {
+                    (Error::Revoked, 1)
+                } else {
+                    (Error::Exhausted, 6)
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn asynchronous_partial_output_wakes_refill_and_drain() {
+        use std::sync::mpsc::channel;
+        let fixture = Fixture::new(44_100, 16, 80_001);
+        let (send, receive) = channel::<(Stop, Ticket)>();
+        let sink = std::thread::spawn(move || {
+            // Leave a full window outstanding. The decoder must wait for
+            // the first callback before handing out another ticket.
+            let mut rendered = 0;
+            let queued = receive.iter().take(4).collect::<Vec<_>>();
+            assert_eq!(queued.len(), 4);
+            for (stop, ticket) in queued.into_iter().chain(receive) {
+                let interval = ticket.frames();
+                assert_eq!(interval.start, rendered);
+                stop.confirm(&ticket, rendered + 1).unwrap();
+                if interval.end > rendered + 1 {
+                    stop.confirm(&ticket, interval.end).unwrap();
+                }
+                rendered = interval.end;
+            }
+            rendered
+        });
+        let mut route = Route {
+            next: &mut |_, _| Ok(fixture.peer(1, Fault::None)),
+            sink: &mut |stop, ticket, _| send.send((stop.clone(), ticket)).is_ok(),
+            flush: &mut || panic!(),
+        };
+        play(fixture.selection(), FORMAT, 80_001, Codec::Wave, &mut route).unwrap();
+        drop(send);
+        assert_eq!(sink.join().unwrap(), 80_001);
+    }
+
+    #[test]
+    fn end_of_input_needs_final_output_confirmation() {
+        let fixture = Fixture::new(44_100, 16, 10);
+        let mut flushed = false;
+        let mut partial = false;
+        let mut route = Route {
+            next: &mut |_, _| {
+                let mut channel = fixture.peer(1, Fault::None);
+                channel.grant.deadline = Instant::now() + Duration::from_millis(250);
+                Ok(channel)
+            },
+            sink: &mut |stop, ticket, _| {
+                stop.confirm(&ticket, 9).unwrap();
+                partial = true;
+                true
+            },
+            flush: &mut || {
+                flushed = true;
+                true
+            },
+        };
+        assert_eq!(
+            play(fixture.selection(), FORMAT, 10, Codec::Wave, &mut route),
+            Err(Error::Expired)
+        );
+        assert!(partial && flushed);
     }
 }
