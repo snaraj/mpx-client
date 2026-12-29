@@ -523,6 +523,41 @@ stream::resume::flac::tests::host_replays` for the portable FLAC input
 and drain case. These exercise a synthetic host. A real transport,
 decoder and device output still need separate qualification.
 
+#### Output clocks that restart on each visit
+
+If the output graph counts source frames from zero, choose the
+[graph clock](../src/stream/ledger.rs) in the first `Host::schedule`
+callback of each visit. This is an alternative to tracking absolute
+positions in the host. The same approval, timing, withdrawal and flush
+rules apply.
+
+1. Call `stop.admit(ticket)` once per interval before enqueueing the
+   matching PCM. Keep the returned `RenderTicket` with that buffer.
+   Serialize this step with withdrawal. On an admission or scheduling
+   failure return false. A visit that starts with absolute confirmations
+   cannot switch modes later.
+2. Use `format()` and the absolute interval `frames()` to check the buffer.
+   `window_frames()` bounds the unconfirmed source frames. A partly
+   rendered head and a short final buffer can coexist with full buffers.
+   Decoder fragments can be shorter still. Budget by frames and bound the
+   host's own queue. The ledger stores one cursor per play and leaves
+   buffer and ticket ownership with the host.
+3. On a control queue, call `stop.report(&span, graph_frames, rate)` in
+   order, including partial progress. These methods take a lock. Keep them
+   off the realtime thread. Pass the exclusive count of actual source frames
+   rendered since this graph began and the source clock rate. At an
+   `origin()` of 1,337, reporting 10 confirms through frame index 1,346.
+   Never substitute elapsed seconds, scheduled duration or a hardware
+   sample count at another rate. Stop if source progress is uncertain.
+4. A pending buffer's failure can call `stop.cancel_render(&span)` to revoke
+   its own active visit. Stop output and interrupt I/O on success. A stale
+   callback cannot cancel another visit. Owner withdrawal still requires
+   `stop.revoke()` even between visits. Drop old handles on flush.
+
+The Rust tests above include one-frame tails and interrupted playback
+with short decoder writes. They use generated input and a synthetic
+output clock. No platform player, route or approval policy changes.
+
 ### Sequential decoder input
 
 For decoders that consume tiny fragments, `RangeReader::sequential` takes

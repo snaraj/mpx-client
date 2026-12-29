@@ -72,6 +72,7 @@ impl Fixture {
 enum Fault {
     None,
     Abort(ErrorKind),
+    ResetAfterBatch,
     Short,
     Change,
     Revoke(Stop),
@@ -120,6 +121,10 @@ impl Channel<'static> for Peer<'_> {
         if offset >= 44 {
             match &self.fault {
                 Fault::None => {}
+                Fault::ResetAfterBatch if offset > 44 => {
+                    return Err(ErrorKind::ConnectionReset.into());
+                }
+                Fault::ResetAfterBatch => {}
                 Fault::Abort(kind) => {
                     frame[len / 2..].fill(0);
                     return Err((*kind).into());
@@ -973,6 +978,250 @@ mod host_playback {
         play(fixture.selection(), FORMAT, 80_001, Codec::Wave, &mut route).unwrap();
         drop(send);
         assert_eq!(sink.join().unwrap(), 80_001);
+    }
+
+    #[test]
+    fn graph_window_allows_a_short_tail_beside_a_partly_rendered_head() {
+        use mpx_client::stream::resume::RenderTicket;
+        struct Window<'a> {
+            fixture: &'a Fixture,
+            hint: u64,
+            format: Format,
+            blocks: usize,
+            pending: Vec<RenderTicket>,
+        }
+        impl<'a> Host<'static> for Window<'a> {
+            type Reader = Peer<'a>;
+
+            fn open(&mut self, _: &Stop, _: Instant) -> Result<(Peer<'a>, Duration), OpenError> {
+                Ok((
+                    self.fixture.peer(1, Fault::None),
+                    Duration::from_millis(self.hint),
+                ))
+            }
+
+            fn schedule(&mut self, stop: &Stop, ticket: Ticket, pcm: &[u8]) -> bool {
+                let span = stop.admit(ticket).unwrap();
+                let rate = self.format.sample_rate;
+                let block = u64::from(rate / 10);
+                let start = self.pending.len() as u64 * block;
+                let frames = if self.pending.len() == self.blocks {
+                    1
+                } else {
+                    block
+                };
+                assert_eq!(span.format(), self.format);
+                assert_eq!(span.origin(), 0);
+                assert_eq!(span.window_frames(), self.blocks as u64 * block);
+                assert_eq!(span.frames(), start..start + frames);
+                let offset = 44 + start as usize * self.format.frame_bytes();
+                assert_eq!(pcm, &self.fixture.media[offset..offset + pcm.len()]);
+                if start == 0 {
+                    assert_eq!(stop.report(&span, 1, rate + 1), Err(Error::Invalid));
+                    assert_eq!(stop.report(&span, block + 1, rate), Err(Error::Invalid));
+                    stop.report(&span, 1, rate).unwrap();
+                    stop.report(&span, 1337, rate).unwrap();
+                    assert_eq!(stop.report(&span, 1337, rate), Err(Error::Invalid));
+                    assert_eq!(stop.report(&span, 1, rate), Err(Error::Invalid));
+                } else {
+                    assert_eq!(stop.report(&span, start + 1, rate), Err(Error::Invalid));
+                }
+                self.pending.push(span);
+                // The worker may schedule a one-frame tail after a partial
+                // confirmation. Rejecting ticket number blocks+1 loses it.
+                if frames == 1 {
+                    for span in &self.pending {
+                        stop.report(span, span.frames().end, rate).unwrap();
+                        assert_eq!(stop.cancel_render(span), Err(Error::Invalid));
+                    }
+                }
+                true
+            }
+
+            fn flush(&mut self) -> bool {
+                panic!("unexpected flush")
+            }
+        }
+
+        for rate in [44_100, 48_000] {
+            for (bits, hint, blocks) in [(16, 99, 4), (16, 100, 6), (24, 99, 4), (24, 100, 4)] {
+                let frames = blocks as u32 * (rate / 10) + 1;
+                let fixture = Fixture::new(rate, bits, frames);
+                let format = Format {
+                    sample_rate: rate,
+                    bits,
+                    ..FORMAT
+                };
+                let mut host = Window {
+                    fixture: &fixture,
+                    hint,
+                    format,
+                    blocks,
+                    pending: Vec::new(),
+                };
+                play(
+                    fixture.selection(),
+                    format,
+                    frames.into(),
+                    Codec::Wave,
+                    &mut host,
+                )
+                .unwrap();
+                assert_eq!(host.pending.len(), blocks + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn graph_callbacks_are_bound_to_one_play_and_one_reader() {
+        let fixture = Fixture::new(44_100, 16, 44_100);
+        let rate = FORMAT.sample_rate;
+        let mut stale = None;
+        for _ in 0..2 {
+            let opens = Cell::new(0);
+            let flushes = Cell::new(0);
+            let mut rendered = Vec::new();
+            let old = std::cell::RefCell::new(None);
+            let mut route = Route {
+                next: &mut |_, _| {
+                    opens.set(opens.get() + 1);
+                    assert_eq!(opens.get(), flushes.get() + 1);
+                    let fault = if opens.get() == 1 {
+                        Fault::ResetAfterBatch
+                    } else {
+                        Fault::None
+                    };
+                    Ok(fixture.peer(opens.get(), fault))
+                },
+                sink: &mut |stop, ticket, pcm| {
+                    let span = stop.admit(ticket).unwrap();
+                    if opens.get() == 1 {
+                        if span.frames().start == 0 {
+                            if let Some(previous) = stale.take() {
+                                assert_eq!(stop.report(&previous, 1, rate), Err(Error::Invalid));
+                                assert_eq!(stop.cancel_render(&previous), Err(Error::Invalid));
+                            }
+                            stop.report(&span, 1337, rate).unwrap();
+                            rendered.extend_from_slice(&pcm[..4 * 1337]);
+                            old.replace(Some((stop.clone(), span)));
+                        }
+                    } else {
+                        let retired = old.borrow();
+                        let (_, prior) = retired.as_ref().unwrap();
+                        assert_eq!(stop.report(prior, 1338, rate), Err(Error::Invalid));
+                        assert_eq!(stop.cancel_render(prior), Err(Error::Invalid));
+                        assert_eq!(span.origin(), 1337);
+                        assert_eq!(span.frames().start, rendered.len() as u64 / 4);
+                        assert_eq!(stop.report(&span, u64::MAX, rate), Err(Error::Invalid));
+                        let relative = span.frames().end - span.origin();
+                        stop.report(&span, relative, rate).unwrap();
+                        rendered.extend_from_slice(pcm);
+                    }
+                    true
+                },
+                flush: &mut || {
+                    flushes.set(flushes.get() + 1);
+                    let retired = old.borrow();
+                    let (stop, prior) = retired.as_ref().unwrap();
+                    assert_eq!(stop.report(prior, 1338, rate), Err(Error::Disconnected));
+                    assert_eq!(stop.cancel_render(prior), Err(Error::Disconnected));
+                    true
+                },
+            };
+            play(fixture.selection(), FORMAT, 44100, Codec::Wave, &mut route).unwrap();
+            let (stop, prior) = old.into_inner().unwrap();
+            assert_eq!(stop.report(&prior, 1338, rate), Err(Error::Revoked));
+            stale = Some(prior);
+            assert_eq!((opens.get(), flushes.get()), (2, 1));
+            assert_eq!(rendered, fixture.media[44..]);
+        }
+    }
+
+    #[test]
+    fn graph_callbacks_cannot_change_modes_mid_visit() {
+        let fixture = Fixture::new(44_100, 16, 44_100);
+        for tracked in [true, false] {
+            let mut late = None;
+            let mut flushed = 0;
+            let mut callbacks = 0;
+            let mut route = Route {
+                next: &mut |_, _| Ok(fixture.peer(1, Fault::None)),
+                sink: &mut |stop, ticket, _| {
+                    callbacks += 1;
+                    match (tracked, callbacks) {
+                        (true, 1) => {
+                            let span = stop.admit(ticket).unwrap();
+                            stop.report(&span, 4410, FORMAT.sample_rate).unwrap();
+                        }
+                        (true, 2) => {
+                            assert_eq!(stop.confirm(&ticket, 4411), Err(Error::Invalid));
+                            // Returning true without admission must stop the worker.
+                        }
+                        (false, 1) => late = Some(ticket),
+                        (false, 2) => {
+                            assert_eq!(
+                                stop.admit(late.take().unwrap()).err(),
+                                Some(Error::Invalid)
+                            );
+                            assert_eq!(stop.admit(ticket).err(), Some(Error::Invalid));
+                            return false;
+                        }
+                        _ => panic!("missed admission"),
+                    }
+                    true
+                },
+                flush: &mut || {
+                    flushed += 1;
+                    true
+                },
+            };
+            let result = play(fixture.selection(), FORMAT, 44100, Codec::Wave, &mut route);
+            assert_eq!(
+                result,
+                Err(if tracked {
+                    Error::Invalid
+                } else {
+                    Error::Rejected
+                })
+            );
+            assert_eq!((callbacks, flushed), (2, 1));
+        }
+    }
+
+    #[test]
+    fn graph_cancel_wakes_drain_and_prevents_a_late_report() {
+        let fixture = Fixture::new(44_100, 16, 4410);
+        let (send, receive) =
+            std::sync::mpsc::channel::<(Stop, mpx_client::stream::resume::RenderTicket)>();
+        let callback = std::thread::spawn(move || {
+            let (stop, span) = receive.recv().unwrap();
+            stop.report(&span, 1, FORMAT.sample_rate).unwrap();
+            stop.cancel_render(&span).unwrap();
+            assert_eq!(
+                stop.report(&span, 2, FORMAT.sample_rate),
+                Err(Error::Revoked)
+            );
+            assert_eq!(stop.cancel_render(&span), Err(Error::Revoked));
+        });
+        let mut flushed = false;
+        let mut route = Route {
+            next: &mut |_, _| Ok(fixture.peer(1, Fault::None)),
+            sink: &mut |stop, ticket, _| {
+                send.send((stop.clone(), stop.admit(ticket).unwrap()))
+                    .is_ok()
+            },
+            flush: &mut || {
+                flushed = true;
+                true
+            },
+        };
+        assert_eq!(
+            play(fixture.selection(), FORMAT, 4410, Codec::Wave, &mut route),
+            Err(Error::Revoked)
+        );
+        drop(send);
+        callback.join().unwrap();
+        assert!(flushed);
     }
 
     #[test]
