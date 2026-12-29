@@ -845,8 +845,8 @@ enum ListenerCatalogTests {
         var repeatedLabels = metadata
         repeatedLabels["title"] = blue.title
         repeatedLabels["album"] = blue.album.isEmpty ? nil : blue.album
-        let duplicate = try JSONSerialization.data(withJSONObject: repeatedLabels)
-        precondition(display.present(bare, row: blue.id) { (duplicate, Data()) })
+        let repeatedLabelsDocument = try JSONSerialization.data(withJSONObject: repeatedLabels)
+        precondition(display.present(bare, row: blue.id) { (repeatedLabelsDocument, Data()) })
         precondition(display.entry(for: blue, source: visit)?.originals(for: blue) == [])
         precondition(!display.present(bare, row: blue.id) { nil })
         precondition(display.entry(for: blue, source: visit) == nil)
