@@ -4,7 +4,7 @@
 
 - Keep search suggestions readable at large text sizes, match repeated
   labels once per edit and reuse illustrated sleeves in dense Apple grids.
-  Keep the mini player legible while the keyboard closes.
+  Wrap long queries and keep the mini player legible as the keyboard closes.
 - Return from an album or playlist with the iPhone edge gesture. Use
   Forward in the same visit, or drag the player heading to minimize.
 - On Android, expand the mini player and return with system Back.

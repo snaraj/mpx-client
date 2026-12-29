@@ -1213,17 +1213,37 @@ struct ListenerShelf: View {
         }
     }
 
+    // Let a long query wrap without swapping the editor that owns focus.
+    // Some multiline text services deliver Return as a text insertion.
+    private var queryText: Binding<String> {
+        Binding(get: { draft }, set: { value in
+            if value.utf8.count == draft.utf8.count + 1, let lineBreak = value.firstIndex(of: "\n") {
+                var text = value
+                text.remove(at: lineBreak)
+                if text.utf8.elementsEqual(draft.utf8) {
+                    finishTyping()
+                    return
+                }
+            }
+            draft = value
+        })
+    }
+
+    private func finishTyping() {
+        if localSearch || regex { focused = false } else { submit(draft) }
+    }
+
     private func header(playing: Bool, height: CGFloat) -> some View {
         HStack(spacing: 9) {
             WizardButton(icon: icon, connected: player.connected) { showingOptions = true }
             if searching && !playing {
                 forwardButton
-                TextField(regex ? "Pattern" : "Search music", text: $draft,
-                          prompt: Text(regex ? "Pattern" : "Search").foregroundColor(mist))
+                TextField(regex ? "Pattern" : "Search music", text: queryText,
+                          prompt: Text(regex ? "Pattern" : "Search").foregroundColor(mist),
+                          axis: .vertical)
+                    .lineLimit(1...3)
                     .textFieldStyle(.plain).focused($focused).autocorrectionDisabled()
-                    .submitLabel(.search).onSubmit {
-                        if localSearch || regex { focused = false } else { submit(draft) }
-                    }
+                    .submitLabel(.search).onSubmit { finishTyping() }
                     .accessibilityLabel(regex ? "Search by regular expression" : "Search music")
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 44).contentShape(Rectangle())
