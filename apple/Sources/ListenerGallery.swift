@@ -398,6 +398,49 @@ private final class SleeveTiles {
 
 // A front may describe only the active selection, never another copy
 // with a matching title, artist, album or sequence.
+// The button still opens the same songs in the same order. Each
+// separately approved edition keeps its full image and its own bounds.
+private struct EditionSleeves: View {
+    let covers: [ShelfDisplay.Cover]
+
+    static func description(_ covers: [ShelfDisplay.Cover]) -> String {
+        let library = covers.filter(\.external).count
+        if library == covers.count { return "\(library) library covers" }
+        if library == 0 { return "\(covers.count) embedded covers" }
+        return "\(covers.count) edition covers, \(covers.count - library) embedded, \(library) from the library"
+    }
+
+    var body: some View {
+        let columns = covers.count <= 4 ? 2 : covers.count <= 9 ? 3 : 4
+        let rows = (covers.count + columns - 1) / columns
+        let frame = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        frame.fill(midnight).overlay { frame.fill(ivory.opacity(0.065)) }
+            .overlay { frame.strokeBorder(ivory.opacity(0.16), lineWidth: 0.75) }
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                GeometryReader { bounds in
+                    let width = bounds.size.width
+                    let gap = max(4, width * 0.018)
+                    let side = max(0, (width - CGFloat(columns + 1) * gap) / CGFloat(columns))
+                    VStack(spacing: gap) {
+                        ForEach(0..<rows, id: \.self) { row in
+                            HStack(spacing: gap) {
+                                ForEach(row * columns..<min(covers.count, (row + 1) * columns), id: \.self) { index in
+                                    Image(decorative: covers[index].image, scale: 1)
+                                        .resizable().scaledToFit().frame(width: side, height: side)
+                                }
+                            }
+                        }
+                    }
+                    .frame(width: width, height: bounds.size.height)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Self.description(covers))
+            .accessibilityIdentifier("listener.editions")
+    }
+}
+
 private struct SelectedSleeve: View {
     let row: GalleryTrack
     let image: CGImage?
@@ -2190,13 +2233,13 @@ struct ListenerShelf: View {
         }
     }
 
-    private func shelfCover(_ row: GalleryTrack, group: GalleryGroup?) -> ShelfDisplay.Cover? {
+    private func shelfCovers(_ row: GalleryTrack, group: GalleryGroup?) -> [ShelfDisplay.Cover] {
         guard let group, case .album = group.key, group.tracks.count > 1 else {
-            return preview(row)?.cover
+            return preview(row)?.cover.map { [$0] } ?? []
         }
         guard let display, player.connected, displayedSource == source,
-              !replacing, results.current(player.pages, includingAppend: true) else { return nil }
-        return display.albumCover(for: group.tracks, source: source)
+              !replacing, results.current(player.pages, includingAppend: true) else { return [] }
+        return display.editionCovers(for: group.tracks, source: source)
     }
 
     @ViewBuilder private func art(_ row: GalleryTrack, group: GalleryGroup? = nil, thumbnail: Bool = false) -> some View {
@@ -2210,9 +2253,14 @@ struct ListenerShelf: View {
         } ?? false
         if (selected && (replacing || decodingCover)) || (opening && player.stream == nil) { ChangingSleeve() }
         else {
-            SelectedSleeve(row: row, image: selected ? activeFront : nil, preview: shelfCover(row, group: group),
-                           tiles: thumbnail ? tiles : nil)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            let image = selected ? activeFront : nil
+            let covers = shelfCovers(row, group: group)
+            if image == nil && covers.count > 1 {
+                EditionSleeves(covers: covers)
+            } else {
+                SelectedSleeve(row: row, image: image, preview: covers.first, tiles: thumbnail ? tiles : nil)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
         }
     }
 
@@ -2226,7 +2274,9 @@ struct ListenerShelf: View {
     private func coverSource(_ row: GalleryTrack, selected: Bool = false, group: GalleryGroup? = nil) -> String {
         guard display != nil else { return "" }
         if (selected || playing?.id == row.id) && activeFront != nil { return "Embedded front cover" }
-        guard let entry = shelfCover(row, group: group) else { return "MPX illustration" }
+        let covers = shelfCovers(row, group: group)
+        if covers.count > 1 { return EditionSleeves.description(covers) }
+        guard let entry = covers.first else { return "MPX illustration" }
         return entry.external ? "Library cover" : "Embedded cover"
     }
 
@@ -2251,6 +2301,7 @@ struct ListenerShelf: View {
             }
             if !artist, display != nil {
                 ReleaseSlot(entry: preview(lead), track: lead, recording: group.tracks.count > 1 ? lead.title : nil,
+                            multipleEditions: shelfCovers(lead, group: group).count > 1,
                             holding: !expanded && (openingCover != nil || replacing))
             }
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -2567,13 +2618,15 @@ private struct ReleaseSlot: View {
     let entry: ShelfDisplay.Entry?
     let track: GalleryTrack
     let recording: String?
+    let multipleEditions: Bool
     let holding: Bool
     @ViewState private var height: CGFloat = 0
 
     var body: some View {
         Group {
             if let entry {
-                ReleaseDetails(entry: entry, track: track, recording: recording).padding(.top, 6)
+                ReleaseDetails(entry: entry, track: track, recording: recording, multipleEditions: multipleEditions)
+                    .padding(.top, 6)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             } else if holding && height > 0 {
                 Canvas { context, size in
@@ -2625,6 +2678,7 @@ private struct ReleaseDetails: View {
     let entry: ShelfDisplay.Entry
     let track: GalleryTrack
     var recording: String?
+    var multipleEditions = false
     @ViewState private var expanded = false
 
     private func role(_ role: ShelfDisplay.Credit.Role) -> String {
@@ -2639,11 +2693,17 @@ private struct ReleaseDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            let originals = entry.originals(for: track)
+            if multipleEditions, let recording, !entry.release.isEmpty || !originals.isEmpty {
+                Text(verbatim: "Details for “\(recording)”")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(ivory)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
             if !entry.release.isEmpty {
                 Text(verbatim: entry.release.joined(separator: " · "))
                     .font(.subheadline).foregroundStyle(mist)
             }
-            let originals = entry.originals(for: track)
             if !originals.isEmpty {
                 Text(verbatim: originals.joined(separator: "  ·  "))
                     .font(.subheadline).foregroundStyle(mist)

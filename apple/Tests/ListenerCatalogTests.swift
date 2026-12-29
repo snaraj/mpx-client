@@ -984,6 +984,60 @@ enum ListenerCatalogTests {
                         .init(members: 3, representative: 2)] {
             precondition(grouped([invalid]) == nil)
         }
+        func checkEditionCovers() throws {
+            // Two complete editions share their displayed album and artist.
+            // Approval slots deliberately differ from the on-screen order.
+            let twinRows = [0, 3, 6, 9].map { GalleryTrack(firstBatch.rows[$0]) }
+            let twins = GalleryGroup.collect(twinRows)
+            precondition(twins.count == 1)
+            let positions = [2, 0, 3, 1]
+            let two = [ShelfDisplay.Album(members: 5, representative: 2),
+                       ShelfDisplay.Album(members: 10, representative: 3)]
+            func approve(_ groups: [ShelfDisplay.Album]) -> UUID {
+                display.begin(source: visit, page: firstBatch,
+                              approved: positions.map { twinRows[$0].id }, albums: groups, until: expiry)!
+            }
+            func submit(_ token: UUID, _ index: Int, _ source: Fields, _ rgb: Data) throws {
+                var copy = source
+                copy["track"] = item(index * 3 + 1)["id"]!
+                let bytes = try JSONSerialization.data(withJSONObject: copy)
+                precondition(display.present(token, row: twinRows[index].id) { (bytes, rgb) })
+            }
+            let pair = approve(two)
+            try submit(pair, 1, metadata, pixels)
+            try submit(pair, 0, firstFields, Data())
+            try submit(pair, 2, firstFields, Data())
+            precondition(display.editionCovers(for: twinRows, source: visit).isEmpty)
+            let azure = Data([0, 0, 255])
+            try submit(pair, 3, alternativeFields, azure)
+            func shownCovers(_ rows: [GalleryTrack]) -> [Data] {
+                display.editionCovers(for: rows, source: visit).map { $0.image.dataProvider!.data! as Data }
+            }
+            precondition(display.albumCover(for: twinRows, source: visit) == nil)
+            precondition(shownCovers(twins[0].tracks) == [pixels, azure])
+            precondition(shownCovers(twinRows.reversed()) == [azure, pixels])
+            precondition(shownCovers([twinRows[2], blue, twinRows[3], fourth]) == [azure, pixels])
+            precondition(shownCovers([blue, fourth]) == [pixels])
+            precondition(display.entry(for: blue, source: visit)?.image == nil)
+            precondition(display.editionCovers(for: twinRows, source: UUID()).isEmpty)
+            precondition(shownCovers(twinRows + [fourth]).isEmpty)
+            precondition(shownCovers(Array(twinRows.dropFirst())).isEmpty)
+            precondition(shownCovers(twinRows + [amber]).isEmpty)
+            try submit(pair, 2, metadata, pixels)
+            precondition(shownCovers(twinRows).isEmpty)
+            let partial = approve([two[1]])
+            for i in twinRows.indices { try submit(partial, i, metadata, pixels) }
+            precondition(shownCovers(twinRows).isEmpty)
+            let singles = approve(positions.indices.map {
+                ShelfDisplay.Album(members: 1 << $0, representative: $0)
+            })
+            for i in twinRows.indices { try submit(singles, i, metadata, pixels) }
+            precondition(shownCovers(twinRows) == [pixels, pixels, pixels, pixels])
+            display.update(source: visit, pages: [])
+            precondition(shownCovers(twinRows).isEmpty)
+            precondition(!display.present(singles, row: blue.id) { (doc, pixels) })
+        }
+        try checkEditionCovers()
         let old = beginDisplayVisit()
         precondition(display.present(old, row: blue.id) { (doc, pixels) })
         let shown = display.entry(for: blue, source: visit)
