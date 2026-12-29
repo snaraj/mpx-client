@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased · 0.1.0-alpha.3
+## Unreleased · 0.1.0-alpha.4
+
+- Mark a cancelled preparation or format check as cancelled through
+  the end of that playback attempt, including late callbacks.
+- Keep playback attempts, server timing permission and report previews
+  separate across diagnostic sessions. In the Apple report, see how
+  long the first callback took to hand off data and how much longer
+  the first range took to assemble.
 
 - Keep search suggestions readable at large text sizes, match repeated
   labels once per edit and reuse illustrated sleeves in dense Apple grids.
@@ -12,6 +19,9 @@
   Forward in the same visit, or drag the player heading to minimize.
 - On Android, expand the mini player and return with system Back.
   Previous and Next follow queue order, including repeated recordings.
+
+## Earlier development · 0.1.0-alpha.3
+
 - On a Mac, grant one trusted local reader up to two minutes of new
   playback events. Revoke sharing without stopping local capture.
 - With a compatible MPX listener, ask once for the first audio range's

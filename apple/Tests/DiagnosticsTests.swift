@@ -4,6 +4,7 @@ import Foundation
 enum DiagnosticsTests {
     static func run() async throws {
         try livePipe()
+        separateJournals()
         var instant = ContinuousClock.now
         let recorder = PlaybackJournal(now: { instant })
         precondition(recorder.mode == .off && recorder.snapshot() == nil && recorder.begin() == nil)
@@ -101,6 +102,33 @@ enum DiagnosticsTests {
         player.stop()
         print("PASS private diagnostic export, stale attempts, stream, expiry, overflow and revocation",
               records.count, "records", export.utf8.count, "bytes")
+    }
+
+    private static func separateJournals() {
+        let first = PlaybackJournal(), second = PlaybackJournal()
+        let a = openPipe(first), b = openPipe(second)
+        defer { first.disable(); second.disable(); close(a); close(b) }
+        first.start()
+        second.start()
+        first.grantLive()
+        second.grantLive()
+        let one = first.begin()!, two = second.begin()!
+        precondition(first.epoch == second.epoch && one != two)
+        let source = UUID()
+        second.offerTiming(for: source)
+        second.allowTiming(for: source)
+        precondition(second.timing(for: one, source: source) == nil)
+        precondition(second.timing(for: two, source: source) != nil)
+        first.add(two, .read, .failed)
+        second.add(one, .engine, .failed)
+        precondition(!first.current(second.snapshot()!) && !second.current(first.snapshot()!))
+        precondition(first.snapshot()!.records.count == 1 && second.snapshot()!.records.count == 1)
+        first.revokeLive()
+        second.add(two, .drain, .ok)
+        let left = readPipe(a), right = readPipe(b)
+        precondition(left.contains("live.end") && !left.contains("input.read") && !left.contains("output.drain"))
+        precondition(!right.contains("live.end") && !right.contains("output.engine") && right.contains("output.drain"))
+        precondition(!right.contains(source.uuidString))
     }
 
     static func openPipe(_ journal: PlaybackJournal) -> Int32 {

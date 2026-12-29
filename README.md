@@ -4,7 +4,7 @@
 
 # MPX Client
 
-[![Client 0.1.0-alpha.3](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
+[![Client 0.1.0-alpha.4](docs/client-version.svg)](CHANGELOG.md) [![Rust 1.90+](docs/rust.svg)](Cargo.toml)
 
 Play local WAV files without an account or server.
 
