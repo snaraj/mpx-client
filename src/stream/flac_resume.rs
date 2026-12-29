@@ -398,6 +398,71 @@ mod tests {
     }
 
     #[test]
+    fn host_replays_only_the_unconfirmed_suffix_within_budget() {
+        use super::super::host::{Host, OpenError, play_flac};
+
+        #[derive(Default)]
+        struct Sink {
+            opens: u64,
+            flushes: u64,
+            samples: Vec<u8>,
+        }
+        impl Host<'static> for Sink {
+            type Reader = Peer;
+            fn open(&mut self, _: &Stop, _: Instant) -> Result<(Peer, Duration), OpenError> {
+                assert_eq!(self.flushes, self.opens);
+                self.opens += 1;
+                let fault = if self.opens == 1 {
+                    Fault::Lost
+                } else {
+                    Fault::None
+                };
+                Ok((peer(self.opens, fault), Duration::ZERO))
+            }
+            fn schedule(&mut self, stop: &Stop, ticket: Ticket, pcm: &[u8]) -> bool {
+                let range = ticket.frames();
+                if self.opens == 1 && range.start > 0 {
+                    return true;
+                }
+                assert_eq!(range.start as usize * 4, self.samples.len());
+                let end = if self.opens == 1 { 4095 } else { range.end };
+                stop.confirm(&ticket, end).unwrap();
+                self.samples
+                    .extend_from_slice(&pcm[..(end - range.start) as usize * 4]);
+                true
+            }
+            fn flush(&mut self) -> bool {
+                self.flushes += 1;
+                true
+            }
+        }
+
+        for (budget, expected, frames) in [
+            (32767, Err(Error::Exhausted), 4095),
+            (32768, Ok(()), FRAMES),
+        ] {
+            let mut host = Sink::default();
+            let selection = peer(1, Fault::None).grant.selection;
+            let result = play_flac(
+                selection,
+                FORMAT,
+                FRAMES,
+                budget,
+                &mut host,
+                |worker, channel, consume| worker.run(channel, copy_frames, consume),
+            );
+            assert_eq!(result, expected);
+            assert_eq!(host.opens, 2);
+            assert_eq!(host.flushes, 1 + u64::from(expected.is_err()));
+            assert!(
+                host.samples
+                    .into_iter()
+                    .eq((0..frames * 4).map(|x| (x % 251) as u8))
+            );
+        }
+    }
+
+    #[test]
     fn replace_after_loss_at_exact_confirmation() {
         let (mut w, stop) = worker(65536);
         let mut joined = vec![];

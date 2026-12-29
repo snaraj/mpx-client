@@ -13,6 +13,12 @@ use std::time::{Duration, Instant};
 #[path = "flac_resume.rs"]
 pub mod flac;
 
+#[path = "host.rs"]
+pub mod host;
+
+const RETRY_WINDOW: Duration = Duration::from_secs(5);
+const RETRY_MS: [u64; 6] = [0, 125, 250, 375, 750, 1500];
+
 /// At most six 100 ms blocks per read. Only one 192 kHz stereo PCM24 block fits.
 pub const MAX_BYTES: usize = 115_200;
 
@@ -127,7 +133,27 @@ impl Stop {
         }
         reader.check().map_err(|_| Error::Expired)?;
         gate.confirmed = through;
+        self.0.changed.notify_all();
         Ok(())
+    }
+
+    fn wait_retry(&self, delay: u64, until: Instant) -> Result<Option<Duration>, Error> {
+        let budget = until.saturating_duration_since(Instant::now());
+        let (mut gate, _) = self
+            .0
+            .changed
+            .wait_timeout_while(
+                self.check()?,
+                Duration::from_millis(delay).min(budget),
+                |g| !g.revoked && !g.path_changed,
+            )
+            .map_err(|_| Error::Revoked)?;
+        if gate.revoked {
+            return Err(Error::Revoked);
+        }
+        gate.path_changed = false;
+        let budget = until.saturating_duration_since(Instant::now());
+        Ok((!budget.is_zero()).then_some(budget))
     }
 
     fn check(&self) -> Result<std::sync::MutexGuard<'_, Gate>, Error> {
@@ -332,27 +358,11 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
             return Err(self.discard(Error::Exhausted));
         }
         self.last_retry = Some(cursor);
-        let until = Instant::now() + Duration::from_secs(5);
-        for delay in [0, 125, 250, 375, 750, 1500] {
-            let budget = until.saturating_duration_since(Instant::now());
-            let gate = self.stop.check()?;
-            let (mut gate, _) = self
-                .stop
-                .0
-                .changed
-                .wait_timeout_while(gate, Duration::from_millis(delay).min(budget), |g| {
-                    !g.revoked && !g.path_changed
-                })
-                .map_err(|_| Error::Revoked)?;
-            if gate.revoked {
-                return Err(Error::Revoked);
-            }
-            gate.path_changed = false;
-            drop(gate);
-            let budget = until.saturating_duration_since(Instant::now());
-            if budget.is_zero() {
+        let until = Instant::now() + RETRY_WINDOW;
+        for delay in RETRY_MS {
+            let Some(budget) = self.stop.wait_retry(delay, until)? else {
                 break;
-            }
+            };
             let attempt = open(budget);
             drop(self.stop.check()?);
             if Instant::now() >= until {
