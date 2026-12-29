@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- Keep the iPhone player protected from extra taps when a drag reverses
+  past its starting point.
 - Mark a cancelled preparation or format check as cancelled through
   the end of that playback attempt, including late callbacks.
 - Keep playback attempts, server timing permission and report previews

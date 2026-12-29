@@ -764,7 +764,7 @@ struct GalleryTrail: Equatable {
 struct GalleryPull {
     let selection: UUID
     let minimizing: Bool
-    let travel: CGFloat
+    private(set) var travel: CGFloat
 
     init?(selection: UUID, minimizing: Bool, translation: CGSize) {
         let travel = minimizing ? translation.height : -translation.height
@@ -772,6 +772,17 @@ struct GalleryPull {
         self.selection = selection
         self.minimizing = minimizing
         self.travel = travel
+    }
+
+    // Keep the receiver through a reversal in an already accepted pull.
+    // A new direction or selection must qualify independently.
+    static func tracking(selection: UUID, minimizing: Bool, translation: CGSize, previous: Self?) -> Self? {
+        if let valid = Self(selection: selection, minimizing: minimizing, translation: translation) {
+            return valid
+        }
+        guard var prior = previous, prior.selection == selection, prior.minimizing == minimizing else { return nil }
+        prior.travel = 0
+        return prior
     }
 
     static func blockNewTouches(expanded: Bool, fraction: CGFloat, pulling: Bool) -> Bool {
@@ -946,8 +957,9 @@ struct ListenerShelf: View {
         let visit = source
         return DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($pull) { value, state, _ in
-                guard let selection else { return }
-                state = GalleryPull(selection: selection, minimizing: minimizing, translation: value.translation)
+                guard let selection else { state = nil; return }
+                state = GalleryPull.tracking(selection: selection, minimizing: minimizing,
+                                             translation: value.translation, previous: state)
             }
             .onEnded { value in
                 guard let selection, selection == player.stream?.selection, visit == source,
