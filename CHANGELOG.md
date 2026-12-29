@@ -14,6 +14,9 @@
 - Open an album or artist and return to the same spot in your library.
   The back button stays in reach as you scroll through songs. On iPhone
   and iPad, the launch screen uses the same dark appearance as the player.
+- Add an isolated Rust worker for resuming a selected WAV at the last
+  confirmed frame with a fresh authorized channel. It leaves player
+  behavior and network access unchanged.
 - Reconnect to a supported Apple library with one wide Connect button.
   Albums and Matrix keep their grid spacing while the library opens.
 - Browse A–Z results more smoothly on Apple devices. As you scroll,
