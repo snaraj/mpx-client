@@ -222,7 +222,8 @@ final class Panels extends FrameLayout {
             return new android.window.OnBackAnimationCallback() {
                 @Override public void onBackStarted(android.window.BackEvent event) {
                     panels.cancel();
-                    panels.systemBack = true;
+                    // A captured scrub must still receive UP or CANCEL.
+                    panels.systemBack = panels.allowed.getAsBoolean();
                 }
                 @Override public void onBackProgressed(android.window.BackEvent event) {
                     if (!panels.systemBack || !panels.allowed.getAsBoolean()) return;

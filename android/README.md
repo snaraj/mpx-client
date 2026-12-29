@@ -34,11 +34,12 @@ item starts it at zero and preserves whether playback was paused.
 
 Start a pull on **Expand**, **Minimize player** or **Back to library**.
 Return to the starting point before releasing to cancel the move.
-Scrub on the position bar and scroll in lists. The artwork has no swipe
-command. Android owns both screen edges. On Android 14 and later,
-when Android sends predictive Back progress, the panel follows it. With
-animations off the action completes without movement. For a screen
-reader use the named buttons and system Back. On small screens or with
+Scrub on the position bar and scroll in lists. If the track or playback
+state changes while you drag, release and start a new drag to seek.
+The artwork has no swipe command. Android owns both screen edges.
+On Android 14 and later, when Android sends predictive Back progress,
+the panel follows it. With animations off the action completes without
+movement. For a screen reader use the named buttons and system Back. On small screens or with
 large text, scroll to the top of the list for the mini player.
 
 Use the player's **Play** to resume a selection. Leaving the foreground,
@@ -128,7 +129,8 @@ providers operate independently. Choose a local file on the test device.
 ## Checks
 
 The portable check exercises opening, one-level Back, directional drags,
-thresholds, reversal and cancellation. It compares each local
+thresholds, reversal and cancellation. It also checks stale scrubs across
+track changes, repeated occurrences and pauses. It compares each local
 mutation, selected occurrence, order and track reference with the actual
 Rust queue over 6,000 steps.
 It also checks delayed activation after pause, repeated-entry restoration,
@@ -169,7 +171,11 @@ text, right-to-left layout, animations off, a keyboard and TalkBack.
    change occurrences, unlike navigation. Drag the position bar, scroll
    a long title and dismiss a dialog separately. Verify that each affects
    only its intended control. Leave the app and check that playback pauses.
-4. With an independent input and display recording, time the first changed
+4. Start a drag near the end of the first occurrence. Hold through the
+   automatic change, then release. Test a release during preparation and
+   another during playback. The second occurrence should continue from
+   its own position. Confirm Back, Pause and a fresh drag still work.
+5. With an independent input and display recording, time the first changed
    frame and the final settled view. Keep cancelled attempts, stalls,
    wrong destinations and audio discontinuities. Do not treat a host
    model, APK or emulator as a physical result.

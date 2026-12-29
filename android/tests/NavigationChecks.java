@@ -11,6 +11,53 @@ public final class NavigationChecks {
         if (!ok) throw new AssertionError();
     }
 
+    private enum Phase { PLAYING, PREPARING, PAUSED }
+
+    private static void scrub(Shelf.Entry first, Shelf.Entry next, Shelf.Entry repeat) {
+        Navigation.Scrub scrub = new Navigation.Scrub();
+        long[] cancelled = {0};
+        Navigation.Scrub.Target bar = down -> {
+            check(scrub.busy());
+            cancelled[0] = down;
+        };
+        Navigation.Scrub.Target other = down -> { throw new AssertionError(); };
+        check(!scrub.begin(bar, 1, null, Phase.PLAYING));
+        check(scrub.begin(bar, 2, first, Phase.PLAYING));
+        check(!scrub.begin(other, 3, first, Phase.PLAYING));
+        // Natural advance disables the bar before a native stop callback.
+        scrub.changed(next, Phase.PREPARING);
+        check(cancelled[0] == 2 && !scrub.busy() && !scrub.owns(bar, 2));
+        scrub.changed(next, Phase.PLAYING);
+        check(!scrub.finish(bar, 2, next, Phase.PLAYING, true));
+
+        // A repeat has the same recording but a different occurrence.
+        check(scrub.begin(bar, 4, first, Phase.PLAYING));
+        scrub.changed(repeat, Phase.PLAYING);
+        check(cancelled[0] == 4 && !scrub.busy());
+        check(scrub.begin(bar, 5, repeat, Phase.PLAYING));
+        scrub.changed(repeat, Phase.PAUSED);
+        check(cancelled[0] == 5 && !scrub.busy());
+
+        // A late release cannot seek or finish a fresh touch.
+        check(scrub.begin(bar, 6, repeat, Phase.PAUSED));
+        check(!scrub.finish(bar, 5, repeat, Phase.PAUSED, true));
+        check(!scrub.finish(other, 6, repeat, Phase.PAUSED, true));
+        scrub.changed(repeat, Phase.PAUSED);
+        check(scrub.owns(bar, 6) && scrub.finish(bar, 6, repeat, Phase.PAUSED, true));
+        check(!scrub.busy() && !scrub.finish(bar, 6, repeat, Phase.PAUSED, true));
+        check(scrub.begin(bar, 7, first, Phase.PLAYING));
+        check(!scrub.finish(bar, 7, first, Phase.PLAYING, false) && !scrub.busy());
+        check(scrub.begin(bar, 8, first, Phase.PLAYING));
+        check(!scrub.finish(bar, 8, repeat, Phase.PLAYING, true) && !scrub.busy());
+        check(scrub.begin(bar, 9, first, Phase.PLAYING));
+        check(!scrub.finish(bar, 9, first, Phase.PAUSED, true) && !scrub.busy());
+        check(scrub.begin(bar, 10, first, Phase.PLAYING));
+        scrub.abandon(other);
+        check(scrub.owns(bar, 10));
+        scrub.abandon(bar);
+        check(cancelled[0] == 10 && !scrub.busy());
+    }
+
     private static void motion() {
         Navigation.Pull drag = new Navigation.Pull(8, 72);
         for (boolean up : new boolean[] {false, true}) {
@@ -59,6 +106,7 @@ public final class NavigationChecks {
         check(!first.sharesAlbum(unknown) && !unknown.sharesAlbum(unnamed));
         shelf.tracks.addAll(Arrays.asList(first, other));
         Shelf.Entry a = shelf.append(first), b = shelf.append(other), again = shelf.append(first);
+        scrub(a, b, again);
         check(shelf.select(again));
         shelf.position = 2300;
         for (Object page : new Object[] {library, album, queue}) {
@@ -90,6 +138,6 @@ public final class NavigationChecks {
         check(shelf.previous() == null && !shelf.select(null) && shelf.selected == a);
         check(shelf.advance() && shelf.selected == b && shelf.advance() && shelf.selected == again);
         check(shelf.move(b, 0) && shelf.previous() == a);
-        System.out.println("Back stack, pull threshold, reversal, cancellation and repeated occurrences passed.");
+        System.out.println("Back stack, pull threshold, reversal, scrub cancellation and repeated occurrences passed.");
     }
 }

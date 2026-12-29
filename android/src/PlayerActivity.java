@@ -63,7 +63,7 @@ public final class PlayerActivity extends Activity {
     private Storage storage;
     private Shelf shelf;
     private Playback audio;
-    private Shelf.Entry dragging;
+    private final Navigation.Scrub scrub = new Navigation.Scrub();
     private Button library, queue, add, settings;
     private AlertDialog evidence;
     private final Runnable expiry = this::disableDiagnostics;
@@ -121,7 +121,10 @@ public final class PlayerActivity extends Activity {
 
     @Override protected void onPause() {
         foreground.resumed = false;
-        dragging = null;
+        if (scrub.busy()) {
+            scrub.cancel();
+            progress(true);
+        }
         if (panels != null) panels.cancel();
         main.removeCallbacks(tick);
         unregisterReceiver(noisy);
@@ -302,7 +305,7 @@ public final class PlayerActivity extends Activity {
         body.addView(full);
         player.addView(body);
         panels = new Panels(this, new Panels.Page(root, library, "Library"),
-                new Panels.Page(player, minimize, "Now playing"), () -> foreground.resumed && dragging == null);
+                new Panels.Page(player, minimize, "Now playing"), () -> foreground.resumed && !scrub.busy());
         panels.handle(minimize, false);
         layout(root, header, list, rows);
         queueTitle = label("", 20, PAPER);
@@ -392,6 +395,71 @@ public final class PlayerActivity extends Activity {
         });
     }
 
+    private final class PositionBar extends SeekBar
+            implements SeekBar.OnSeekBarChangeListener, Navigation.Scrub.Target {
+        private boolean stopped;
+
+        PositionBar() {
+            super(PlayerActivity.this);
+            setProgressTintList(ColorStateList.valueOf(GOLD));
+            setThumbTintList(ColorStateList.valueOf(GOLD));
+            setContentDescription("Playback position");
+            setOnSeekBarChangeListener(this);
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            int action = event.getActionMasked();
+            long down = event.getDownTime();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (!isEnabled() || !panels.accepts(this)
+                        || !scrub.begin(this, down, shelf.selected, audio.phase())) return false;
+                stopped = false;
+            }
+            if (action == MotionEvent.ACTION_CANCEL) {
+                // A parent can synthesize cancellation with a new timestamp.
+                scrub.abandon(this);
+                progress(true);
+                return true;
+            }
+            // Once invalidated, do not offer the rest of this stream to a
+            // re-enabled widget, even if the next entry is another copy of A.
+            if (!scrub.owns(this, down)) return true;
+            if (!isEnabled() || event.getPointerCount() != 1) {
+                scrub.cancel();
+                progress(true);
+                return true;
+            }
+            boolean handled = super.dispatchTouchEvent(event);
+            if (!handled || action == MotionEvent.ACTION_UP) {
+                boolean seek = scrub.finish(this, down, shelf.selected, audio.phase(),
+                        handled && action == MotionEvent.ACTION_UP && stopped);
+                if (seek && panels.accepts(this)) audio.seek(getProgress());
+                else progress(true);
+            }
+            return handled;
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            scrub.abandon(this);
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void cancelTouch(long down) {
+            MotionEvent cancel = MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(),
+                    MotionEvent.ACTION_CANCEL, 0, 0, 0);
+            try { super.dispatchTouchEvent(cancel); }
+            finally { cancel.recycle(); }
+        }
+
+        @Override public void onStartTrackingTouch(SeekBar bar) {}
+        @Override public void onStopTrackingTouch(SeekBar bar) { stopped = true; }
+        @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
+            // Outside a touch stream, keyboard and accessibility commands
+            // seek directly. Touch can commit only after a matching UP.
+            if (user && !scrub.busy() && isEnabled() && panels.accepts(this)) audio.seek(value);
+        }
+    }
+
     private final class Transport extends LinearLayout {
         private final TextView title, time;
         private final Button toggle, previous, next;
@@ -435,26 +503,7 @@ public final class PlayerActivity extends Activity {
             time = label("", 14, MUTED);
             addView(actions);
             addView(time);
-            seek = new SeekBar(PlayerActivity.this);
-            seek.setProgressTintList(ColorStateList.valueOf(GOLD));
-            seek.setThumbTintList(ColorStateList.valueOf(GOLD));
-            seek.setContentDescription("Playback position");
-            seek.setOnTouchListener((view, event) -> {
-                if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) dragging = null;
-                return false;
-            });
-            seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onStartTrackingTouch(SeekBar bar) { dragging = shelf.selected; }
-                @Override public void onProgressChanged(SeekBar bar, int value, boolean user) {
-                    if (user && panels.accepts(bar)) audio.seek(value);
-                }
-                @Override public void onStopTrackingTouch(SeekBar bar) {
-                    Shelf.Entry entry = dragging;
-                    dragging = null;
-                    if (entry != null && entry == shelf.selected && panels.accepts(bar)) audio.seek(bar.getProgress());
-                    progress(true);
-                }
-            });
+            seek = new PositionBar();
             addView(seek, new LayoutParams(-1, dp(48)));
         }
 
@@ -489,7 +538,7 @@ public final class PlayerActivity extends Activity {
 
         void position(String value) {
             if (!value.contentEquals(time.getText())) time.setText(value);
-            if (dragging == null && shelf.selected != null) {
+            if (!scrub.busy() && shelf.selected != null) {
                 seek.setMax(shelf.selected.track.duration);
                 seek.setKeyProgressIncrement(10_000);
                 seek.setProgress(shelf.position);
@@ -514,6 +563,8 @@ public final class PlayerActivity extends Activity {
     }
 
     private void refresh() {
+        // Cancel before update() hides or disables the native control.
+        scrub.changed(shelf.selected, audio.phase());
         showNotice();
         String count = "Queue · " + shelf.entries.size();
         queue.setText(count);
