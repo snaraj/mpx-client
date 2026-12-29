@@ -88,6 +88,25 @@ enum ListenerCatalogTests {
             precondition(pull(90, sideways: -125) == nil && pull(90, sideways: 125) == nil)
             let short = pull(28)!, committed = pull(170)!
             precondition(committed.selection == selection && committed.minimizing == minimizing)
+
+            // A second finger must not reach a row when the first crosses its origin.
+            func drag(_ y: CGFloat, from previous: GalleryPull?) -> GalleryPull? {
+                GalleryPull.tracking(selection: selection, minimizing: minimizing,
+                                     translation: CGSize(width: 4, height: sign * y), previous: previous)
+            }
+            precondition(drag(-16, from: nil) == nil)
+            for y: CGFloat in [-16, 0, 3] {
+                let reversed = drag(y, from: committed)
+                precondition(reversed?.travel == 0)
+                precondition(GalleryPull.blockNewTouches(expanded: minimizing, fraction: rest, pulling: reversed != nil))
+                precondition(reversed?.commits(height: 650, projected: sign * 200) == false)
+                precondition(drag(52, from: reversed)?.travel == 52)
+            }
+            precondition(GalleryPull.tracking(selection: UUID(), minimizing: minimizing,
+                                              translation: CGSize(width: 0, height: 0), previous: committed) == nil)
+            precondition(GalleryPull.tracking(selection: selection, minimizing: !minimizing,
+                                              translation: CGSize(width: 0, height: 0), previous: committed) == nil)
+
             precondition(!short.commits(height: 650, projected: sign * 250))
             precondition(committed.commits(height: 650, projected: sign * 180))
             precondition(!committed.commits(height: 650, projected: sign * 20))

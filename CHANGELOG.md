@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.4
 
+- Keep the iPhone player protected from extra taps when a drag reverses
+  past its starting point.
 - Let an Apple host present separately approved library images, recording
   credits, original titles, albums, disc and track numbers and release labels.
   Include catalog numbers and media labels only with separate approval.

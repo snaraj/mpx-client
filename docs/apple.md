@@ -512,7 +512,8 @@ jumps appear when the player has no previous and next track controls.
 Use **Minimize player** to see this visit’s results. Tap the mini player’s
 title to reopen **Now playing**. On iPhone, drag the **Now playing**
 heading down to minimize or the mini player’s title up to expand.
-Move back to the starting point before lifting your finger to cancel.
+Move back to or past the starting point and lift your finger to cancel.
+Finish the drag before tapping another control.
 Scroll over the artwork. Dragging the title and using Back or Forward
 leave the current song and playback state alone.
 
@@ -723,6 +724,15 @@ back through the list. Verify the current marker after minimizing. Move a
 repeat, remove one copy and cancel an edit. Check both discard choices.
 Repeat at large text sizes. Refresh these captures after a change to the
 flow. Keep recordings and test results outside the source tree.
+
+On iPhone, pause the second copy of a song. Pull the player partway down,
+then move back past the starting point without lifting your finger.
+Try tapping a track with a second finger as you reverse. The selection
+and position should stay put. Lift your first finger and check that the
+controls respond. Repeat with an upward pull from the mini player.
+Try another pull, reverse, then continue in the original direction to
+finish opening or closing the player. Check both with Reduce Motion on
+and off.
 
 With a paused duplicate selected, search for a title and open Help. Check
 the headings, scroll to **Continue listening**, then dismiss. Verify the
