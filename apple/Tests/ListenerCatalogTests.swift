@@ -1184,6 +1184,75 @@ enum ListenerCatalogTests {
         }
         print("PASS short labels spanning the native search row limit")
 
+        // The ending index must never admit a row on its own. Match each
+        // field separately and preserve the first eligible suggestion even
+        // when two different spellings fold to the same bytes.
+        do {
+            let batches = try (0..<16).map { batch in
+                let values: [Fields] = (1...32).map { offset in
+                    let n = batch * 32 + offset
+                    var row = item(n)
+                    let names = ["Café 1234", "Cafe 1234", "Night 5678"]
+                    row["title"] = n % 10 < 3 ? names[n % 10] : "Other \(n)"
+                    row["artist"] = n % 10 == 0 ? names[0] : "Artist \(n % 11)"
+                    row["album"] = n % 10 == 2 ? "Album 1234" : "Shelf 5678"
+                    return row
+                }
+                if batch == 15 { return try makePage(values) }
+                return try makePage(values, next: (batch + 1) * 32)
+            }
+            let catalog = try ListenerCatalog(channel: CatalogScript(handshake + batches))
+            var batch = try catalog.load(.search(""))
+            var rows = batch.rows.map(GalleryTrack.init)
+            while batch.hasNext {
+                batch = try catalog.load(.next(batch))
+                rows.append(contentsOf: batch.rows.map(GalleryTrack.init))
+            }
+            var snapshot = UUID()
+            var source = visit
+            func lookup(_ pattern: String) -> GalleryHits {
+                let query = GalleryQuery(visit: source, revision: snapshot, text: pattern, regex: true)
+                return index.find(query, in: rows)!
+            }
+            func compare(_ pattern: String) throws {
+                let expression = try NSRegularExpression(pattern: pattern)
+                var order = [UUID]()
+                var suggestions = [String]()
+                for row in rows {
+                    var found = false
+                    for name in [row.artist, row.album, row.title] {
+                        let label = name.lowercased().replacingOccurrences(of: "é", with: "e")
+                        let span = NSRange(label.startIndex..., in: label)
+                        if expression.firstMatch(in: label, range: span) == nil { continue }
+                        found = true
+                        if suggestions.count < 4 && !suggestions.contains(name) { suggestions.append(name) }
+                    }
+                    if found { order.append(row.id) }
+                }
+                let hits = lookup(pattern)
+                precondition(hits.problem == nil && hits.rows.map(\.id) == order)
+                precondition(hits.suggestions == suggestions)
+            }
+            for pattern in ["^artist 10$", "artist 10$", "^cafe 1234$", "^(cafe|album) 1234$",
+                            "1234$|1234$", "5678$", "1234$|5678$", "^artist 10$|1234$",
+                            "^other|^artist 10$", "^artist 10$|^other", "^other [1-9]+$",
+                            ".*\\s1234$", "8888$", "^night 5678$|^artist 10$"] {
+                try compare(pattern)
+            }
+            for invalid in ["()8888$", "a||b1234$", "[abc1234$", String(repeating: "x", count: 129) + "8888$"] {
+                precondition(lookup(invalid).problem != nil)
+            }
+            rows.reverse()
+            snapshot = UUID()
+            try compare("^artist 10$")
+            try compare("artist 10$")
+            rows.reverse()
+            source = UUID()
+            try compare("^artist 10$")
+            try compare("artist 10$")
+            print("PASS anchored search order, revisions, duplicate fields and suggestions")
+        }
+
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in
             let end = 32 * (n + 1)

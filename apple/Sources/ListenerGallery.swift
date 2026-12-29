@@ -113,6 +113,121 @@ struct GalleryIndex {
         var edits: [(GalleryQuery, [String])]
     }
     private var recent = [Selection]()
+    // A necessary condition for selective patterns. Every outer alternative
+    // must end in at least four literal ASCII bytes followed by $. Escapes
+    // and classes can change the meaning of delimiters, so leave those to
+    // the full scan. Rust still checks the syntax and matches every candidate.
+    private struct Ending {
+        let block: Int
+        let range: Range<Int>
+        let label: String
+        var positions = [Int]()
+    }
+    private var labels = [Ending]()
+    private var endings = [UInt32: [Int]]()
+    private var columns = [Int: [GalleryTrack]]()
+    private var columnRows = 0
+
+    private static func endingKeys(_ bytes: [UInt8]) -> [UInt32]? {
+        var depth = 0
+        var run = 0
+        var key = UInt32(0)
+        var keys = [UInt32]()
+        var anchored = false
+        for c in bytes {
+            switch c {
+            case 32, 45, 48...57, 95, 97...122: // space, hyphen, digit, underscore, lowercase
+                key = key << 8 | UInt32(c)
+                run += 1
+                anchored = false
+                continue
+            case 40: depth += 1
+            case 41:
+                guard depth > 0 else { return nil }
+                depth -= 1
+            case 124 where depth == 0:
+                guard anchored else { return nil }
+            case 36, 42, 43, 46, 63, 94, 124: break
+            default: return nil
+            }
+            anchored = c == 36 && run >= 4 && depth == 0
+            if anchored && !keys.contains(key) {
+                guard keys.count < 8 else { return nil }
+                keys.append(key)
+            }
+            key = 0
+            run = 0
+        }
+        return anchored ? keys : nil
+    }
+
+    private mutating func narrowed(_ query: GalleryQuery, rows: [GalleryTrack]) -> GalleryHits? {
+        // This path accepts only short printable ASCII. Use the ordinary
+        // Unicode and escape checks for everything outside that subset.
+        guard query.text.utf8.count <= 256, slots.count == rows.count else { return nil }
+        let text = Array(query.text.utf8)
+        guard let keys = Self.endingKeys(text) else { return nil }
+        var ids = [Int]()
+        var bytes = [UInt8]()
+        var count = 0
+        for key in keys {
+            guard let bucket = endings[key] else { continue }
+            for id in bucket {
+                let entry = labels[id]
+                count += entry.positions.count
+                guard ids.count < 32, count <= 512, bytes.count + entry.range.count <= 4096 else { return nil }
+                bytes.append(contentsOf: blocks[entry.block].bytes[entry.range])
+                ids.append(id)
+            }
+        }
+        // Even zero candidates must pass the expression through Rust.
+        let triples = max(1, (ids.count + 2) / 3)
+        for _ in ids.count..<(3 * triples) { bytes.append(0) }
+        var masks = [UInt8](repeating: 0, count: triples)
+        guard mpx_search_matches(text, UInt32(text.count), true, bytes, UInt32(bytes.count),
+                                 &masks, UInt32(triples)) == 0 else { return nil }
+        var matched = [Int]()
+        for i in ids.indices where masks[i / 3] & (1 << (i % 3)) != 0 {
+            matched.append(ids[i])
+        }
+
+        var hits = GalleryHits(query: query)
+        guard !matched.isEmpty else { return hits }
+        // Sort by first appearance, including artist/album/title priority
+        // within a row. The same label can occur in two or three fields.
+        if matched.count > 1 {
+            matched.sort { labels[$0].positions[0] < labels[$1].positions[0] }
+        }
+        let first = matched[0]
+        if matched.count == 1, let column = columns[first] {
+            hits.rows = column
+        } else {
+            let positions = matched.count == 1 ? labels[first].positions :
+                matched.flatMap { labels[$0].positions }.sorted()
+            hits.rows.reserveCapacity(positions.count)
+            var prior = -1
+            for p in positions where p / 3 != prior {
+                prior = p / 3
+                hits.rows.append(rows[prior])
+            }
+            if matched.count == 1 && hits.rows.count >= 4 && columnRows + hits.rows.count <= 2112 {
+                columns[first] = hits.rows
+                columnRows += hits.rows.count
+            }
+        }
+        for id in matched {
+            if hits.suggestions.count == 4 { break }
+            let entry = labels[id]
+            let name = entry.label
+            let printable = name.utf8.count <= 256 && name.utf8.allSatisfy { 32 <= $0 && $0 <= 126 }
+            if (printable || ListenerCatalog.accepts(name)) && !hits.suggestions.contains(name) &&
+                !blocks[entry.block].bytes[entry.range.dropLast()].elementsEqual(text) {
+                hits.suggestions.append(name)
+            }
+        }
+        return hits
+    }
+
     private static func folded(_ text: String) -> String {
         text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
     }
@@ -121,6 +236,10 @@ struct GalleryIndex {
         guard !Task.isCancelled else { return nil }
         // Only an exact, previously validated edit can use this short path.
         if visit == query.visit, revision == query.revision {
+            if query.regex && !labels.isEmpty && query.text.utf8.last == 36,
+               let hits = narrowed(query, rows: rows) {
+                return Task.isCancelled ? nil : hits
+            }
             for page in recent.reversed() {
                 if let (_, options) = page.edits.last(where: {
                     $0.0.regex == query.regex && $0.0.text.utf8.elementsEqual(query.text.utf8)
@@ -155,6 +274,11 @@ struct GalleryIndex {
             blocks.removeAll()
             revision = nil
             slots.removeAll(keepingCapacity: true)
+            labels.removeAll()
+            endings.removeAll()
+            columns.removeAll()
+            columnRows = 0
+            let indexEndings = (512...2112).contains(rows.count)
             var unique = [Data: Int]()
             var next = Block()
             func slot(_ label: String) -> Int {
@@ -164,8 +288,19 @@ struct GalleryIndex {
                 if let slot = unique[key] { return slot }
                 let index = unique.count
                 unique[key] = index
+                let start = next.bytes.count
                 next.bytes.append(contentsOf: Self.folded(label).utf8)
                 next.bytes.append(0)
+                if indexEndings {
+                    let range = start..<next.bytes.count
+                    labels.append(Ending(block: blocks.count, range: range, label: label))
+                    if range.count >= 5 {
+                        let key = next.bytes[range.dropLast().suffix(4)].reduce(UInt32(0)) {
+                            $0 << 8 | UInt32($1)
+                        }
+                        endings[key, default: []].append(index)
+                    }
+                }
                 if index % 3 == 2 {
                     next.count += 1
                     // Short, distinct labels can fill the native row budget
@@ -179,7 +314,13 @@ struct GalleryIndex {
             }
             for row in rows {
                 if Task.isCancelled { return nil }
-                let fields = (slot(row.title), slot(row.artist), slot(row.album))
+                let fields = (title: slot(row.title), artist: slot(row.artist), album: slot(row.album))
+                if indexEndings {
+                    let start = slots.count * 3
+                    labels[fields.artist].positions.append(start)
+                    labels[fields.album].positions.append(start + 1)
+                    labels[fields.title].positions.append(start + 2)
+                }
                 slots.append(fields)
             }
             // Complete the last triple. An empty shelf must still check syntax.
