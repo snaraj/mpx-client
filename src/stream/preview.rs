@@ -1,6 +1,8 @@
 //! Host-driven, opt-in artwork worker. No audio access, file paths, image
 //! decoding or grant issuance. The host serializes admissions, presentation
 //! and retirement, and performs cancellable fetches outside that sequence.
+// The unsigned Apple staging build copies direct stream children.
+#[path = "front.rs"]
 mod flac;
 pub use flac::{MAX_FLAC_PREFIX, flac_front_cover};
 
