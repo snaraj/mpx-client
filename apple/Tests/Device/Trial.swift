@@ -259,10 +259,33 @@ private func finishPlayback(_ player: Player, meter: MeasuredOutput, expected: S
     try await report.record("final_selection=second_duplicate paused_ms=500")
 }
 
+#if targetEnvironment(simulator)
+nonisolated private func freeHostBytes() -> Int {
+    var vm = vm_statistics64()
+    var n = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
+    let capacity = Int(n)
+    let host = mach_host_self()
+    defer { mach_port_deallocate(mach_task_self_, host) }
+    let result = withUnsafeMutablePointer(to: &vm) { values in
+        values.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+            host_statistics64(host, HOST_VM_INFO64, $0, &n)
+        }
+    }
+    guard result == KERN_SUCCESS, Int(n) == capacity, vm.free_count > vm.speculative_count else { return 0 }
+    return Int(vm.free_count - vm.speculative_count) * Int(getpagesize())
+}
+#endif
+
 nonisolated private func sufficientResources(_ count: Int) -> Bool {
     let thermal = ProcessInfo.processInfo.thermalState
-    return !Task.isCancelled && (thermal == .nominal || thermal == .fair)
-        && os_proc_available_memory() > 192 * 1024 * 1024 + count * 256
+    guard !Task.isCancelled, thermal == .nominal || thermal == .fair else { return false }
+    let remaining = os_proc_available_memory()
+    #if targetEnvironment(simulator)
+    // A simulator can report zero for the app limit. Always require free host memory.
+    return trialFits(count, process: remaining, simulatorFree: freeHostBytes())
+    #else
+    return trialFits(count, process: remaining)
+    #endif
 }
 
 nonisolated private func benchmark(_ count: Int, format: Format, report: Report) async throws -> Bool {

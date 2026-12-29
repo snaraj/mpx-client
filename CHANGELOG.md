@@ -2,6 +2,8 @@
 
 ## Unreleased · 0.1.0-alpha.2
 
+- Check free host memory for the simulator catalog trial when the
+  process memory limit is unavailable. Keep the phone reserve intact.
 - Add opt-in Rust recovery for a selected FLAC after transport loss.
   The local decoder uses a fresh authorized reader and resumes at the
   last confirmed sample. Player and network behavior are unchanged.

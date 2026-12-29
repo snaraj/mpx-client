@@ -81,6 +81,16 @@ struct Native {
     }
 
     static func main() async throws {
+        for rows in [0, 1_000, 100_000, 1_000_000] {
+            let limit = 192 * 1024 * 1024 + rows * 256
+            precondition(!trialFits(rows, process: 0))
+            precondition(!trialFits(rows, process: limit))
+            precondition(trialFits(rows, process: limit + 1))
+            precondition(!trialFits(rows, process: 0, simulatorFree: 0))
+            precondition(!trialFits(rows, process: limit + 1, simulatorFree: limit))
+            precondition(!trialFits(rows, process: limit, simulatorFree: limit + 1))
+            precondition(trialFits(rows, process: 0, simulatorFree: limit + 1))
+        }
         if CommandLine.arguments.contains("--manual-next") {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
