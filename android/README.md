@@ -5,11 +5,42 @@ The app imports one regular document per selection into its own storage.
 Each import gets a distinct copy. Keep the originals. The local library and
 session are excluded from backup. This build has no library deletion UI.
 
-Use the search field to filter by title, artist or album. Tap a row for
-details. **Queue** adds an entry. **Play** beside a title adds and starts it.
-In Queue, tap the recording to start that entry from the beginning. Use
-**Up**, **Down** or **Remove** for individual entries. The selected entry
-cannot be removed. These actions leave the saved recording alone.
+## Move between the library, queue and player
+
+Search by title, artist or album. Tap a library row for recording details.
+Copies with the same nonempty artist and album tags appear together here.
+Tap a row there for its own details and choose **Done** to dismiss them.
+This grouping does not identify different releases with identical tags.
+
+**Queue** beside a recording adds one occurrence. **Play** beside it adds
+and starts one. Open **Queue** at the top of the library to see the order.
+Tap a queue row to start that occurrence from the beginning. **Up**,
+**Down** and **Remove** act on one occurrence. The selected entry cannot
+be removed. None of these actions edits the saved recording.
+
+| From | Action | Destination |
+| --- | --- | --- |
+| A mini player | Tap **Expand** or pull that button up | The full player, with the same selection and playback state |
+| The full player | Tap **Minimize player**, pull that button down or use system Back | The view underneath |
+| Queue or recording details | Tap **Back to library**, pull that button down or use system Back | The library with the same filter and list position |
+| Library | Tap **Queue**, the same recording or **Expand** again | Reopen the corresponding view |
+| Library with no dialog or keyboard open | System Back | Android handles leaving the activity |
+
+A keyboard or dialog can take Back first. **Library** scrolls to the top.
+Back never means **Previous**. In the full player, **Previous** and **Next**
+move by queue occurrence, including repeats. Previous is unavailable at
+the first item. Next at the last item ends the queue. Moving to another
+item starts it at zero and preserves whether playback was paused.
+
+Start a pull on **Expand**, **Minimize player** or **Back to library**.
+Return to the starting point before releasing to cancel the move.
+Scrub on the position bar and scroll in lists. If the track or playback
+state changes while you drag, release and start a new drag to seek.
+The artwork has no swipe command. Android owns both screen edges.
+On Android 14 and later, when Android sends predictive Back progress,
+the panel follows it. With animations off the action completes without
+movement. For a screen reader use the named buttons and system Back. On small screens or with
+large text, scroll to the top of the list for the mini player.
 
 Use the player's **Play** to resume a selection. Leaving the foreground,
 audio focus loss or a noisy-route notification pauses playback. Returning
@@ -97,8 +128,11 @@ providers operate independently. Choose a local file on the test device.
 
 ## Checks
 
-The portable check compares each local mutation, selected occurrence,
-order and track reference with the actual Rust queue over 6,000 steps.
+The portable check exercises opening, one-level Back, directional drags,
+thresholds, reversal and cancellation. It also checks stale scrubs across
+track changes, repeated occurrences and pauses. It compares each local
+mutation, selected occurrence, order and track reference with the actual
+Rust queue over 6,000 steps.
 It also checks delayed activation after pause, repeated-entry restoration,
 invalid and truncated sessions,
 search, bounded file copying, refusal of replacement, PCM16 eligibility
@@ -115,3 +149,41 @@ recording twice. Play, pause, seek, move the selected entry to second and
 relaunch. Check both the selected row and paused time. Start the first row
 and observe advancement to the second and the end. Report display progress
 separately from audio heard on a physical output.
+
+### Check the Android navigation on a test device
+
+Use synthetic files and an idle, authorized test output only. Keep its
+volume unchanged. Record the build, Android version, screen size, system
+navigation mode and accessibility settings. Repeat with either edge, large
+text, right-to-left layout, animations off, a keyboard and TalkBack.
+
+1. Save enough repeat copies for a long list. Search for Inlet. Partway
+   down, note the first visible title, its offset and the focused action.
+   Open a recording. Cancel system Back, then commit it. Check the same
+   query and visible row. Reopen that recording.
+2. Queue Quiet Roads twice. Start the first occurrence. Expand the player
+   while playing, then while paused. Drag **Minimize player** down and
+   back up before release. Repeat with another finger interrupting the
+   drag. Neither cancellation should change view, selection or play state.
+   A committed pull or Back returns one level. Check the focus target.
+3. Return to the library. Open **Queue**. Move an occurrence and note
+   the scroll position. Expand again. **Next** and **Previous** should
+   change occurrences, unlike navigation. Drag the position bar, scroll
+   a long title and dismiss a dialog separately. Verify that each affects
+   only its intended control. Leave the app and check that playback pauses.
+4. Start a drag near the end of the first occurrence. Hold through the
+   automatic change, then release. Test a release during preparation and
+   another during playback. The second occurrence should continue from
+   its own position. Confirm Back, Pause and a fresh drag still work.
+5. With an independent input and display recording, time the first changed
+   frame and the final settled view. Keep cancelled attempts, stalls,
+   wrong destinations and audio discontinuities. Do not treat a host
+   model, APK or emulator as a physical result.
+
+For a separate [manual playback trial](../docs/manual-playback.md#independent-physical-check),
+use the common A and B files only. Queue A, B, A, then select the first
+entry in **Queue**. Press **Next** twice before natural completion. Check
+positions two and three in the expanded player. Record natural advance
+separately. The diagnostic start event marks a MediaPlayer call. It does
+not identify an output sample. Keep physical timing unknown without
+an aligned recording.

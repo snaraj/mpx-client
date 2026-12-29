@@ -27,7 +27,7 @@ def main():
     tools = sdk / "build-tools/35.0.0"
     platform = sdk / "platforms/android-35/android.jar"
     sources = [project / "src" / (name + ".java") for name in
-               ("PlayerActivity", "Playback", "Diagnostics", "Storage", "Shelf", "WavCopy", "DisplayTags", "Foreground")]
+               ("PlayerActivity", "Navigation", "Panels", "Playback", "Diagnostics", "Storage", "Shelf", "WavCopy", "DisplayTags", "Foreground")]
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         folder = Path(temp)
         classes = folder / "classes"

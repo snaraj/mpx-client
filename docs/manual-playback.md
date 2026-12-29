@@ -100,7 +100,11 @@ without retrying over them. Never capture another application's output.
    queue size, startup or warm state and local or connected source. Use
    the same files in the same order. The Windows single-file player has
    no queue Next. Mark it unsupported. Preserve browser and native results
-   separately. Use a test-only library on Android and Apple.
+   separately. Use a test-only library on Android and Apple. For the
+   [Android trial](../android/README.md#check-the-android-navigation-on-a-test-device),
+   queue A, B, A, start the first occurrence and use **Next** before natural
+   completion. The full player shows the queue position. Android MediaPlayer
+   start and displayed position do not establish a decoded frame or output.
 2. Capture an input reference and the isolated physical output on the
    same independent clock. Measure reference skew and recorder latency
    with a known transition first. If either channel is missing, report

@@ -2,6 +2,10 @@
 
 ## Unreleased · 0.1.0-alpha.3
 
+- Return from an album or playlist with the iPhone edge gesture. Use
+  Forward in the same visit, or drag the player heading to minimize.
+- On Android, expand the mini player and return with system Back.
+  Previous and Next follow queue order, including repeated recordings.
 - On a Mac, grant one trusted local reader up to two minutes of new
   playback events. Revoke sharing without stopping local capture.
 - With a compatible MPX listener, ask once for the first audio range's
