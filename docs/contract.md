@@ -181,6 +181,35 @@ with changes of selection and withdrawal. Clear stale text and pixels on
 refusal. Only assign synchronously. Image delivery still requires separate
 tile admission. This helper supplies no parser, grant or transport.
 
+### Compare an exact MPX document
+
+Use `Cache::present_document` when a trusted host already has the complete
+approved `Display` for the current selection. Pass the independently
+authenticated visit and zero-based page slot for this response separately.
+Read one complete document of 1 to 32,768 bytes. Enforce that limit before
+buffering and exclude transport framing.
+
+The worker compares the received bytes with the MPX schema 1 encoding
+of the approved fields. It walks the bounded typed values and compares
+each part in place. No JSON tree or second document is needed. The
+formatted example above illustrates field meanings. On the wire, MPX
+sends one compact UTF-8 object with keys sorted lexically at every level.
+It escapes quotes, backslashes and Unicode line and paragraph separators.
+Alternate spellings, extra whitespace, trailing bytes, missing or
+duplicate fields and reordered keys all fail the comparison. Keep the
+original publisher bytes intact.
+
+The host supplies a callback that returns the current independently
+approved display. The worker calls it before comparison and again before
+a successful assignment. Return `None` on cancellation or withdrawal.
+Keep selection changes, retirement, the last check and the synchronous
+assignment serialized. On failure clear stale text and images. Artwork
+still requires separate approval and verified pixels. This helper
+cannot establish authenticity or retrieve an unknown display by itself.
+
+Use `cargo test --locked --offline --lib stream::preview::canonical`
+for the synthetic comparison cases.
+
 ## Listener v1 development contract
 
 The [session controller](../src/listener.rs) works on typed replies. The

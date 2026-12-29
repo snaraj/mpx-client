@@ -2,6 +2,8 @@
 //! decoding or grant issuance. The host serializes admissions, presentation
 //! and retirement, and performs cancellable fetches outside that sequence.
 // The unsigned Apple staging build copies direct stream children.
+#[path = "canonical.rs"]
+mod canonical;
 #[path = "front.rs"]
 mod flac;
 pub use flac::{MAX_FLAC_PREFIX, flac_front_cover};
