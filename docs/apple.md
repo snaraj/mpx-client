@@ -793,8 +793,11 @@ library. Change an earlier reply and confirm that the visit ends.
 
 Clear a local search after 70 batches. Sort Tracks by title and scroll
 down. Submit a new search on the server, then clear it. Check that the
-earlier position returns. With a smaller request allowance, expect a
-partial shelf and a visible prompt to refine the search. No further
+earlier position returns. Inspect the recording of the entire transition.
+Keep the heading and sort control visible. While pages arrive, show a
+single return message and keep partially sorted rows out of sight and
+out of the accessibility tree. With a smaller request allowance, expect
+a partial shelf and a visible prompt to refine the search. No further
 batch may be requested once that allowance is exhausted.
 
 Record a partial title, a suggested completion, an unfinished pattern,

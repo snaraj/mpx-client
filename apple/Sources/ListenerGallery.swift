@@ -1490,6 +1490,7 @@ struct ListenerShelf: View {
     @ViewState private var scrollAnchor: UInt64?
     @ViewState private var unfilteredAnchor: UInt64?
     @ViewState private var restore: UInt64?
+    @ViewState private var incompleteReturn: UUID?
     @ViewState private var priorBatchCount = 0
 
     private var icon: AppIcon { IconSystem.device?.used ?? .night }
@@ -1605,10 +1606,11 @@ struct ListenerShelf: View {
                 forward = nil
                 selectedGroup = nil
                 book.selected = nil
-                rebuild()
                 unfilteredAnchor = nil
                 scrollAnchor = nil
                 restore = nil
+                incompleteReturn = nil
+                rebuild()
                 listKey = UUID()
             }
             .onChange(of: Array(draft.utf8)) {
@@ -1652,6 +1654,7 @@ struct ListenerShelf: View {
                 scrollAnchor = nil
                 unfilteredAnchor = nil
                 restore = nil
+                incompleteReturn = nil
                 // A deep scroll offset belongs to the old authorization.
                 // Recreate the scroll view so a short recovery action is visible.
                 listKey = UUID()
@@ -1764,8 +1767,17 @@ struct ListenerShelf: View {
     }
 
     private func finishRestore(_ anchor: UInt64) {
-        restore = nil
+        if let tail = player.pages.last, tail.query.isEmpty, tail.hasNext,
+           tail.number < priorBatchCount, !player.canContinueSearch {
+            incompleteReturn = tail.id
+        }
         if !queryChanged && tracks.contains(where: { $0.order == anchor }) { scrollAnchor = anchor }
+        restore = nil
+    }
+
+    private var showingPartialReturn: Bool {
+        guard let incompleteReturn, player.connected, !queryChanged else { return false }
+        return player.pages.last?.id == incompleteReturn
     }
 
     private func refill(_ tail: ListenerPage, anchor: UInt64) {
@@ -1887,6 +1899,7 @@ struct ListenerShelf: View {
         let key = source
         focused = false
         if text.utf8.elementsEqual(query.utf8) { return }
+        incompleteReturn = nil
         restore = text.isEmpty ? unfilteredAnchor : nil
         scrollAnchor = nil
         selectedGroup = nil
@@ -2002,6 +2015,13 @@ struct ListenerShelf: View {
             } else {
                 tabs
                 orderControl
+                if showingPartialReturn {
+                    Text("Only part of the library loaded. Refine your search.")
+                        .font(.callout).foregroundStyle(mist)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 20)
+                        .accessibilityIdentifier("listener.partialReturn")
+                }
                 catalogResults
             }
         }
@@ -2387,6 +2407,13 @@ struct ListenerShelf: View {
                             (player.phase == .stopped && !player.connected && disconnect != nil) {
                     Text("Session ended. Choose the library again.").foregroundStyle(mist)
                     if let disconnect { Button("Back to library", action: disconnect).frame(minHeight: 44) }
+                } else if restore != nil {
+                    // The leading rows of a sorted shelf can change with every
+                    // reply. Keep them out of view and the accessibility tree
+                    // until the saved position or the last permitted page.
+                    pendingTracks("Returning to your place…")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Returning to your place")
                 } else if !player.connected || player.pages.isEmpty || source != displayedSource {
                     placeholder
                 } else {
@@ -2419,7 +2446,7 @@ struct ListenerShelf: View {
                 // leaving the screen. Run once for each visible cursor.
                 Color.clear.frame(height: 20)
                     .task(id: tail.id) { advance(tail) }
-            } else {
+            } else if !showingPartialReturn {
                 Text("Refine your search to see more recordings.").foregroundStyle(mist)
             }
         }
