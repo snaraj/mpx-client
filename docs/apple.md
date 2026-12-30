@@ -468,6 +468,7 @@ variants keep the illustration.
 ### Separately approved previews
 
 Look for **MPX illustration** on larger pictures drawn by the app.
+The credit grows with accessibility text sizes to fit the picture.
 The app leaves original cover artwork unmarked. When you open an album,
 a small approved preview can sit inside a larger, softly shaded square.
 The sharp image in the center shows the entire cover. In Artists the button

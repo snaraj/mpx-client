@@ -440,11 +440,15 @@ private struct Sleeve: View {
     static func sign(_ signature: GraphicsContext, size: CGSize) {
         guard size.width >= 88 else { return }
         let fontSize = min(36, max(12, 3520 / size.width))
-        let mark = Text(verbatim: "MPX illustration")
-            .font(.system(size: fontSize, weight: .semibold))
-            .foregroundColor(.white)
+        // The canvas uses 320 drawing units. Honor Dynamic Type in screen
+        // points at accessibility sizes, fitting even the narrowest sleeve.
+        let enlarged = signature.environment.dynamicTypeSize.isAccessibilitySize
+        let font: Font = enlarged ? .caption.weight(.semibold) : .system(size: fontSize, weight: .semibold)
+        let mark = Text(verbatim: "MPX illustration").font(font).foregroundColor(.white)
         let text = signature.resolve(mark)
-        let rise = text.measure(in: CGSize(width: 290, height: 80)).height + 12
+        let bounds = text.measure(in: CGSize(width: CGFloat.infinity, height: CGFloat.infinity))
+        let scale = enlarged ? min(320 / size.width, 290 / max(1, bounds.width)) : 1
+        let rise = bounds.height * scale + 12
         let shade = Gradient(stops: [
             .init(color: midnight.opacity(0.86), location: 0),
             .init(color: midnight.opacity(0.75), location: 0.42),
@@ -453,7 +457,10 @@ private struct Sleeve: View {
         signature.fill(Path(CGRect(x: 0, y: 320 - rise * 2.5, width: 320, height: rise * 2.5)),
                        with: .linearGradient(shade, startPoint: CGPoint(x: 0, y: 320),
                                              endPoint: CGPoint(x: 0, y: 320 - rise * 2.5)))
-        signature.draw(text, at: CGPoint(x: 15, y: 309), anchor: .bottomLeading)
+        var ink = signature
+        ink.translateBy(x: 15, y: 309)
+        ink.scaleBy(x: scale, y: scale)
+        ink.draw(text, at: .zero, anchor: .bottomLeading)
     }
 
     private static let stocks: [[UInt32]] = [
