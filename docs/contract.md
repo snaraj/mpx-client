@@ -449,16 +449,19 @@ does not change the player, the Apple bridge or the listening protocol.
    replacement it discards only whole PCM frames through the confirmed
    cursor. A block spanning the cursor supplies its exact suffix. No
    compressed byte position is inferred. Every requested payload byte
-   through the first new output block on replacement counts against the
-   budget, including read-ahead and failed attempts. A budget of zero
-   disables recovery. Long prefixes can exhaust it.
+   through the first new output callback on replacement counts against
+   the budget, including read-ahead and failed attempts. If only the
+   final fragment remains, reads to validate it still count. A budget
+   of zero disables recovery. Long prefixes can exhaust it.
 3. On the serial worker accept an entire ticket or fail the call. Pace
    delivery before returning. A callback holds at most 100 ms and 16 KiB.
    Keep the scheduled, unconfirmed window within both four such time
    intervals and 115,200 bytes. The host must serialize final scheduling
    with withdrawal, reject late work and confirm contiguous rendered
-   frames through `Stop::confirm`. A successful return means decoding
-   finished. Keep the worker alive through final confirmation.
+   frames through `Stop::confirm`. The worker holds one final fragment
+   (at most 16 KiB) until the decoder succeeds, the frame count matches
+   and every input byte is consumed. Earlier callbacks remain incremental.
+   Keep the worker alive through final confirmation.
 4. Only `Disconnected` permits a replacement. Stop and flush the old
    output, cancel its I/O and independently authorize the next channel.
    A second loss at the same confirmed frame stops recovery. A failed
@@ -506,7 +509,12 @@ no player or protocol. Use ordinary single-visit playback to opt out.
   Never count decoded, submitted or merely buffered frames as played.
 - WAVE uses the adaptive window above and reuses one extra output block
   of at most 100 ms. FLAC leaves room for another full block within its
-  smaller queue before decoding more. The worker waits for confirmation
+  smaller queue before decoding more. Start the independent consumer
+  before this reserve or the host's ticket limit would block progress,
+  even with a partial buffer. At 44.1 kHz, four 4,096-frame fragments
+  can require progress before four 4,410-frame buffers are available.
+  Never wait for another callback on the same worker to start rendering.
+  The worker waits for confirmation
   when space runs low and through the last frame at end of input. Each
   wait ends on withdrawal, grant expiry or five seconds without reaching
   its target. No polling or render-thread wait is needed.

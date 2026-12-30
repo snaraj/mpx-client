@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.5
 
+- Hold the final PCM fragment in optional Rust FLAC recovery until the
+  decoder finishes and both the frame count and input length match.
+
 - Turn on Apple playback diagnostics during a recording to capture later
   failures and interruptions on the same attempt. Starting capture does
   not replay earlier events. On a Mac, a live reader you approve receives
