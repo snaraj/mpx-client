@@ -1,6 +1,6 @@
 //! Opt-in FLAC recovery for the local MPX decoder. The adapter stops and
 //! flushes output before replacing a lost transport. No compressed seek,
-//! retained PCM or implicit grant renewal.
+//! PCM saved across visits or implicit grant renewal.
 use super::super::{DecodeSession, PendingDrain};
 use super::{
     AudioFormat, Authorized, Bound, Channel, Error, Format, MAX_BYTES, Request, Selection, Stop,
@@ -142,6 +142,7 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
     /// Start or resume after a transport loss only. The callback paces
     /// delivery and serializes scheduling with withdrawal. Report rendered
     /// frames with Stop::confirm. A rejected callback ends this worker.
+    /// Only the final interval waits for decoder, frame and input completion.
     #[cfg(mpx_local_flac)]
     pub fn play(
         &mut self,
@@ -211,6 +212,16 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
         let stride = format.frame_bytes();
         let mut position = 0;
         let mut failure = Error::Rejected;
+        let mut terminal = None;
+        let admit = |end: u64| {
+            let gate = self.stop.check()?;
+            retire.check().map_err(|_| Error::Expired)?;
+            capacity_at(
+                format,
+                end - gate.confirmed,
+                grant.deadline.saturating_duration_since(Instant::now()),
+            )
+        };
         let result = session.native_flac(cursor, format.sample_rate).run(
             2,
             format.bits as u8,
@@ -221,16 +232,9 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
                 let mut start = position.max(cursor);
                 if next > start {
                     let skip = (start - position) as usize * stride;
-                    attempt.replay.store(false, Relaxed);
                     for bytes in block[skip..].chunks(quantum(format) * stride) {
                         let end = start + (bytes.len() / stride) as u64;
-                        let gate = self.stop.check().map_err(|_| ErrorKind::BrokenPipe)?;
-                        retire.check()?;
-                        if let Err(reason) = capacity_at(
-                            format,
-                            end - gate.confirmed,
-                            grant.deadline.saturating_duration_since(Instant::now()),
-                        ) {
+                        if let Err(reason) = admit(end) {
                             failure = reason;
                             return Err(ErrorKind::BrokenPipe.into());
                         }
@@ -239,11 +243,17 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
                             start,
                             end,
                         };
-                        drop(gate);
-                        if !consume(ticket, bytes) {
-                            return Err(ErrorKind::BrokenPipe.into());
+                        if end == self.frames {
+                            // The decoder can still fail after its last write.
+                            // Own one FrameSink fragment (at most 16 KiB).
+                            terminal = Some((ticket, Box::<[u8]>::from(bytes)));
+                        } else {
+                            attempt.replay.store(false, Relaxed);
+                            if !consume(ticket, bytes) {
+                                return Err(ErrorKind::BrokenPipe.into());
+                            }
+                            retire.check()?;
                         }
-                        retire.check()?;
                         start = end;
                     }
                 }
@@ -256,7 +266,19 @@ impl<'a, C: Authorized<'a>> Worker<'a, C> {
         // adapter code, including a source check or dropping the connection.
         let drain = result
             .ok()
-            .filter(|d| d.check().ok() == Some(self.frames) && position == self.frames);
+            .filter(|d| d.check().ok() == Some(self.frames) && position == self.frames)
+            .filter(|d| {
+                let Some((ticket, bytes)) = terminal else {
+                    return false;
+                };
+                // Validation consumed time. Recheck the full unconfirmed
+                // window and release the gate before calling the host.
+                if let Err(reason) = admit(ticket.end) {
+                    failure = reason;
+                    return false;
+                }
+                consume(ticket, &bytes) && d.check().ok() == Some(self.frames)
+            });
         let mut gate = self.stop.check()?;
         if Instant::now() >= grant.deadline {
             failure = Error::Expired;
@@ -395,6 +417,108 @@ mod tests {
     }
     fn worker(limit: u64) -> (Worker<'static, Peer>, Stop) {
         Worker::new(peer(1, Fault::None).grant.selection, FORMAT, FRAMES, limit).unwrap()
+    }
+
+    fn terminal_failure(fault: &str) {
+        let (mut w, stop) = worker(0);
+        let result = w.run(
+            peer(1, Fault::None),
+            |input, output| {
+                let mut block = [0; 16384];
+                for i in 0..4 {
+                    if fault != "unread" || i < 3 {
+                        input.read_exact(&mut block)?;
+                    }
+                    output.write_all(&block)?;
+                }
+                match fault {
+                    "decoder" => Err(ErrorKind::InvalidData.into()),
+                    "count" => Ok(FRAMES - 1),
+                    "withdraw" => {
+                        stop.revoke();
+                        Ok(FRAMES)
+                    }
+                    _ => Ok(FRAMES),
+                }
+            },
+            |ticket, _| {
+                stop.confirm(&ticket, ticket.frames().end).unwrap();
+                true
+            },
+        );
+        let expected = if fault == "withdraw" {
+            Error::Revoked
+        } else {
+            Error::Rejected
+        };
+        assert_eq!(result, Err(expected));
+        assert_eq!(
+            w.confirmed(),
+            FRAMES - 4096,
+            "{fault} released terminal PCM"
+        );
+    }
+
+    #[test]
+    fn terminal_decoder_failure() {
+        terminal_failure("decoder");
+    }
+
+    #[test]
+    fn terminal_wrong_count() {
+        terminal_failure("count");
+    }
+
+    #[test]
+    fn terminal_unread_source() {
+        terminal_failure("unread");
+    }
+
+    #[test]
+    fn terminal_withdrawal() {
+        terminal_failure("withdraw");
+    }
+
+    #[test]
+    fn terminal_only_replay_stays_charged_through_validation() {
+        fn late_read(input: &mut dyn Read, output: &mut dyn Write) -> io::Result<u64> {
+            let mut block = [0; 16384];
+            input.read_exact(&mut block)?;
+            for _ in 0..3 {
+                output.write_all(&block)?;
+            }
+            output.write_all(&block[..16380])?;
+            output.write_all(&[1, 2, 3, 4])?;
+            for _ in 0..3 {
+                input.read_exact(&mut block)?;
+            }
+            Ok(FRAMES)
+        }
+        for limit in [65535, 65536] {
+            let (mut w, stop) = worker(limit);
+            let lost = w.run(peer(1, Fault::Lost), late_read, |ticket, _| {
+                let end = ticket.frames().end;
+                if end < FRAMES {
+                    stop.confirm(&ticket, end).unwrap();
+                }
+                true
+            });
+            assert_eq!(lost, Err(Error::Disconnected));
+            assert_eq!(w.confirmed(), FRAMES - 1);
+            let replacement = w.run(peer(2, Fault::None), late_read, |ticket, pcm| {
+                assert_eq!(ticket.frames(), FRAMES - 1..FRAMES);
+                assert_eq!(pcm, [1, 2, 3, 4]);
+                stop.confirm(&ticket, FRAMES).unwrap();
+                true
+            });
+            if limit == 65535 {
+                assert_eq!(replacement, Err(Error::Exhausted), "terminal replay budget");
+                assert_eq!(w.confirmed(), FRAMES - 1);
+            } else {
+                assert_eq!(replacement, Ok(()));
+                assert_eq!(w.confirmed(), FRAMES);
+            }
+        }
     }
 
     #[test]

@@ -210,6 +210,57 @@ cannot establish authenticity or retrieve an unknown display by itself.
 Use `cargo test --locked --offline --lib stream::preview::canonical`
 for the synthetic comparison cases.
 
+### Receive a separately approved artwork page
+
+An optional local host can pass a version 1 artwork table and its ordered
+frames to `stream::preview::receive`. The receiver opens no connection and
+requests no audio. Leave the adapter disabled unless the host can enforce
+all steps below. Listening, pairing and an earlier display visit confer no
+display permission.
+
+1. Authenticate the publisher, device and operator independently. Verify the
+   signatures and the single-use challenge against the exact 180-byte MPXB
+   binding, both endpoint fingerprints, channel epoch, approved table digest
+   and time interval. Spend the challenge once. Keep a monotonic cutoff no
+   later than the remaining authorization, at most 300 seconds. Reject wall
+   clock rollback. Discard the previous page before replacement.
+2. Supply a `Binding` and an ordered slice of 1–16 `Expected` rows from
+   independently verified policy. Never populate either from incoming
+   objects. Include the policy digest, exact canonical document hashes,
+   recording identities, versions, normalized RGB revisions and any
+   complete album nominations. A nonzero mask belongs only on its named
+   representative. Bit zero identifies the first row. A representative's
+   image is for that exact album group. Missing individual covers stay absent.
+3. Call `Receiver::open` with the complete MPXT table. The table is 136
+   bytes plus 164 bytes per row. Publication and generation are hashed as
+   lowercase hexadecimal text, and the library as its ASCII token. Use a
+   trusted local SHA-256 implementation. The schema 1 profile supports
+   ordinary recording metadata, optional images and disjoint nominations.
+   The pictures profile requires each row's own image, all nine text fields
+   null, no credits, all five roles unavailable and no nomination. Never
+   retry under a different profile after refusal.
+4. Call `take` once per complete MPXD frame, in order. Limit each input
+   before buffering to 48 header bytes, 1–32,768 document bytes and at
+   most 49,152 RGB bytes. Keep input slices immutable through retirement.
+   Sixteen maximum-size row frames total 1,311,488 bytes. The receiver
+   borrows these bytes and stages only descriptors. `Staged` exposes no
+   row. The final row invokes `Host::present` once with the whole checked
+   page. Recheck the same live binding inside the serialized assignment.
+   Do not defer assignment or copy a row to a different visit.
+5. A 48-byte retirement after a complete page returns `Retired`. Early
+   retirement, malformed input, lost authority or a rejected assignment
+   returns `Refused`. Both outcomes clear the attempted visit and are
+   terminal. On expiry, withdrawal, disconnection, cancellation or
+   replacement, interrupt outstanding work and call `retire` immediately,
+   even while idle. Dropping the receiver also retires it. The host must
+   clear all staged and visible copies of that exact visit without
+   disturbing a successor. Release the input buffers as well.
+
+Serialize these actions with eligibility changes. Keep callbacks local,
+synchronous and nonblocking. The receiver neither runs a timer nor handles
+credentials. To roll back, disable the adapter and retire the active visit.
+Extended fields and cross-page groups require separate contracts.
+
 ## Listener v1 development contract
 
 The [session controller](../src/listener.rs) works on typed replies. The
@@ -449,16 +500,19 @@ does not change the player, the Apple bridge or the listening protocol.
    replacement it discards only whole PCM frames through the confirmed
    cursor. A block spanning the cursor supplies its exact suffix. No
    compressed byte position is inferred. Every requested payload byte
-   through the first new output block on replacement counts against the
-   budget, including read-ahead and failed attempts. A budget of zero
-   disables recovery. Long prefixes can exhaust it.
+   through the first new output callback on replacement counts against
+   the budget, including read-ahead and failed attempts. If only the
+   final fragment remains, reads to validate it still count. A budget
+   of zero disables recovery. Long prefixes can exhaust it.
 3. On the serial worker accept an entire ticket or fail the call. Pace
    delivery before returning. A callback holds at most 100 ms and 16 KiB.
    Keep the scheduled, unconfirmed window within both four such time
    intervals and 115,200 bytes. The host must serialize final scheduling
    with withdrawal, reject late work and confirm contiguous rendered
-   frames through `Stop::confirm`. A successful return means decoding
-   finished. Keep the worker alive through final confirmation.
+   frames through `Stop::confirm`. The worker holds one final fragment
+   (at most 16 KiB) until the decoder succeeds, the frame count matches
+   and every input byte is consumed. Earlier callbacks remain incremental.
+   Keep the worker alive through final confirmation.
 4. Only `Disconnected` permits a replacement. Stop and flush the old
    output, cancel its I/O and independently authorize the next channel.
    A second loss at the same confirmed frame stops recovery. A failed
@@ -505,8 +559,17 @@ no player or protocol. Use ordinary single-visit playback to opt out.
   index. Partial confirmations may follow each other during later reads.
   Never count decoded, submitted or merely buffered frames as played.
 - WAVE uses the adaptive window above and reuses one extra output block
-  of at most 100 ms. FLAC leaves room for another full block within its
-  smaller queue before decoding more. The worker waits for confirmation
+  of at most 100 ms. FLAC reserves another 100 ms block or half
+  its window, whichever is smaller, before decoding more. Either fits
+  the next callback, which carries at most 16 KiB and 100 ms. At 192 kHz
+  with 24-bit stereo samples the same 115,200 bytes hold 19,200 frames.
+  Reserving 9,600 lets decoding continue with up to 50 ms still queued.
+  Start the independent consumer
+  before this reserve or the host's ticket limit would block progress,
+  even with a partial buffer. At 44.1 kHz, four 4,096-frame fragments
+  can require progress before four 4,410-frame buffers are available.
+  Never wait for another callback on the same worker to start rendering.
+  The worker waits for confirmation
   when space runs low and through the last frame at end of input. Each
   wait ends on withdrawal, grant expiry or five seconds without reaching
   its target. No polling or render-thread wait is needed.
@@ -557,6 +620,94 @@ rules apply.
 The Rust tests above include one-frame tails and interrupted playback
 with short decoder writes. They use generated input and a synthetic
 output clock. No platform player, route or approval policy changes.
+
+#### Transport loss while audio is still rendering
+
+Use the optional [session adapter](../src/stream/session.rs) when a local
+output clock restarts on each authorized visit. It calls the same serial
+worker and applies the same retry, replay and memory limits. It opens no
+connection and stores no credentials or samples. Ordinary single-visit
+players and the native observer keep their existing behavior.
+
+1. Implement `session::Endpoint` for the trusted host. Call
+   `session::play` with one immutable selection, known format, exact
+   frame count and codec. At each `open`, register the play-wide stop
+   handle before doing any work. Verify a new grant for that selection
+   independently. Clean up a failed open before returning. A successful
+   open always receives a matching `retire`, even if it finishes too
+   late for admission.
+2. Keep the channel and grant fixed for the visit. `Input::exchange`
+   returns the original local request and one complete reply. Check the
+   actual payload against independent evidence in a bounded local
+   `verify` call. Only a confirmed transport interruption is
+   `Failure::Lost`. Use `Denied` for refusal, incomplete framing,
+   parser errors or uncertainty. Never infer a loss from a generic
+   error code. Enforce the supplied cutoff during setup, every read
+   and scheduling. The initial cutoff covers all reads through the
+   first dispatch, even when the fragmented input needs several reads.
+3. In `schedule`, copy the entire borrowed slice or fail. Retain the
+   corresponding `Receipt` with its buffer. Serialize scheduling with
+   cancellation. From the control thread call `receipt.report` in order
+   with the exclusive source frame count since the graph started and
+   the exact source rate. Do not use elapsed seconds, scheduled duration,
+   device-rate frames or queue length. Respect the grant deadline during
+   rendering. Drop completed receipts. Call `cancel` only for a pending
+   interval. An owner withdrawal must revoke the whole play, interrupt
+   any pending I/O and silence the graph immediately.
+4. When an exchange reports a loss, `freeze` must stop further rendering
+   and report the exact final position before the reader retires. If
+   1,337 frames were confirmed and 63 more actually played, confirm 1,400
+   while the receipt is valid. If the output clock is uncertain, return
+   false. Playback must stop. No position can be added in `retire`.
+5. On `End::Discard`, synchronously close the old channel and flush
+   unconfirmed output. Return false if cleanup fails. Only a confirmed
+   loss and successful cleanup can lead to a new visit. On
+   `End::Drained`, release the completed graph and channel after the last
+   source frame is confirmed. A successful return requires that cleanup.
+
+Run `cargo test --offline --features renderer --test resume sessions::`.
+The generated peer checks a late render, replacement, stale reporting,
+short deadlines, incomplete input and cancellation. These are software
+checks. A platform needs separate tests of real clock accuracy, immediate
+cancellation, authentication, reachability and uninterrupted playback
+before enabling this path.
+
+#### Fragmented range replies
+
+An endpoint that receives short MPX1 reads can implement
+`stream::resume::session::fragments::Transport` for **one independently
+authorized visit**. Keep the ordinary complete-reply path for hosts which
+already assemble replies. Neither adapter opens a route or issues a grant.
+
+1. In `Endpoint::open`, after the existing checks, return
+   `fragments::Reader::new(transport, format, stop)` with the negotiated
+   `contract::AudioFormat` and this play's stop handle. Keep the grant
+   and source fixed. Build a new transport and reader on every fresh visit.
+2. In `begin`, send one request for the exact recording and range. Keep
+   the local `Arc<Request>` with its receive operation. Never send this
+   local identity or assign a pending request's identity to a late reply.
+3. In `next`, return `Part::Data(&request, bytes, false)` for each
+   nonempty, ordered piece. Respect the remaining byte limit. The existing
+   framer assembles the header, opaque payload and final LF directly in
+   the worker's scratch. The WAVE ceiling is 115,200 payload bytes and
+   the FLAC ceiling is 65,536, each plus 8 header and 512 trailer bytes.
+   The adapter retains one request during verification and no reply buffer.
+4. The worker checks the exact canonical trailer. In `verify`, compare
+   the payload against independent local evidence for this request.
+   Matching a trailer digest alone is insufficient. Any refusal retires
+   the reader. Do not retry a parser error or combine partial replies.
+5. Report only a proved loss of the matching transport with
+   `Part::Lost(&request)`. EOF, even with a final chunk, empty reads,
+   conflicting callbacks and ambiguous failures are terminal. The session
+   calls `freeze` before discarding the visit. Stop rendering and confirm
+   final source progress or refuse. Preserve cancellation and deadline
+   enforcement during all blocked operations, rendering and retirement.
+
+Run `cargo test --offline --locked --features renderer --lib session::fragments::`
+for generated split frames, identity checks and WAVE restart from the
+final confirmed sample. A frame assembly test does not exercise a native
+transport or output device. To disable this path, retire the visit first.
+Use the previous reader only after new authorization.
 
 ### Sequential decoder input
 

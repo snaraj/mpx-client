@@ -11,6 +11,23 @@
   can share a line to leave more room for songs. The square
   **Stop and browse** button stays distinct from **Clear search**.
 
+- Accept fragmented WAVE and FLAC replies in the optional Rust playback
+  adapter. A partial reply cannot advance the confirmed playback position.
+
+- Let a trusted Rust host verify an entire approved artwork page before
+  showing any row. A withdrawn or mismatched page is discarded.
+
+- Add an optional Rust session adapter for a trusted playback host. On
+  connection loss it requires the last rendered source frame before
+  reconnecting. If that position is uncertain, playback stops. A cancellation
+  during a refused scheduling callback now reports revocation.
+
+- Keep audio queued between high-rate FLAC fragments in optional Rust
+  recovery without increasing the limit on unconfirmed samples.
+
+- Hold the final PCM fragment in optional Rust FLAC recovery until the
+  decoder finishes and both the frame count and input length match.
+
 ## Earlier development · 0.1.0-alpha.5
 
 - Turn on Apple playback diagnostics during a recording to capture later

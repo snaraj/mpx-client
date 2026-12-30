@@ -16,6 +16,9 @@ pub mod flac;
 #[path = "host.rs"]
 pub mod host;
 
+#[path = "session.rs"]
+pub mod session;
+
 #[path = "ledger.rs"]
 mod ledger;
 pub use ledger::RenderTicket;
