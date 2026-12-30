@@ -99,6 +99,19 @@ pub fn play<'a, H: Host<'a>>(
     }
 }
 
+// Reserve space for one more callback before returning to the decoder.
+// A 100 ms block can fill the entire byte window at high rates. The sink
+// splits writes at whole frames within 16 KiB, so half the window always
+// fits the next fragment, even if the byte limit determines the window.
+#[cfg(any(test, mpx_local_flac))]
+fn flac_limits(format: Format) -> (usize, u64) {
+    const _: () = assert!(2 * crate::frame_sink::BLOCK <= super::MAX_BYTES);
+    let block = quantum(format);
+    let window = (4 * block).min(super::MAX_BYTES / format.frame_bytes());
+    let reserve = block.min(window / 2);
+    (window, (window - reserve) as u64)
+}
+
 #[cfg(any(test, mpx_local_flac))]
 pub(super) fn play_flac<'a, H: Host<'a>>(
     selection: Selection<'a>,
@@ -113,14 +126,11 @@ pub(super) fn play_flac<'a, H: Host<'a>>(
     ) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let (mut worker, stop) = super::flac::Worker::new(selection, format, frames, max_replay_bytes)?;
-    // The FLAC worker checks capacity before calling the consumer.
-    // Leave space for the next full block before returning to it.
-    let block = quantum(format);
-    let window = (4 * block).min(super::MAX_BYTES / format.frame_bytes());
+    let (window, keep) = flac_limits(format);
     run(host, &stop, frames, |channel, _, output| {
         let mut accepted = Ok(());
         let result = decode(&mut worker, channel, &mut |ticket, pcm| {
-            let through = ticket.end.saturating_sub((window - block) as u64);
+            let through = ticket.end.saturating_sub(keep);
             accepted = output
                 .send(ticket, pcm, format, window)
                 .and_then(|()| output.wait(through));
@@ -288,4 +298,34 @@ fn run<'a, H: Host<'a>>(
         last_loss = Some(cursor);
     }
     Err(Error::Exhausted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flac_keeps_room_for_the_next_fragment_without_draining_the_queue() {
+        for bits in [16, 24] {
+            for sample_rate in 8000..=192000 {
+                let format = Format {
+                    channels: 2,
+                    sample_rate,
+                    bits,
+                };
+                let stride = format.frame_bytes();
+                let block = sample_rate as usize / 10;
+                let fragment = block.min(crate::frame_sink::BLOCK / stride);
+                let (window, keep) = flac_limits(format);
+                let keep = keep as usize;
+                assert_eq!(window, (4 * block).min(115200 / stride));
+                assert!(keep + fragment <= window);
+                if window >= 2 * block {
+                    assert_eq!(keep, window - block);
+                } else {
+                    assert_eq!(keep, window.div_ceil(2));
+                }
+            }
+        }
+    }
 }

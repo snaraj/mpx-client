@@ -508,8 +508,12 @@ no player or protocol. Use ordinary single-visit playback to opt out.
   index. Partial confirmations may follow each other during later reads.
   Never count decoded, submitted or merely buffered frames as played.
 - WAVE uses the adaptive window above and reuses one extra output block
-  of at most 100 ms. FLAC leaves room for another full block within its
-  smaller queue before decoding more. Start the independent consumer
+  of at most 100 ms. FLAC reserves another 100 ms block or half
+  its window, whichever is smaller, before decoding more. Either fits
+  the next callback, which carries at most 16 KiB and 100 ms. At 192 kHz
+  with 24-bit stereo samples the same 115,200 bytes hold 19,200 frames.
+  Reserving 9,600 lets decoding continue with up to 50 ms still queued.
+  Start the independent consumer
   before this reserve or the host's ticket limit would block progress,
   even with a partial buffer. At 44.1 kHz, four 4,096-frame fragments
   can require progress before four 4,410-frame buffers are available.
