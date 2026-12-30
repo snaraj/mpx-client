@@ -5,6 +5,8 @@
 - Type in Apple search to find later recordings without scrolling past
   early matches. MPX checks the original recording again before playing
   an older match. Only **Search on server** submits the words you type.
+- Clearing a submitted search restores a long shelf within the current
+  visit’s limits. A partial shelf keeps the prompt to refine the search.
 - Keep the results in place while MPX confirms an older match. Keep
   the search text visible after minimizing the player. Short lists skip
   duplicate title suggestions. At larger text sizes, short suggestions

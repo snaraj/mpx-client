@@ -1411,6 +1411,41 @@ enum ListenerCatalogTests {
             }
             let budget = ListenerSearchWindow.reserved
             precondition(budget == 10_551)
+            // Return from a submitted filter to a 70-batch sorted shelf.
+            // A deep anchor can be restored only if page 67 is admitted.
+            for cutoff in [30, 66, 70] {
+                let script = CatalogScript(handshake + [mixed] + batches)
+                let session = try ListenerCatalog(channel: script)
+                let filtered = try session.load(.search(query))
+                precondition(!filtered.query.isEmpty)
+                var shelf = [try session.load(.search(""))]
+                var anchor: UInt64? = 2113
+                var position: UInt64?
+                while let tail = shelf.last, let pending = anchor {
+                    let count = script.requests.count
+                    let left = shelf.count < cutoff ? 16_384 - count : budget + shelf.count
+                    let allowed = ListenerSearchWindow.permits(shelf, remaining: left, restart: false)
+                    let step = GalleryRefill(tail, displayed: tail.id, target: 70, allowed: allowed)
+                    if tail.hasNext {
+                        precondition(GalleryRefill(tail, displayed: UUID(), target: 70, allowed: true) == .limited)
+                    }
+                    if step == .advance {
+                        precondition(shelf.count < cutoff)
+                        shelf.append(try session.load(.next(tail)))
+                    } else {
+                        precondition(step == (cutoff == 70 ? .finished : .limited))
+                        precondition(!allowed && shelf.count == cutoff && tail.hasNext == (cutoff < 70))
+                        if shelf.contains(where: { $0.rows.contains { $0.displayOrder == pending } }) {
+                            position = pending
+                        }
+                        anchor = nil
+                        precondition(script.requests.count == count)
+                    }
+                }
+                precondition(anchor == nil && position == (cutoff == 70 ? 2113 : nil))
+                precondition(script.requests.count == handshake.count + 1 + cutoff)
+            }
+            print("PASS long shelf return, reachable anchor and refused refills before and at batch 66")
             for fault in 0...4 {
                 var prefix = Array(batches.prefix(3))
                 var second = (33...64).map(item)

@@ -158,6 +158,22 @@ struct GalleryContinuation: Equatable {
     }
 }
 
+// Restoring a metered shelf can need more pages than ordinary scrolling.
+// A denied refill must release the anchor and expose the partial shelf.
+enum GalleryRefill: Equatable {
+    case advance, finished, limited
+
+    init(_ tail: ListenerPage, displayed: UUID?, target: Int, allowed: Bool) {
+        if !tail.hasNext || tail.number >= target {
+            self = .finished
+        } else if tail.query.isEmpty && tail.id == displayed && allowed {
+            self = .advance
+        } else {
+            self = .limited
+        }
+    }
+}
+
 struct GalleryIndex {
     private struct Block {
         var bytes = [UInt8]()
@@ -1736,15 +1752,33 @@ struct ListenerShelf: View {
             self.selectedGroup = nil
         }
         // Restore only a display position. No rows leave the current search.
-        if let anchor = restore, query.isEmpty, !pages.isEmpty {
-            // With an incomplete last screen, SwiftUI clamps the restored
-            // row to the bottom. Refill its previous viewport before scrolling.
-            if let last = pages.last, last.hasNext, last.number < priorBatchCount,
-               player.phase == .results {
-                advance(last)
+        if let anchor = restore, query.isEmpty, let last = pages.last {
+            let step = GalleryRefill(last, displayed: player.page?.id, target: priorBatchCount,
+                                     allowed: player.phase == .results && !queryChanged && player.canContinueSearch)
+            if step == .advance {
+                refill(last, anchor: anchor)
             } else {
-                if tracks.contains(where: { $0.order == anchor }) { scrollAnchor = anchor }
-                restore = nil
+                finishRestore(anchor)
+            }
+        }
+    }
+
+    private func finishRestore(_ anchor: UInt64) {
+        restore = nil
+        if !queryChanged && tracks.contains(where: { $0.order == anchor }) { scrollAnchor = anchor }
+    }
+
+    private func refill(_ tail: ListenerPage, anchor: UInt64) {
+        let key = source
+        Task { @MainActor in
+            guard key == source, restore == anchor, player.pages.last?.id == tail.id else { return }
+            if player.phase == .results, !queryChanged, player.page?.id == tail.id, player.canContinueSearch {
+                await player.load(.next(tail), source: key, displayed: tail.id)
+            }
+            // A changed allowance or a tap may have won before admission.
+            // Without a new page there is no change callback to finish this.
+            if key == source, restore == anchor, player.pages.last?.id == tail.id {
+                finishRestore(anchor)
             }
         }
     }
@@ -2374,9 +2408,13 @@ struct ListenerShelf: View {
         }.scrollPosition(id: $scrollAnchor, anchor: .top).scrollDismissesKeyboard(.interactively).id(listKey)
     }
 
+    private func canBrowse(_ tail: ListenerPage) -> Bool {
+        tail.hasNext && tail.number < ListenerSearchWindow.history && player.canContinueSearch
+    }
+
     @ViewBuilder private var moreResults: some View {
         if !showingMatches, layout != .playlists || searching, let tail = player.pages.last, tail.hasNext, player.stream == nil, !replacing, !queryChanged, restore == nil {
-            if tail.number < 66 {
+            if canBrowse(tail) {
                 // A wide grid can fit several batches without the footer
                 // leaving the screen. Run once for each visible cursor.
                 Color.clear.frame(height: 20)
@@ -2397,7 +2435,7 @@ struct ListenerShelf: View {
     private var fillingGrid: ListenerPage? {
         guard layout == .albums || layout == .matrix, !results.groups.isEmpty,
               results.groups.count < sleeveCapacity, selectedGroup == nil,
-              let tail = player.pages.last, tail.hasNext, tail.number < 66,
+              let tail = player.pages.last, canBrowse(tail),
               player.stream == nil, !replacing, !queryChanged, restore == nil else { return nil }
         return tail
     }
@@ -2449,7 +2487,7 @@ struct ListenerShelf: View {
 
     private func advance(_ tail: ListenerPage) {
         guard player.page?.id == tail.id, player.phase == .results, !queryChanged,
-              tail.hasNext, tail.number < 66 else { return }
+              restore == nil, canBrowse(tail) else { return }
         let key = source
         Task { await player.load(.next(tail), source: key, displayed: tail.id) }
     }
@@ -2522,7 +2560,7 @@ struct ListenerShelf: View {
     }
 
     private var loadMore: (() -> Void)? {
-        guard let tail = player.pages.last, tail.hasNext, tail.number < 66, player.stream == nil,
+        guard let tail = player.pages.last, canBrowse(tail), player.stream == nil,
               player.phase == .results, !queryChanged, !replacing else { return nil }
         return { advance(tail) }
     }
