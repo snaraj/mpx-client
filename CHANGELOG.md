@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.5
 
+- Keep audio queued between high-rate FLAC fragments in optional Rust
+  recovery without increasing the limit on unconfirmed samples.
+
 - Hold the final PCM fragment in optional Rust FLAC recovery until the
   decoder finishes and both the frame count and input length match.
 
