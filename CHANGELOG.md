@@ -2,6 +2,12 @@
 
 ## Unreleased · 0.1.0-alpha.5
 
+- Allow an independently authorized Apple host to present a complete
+  display visit. Withdrawing the visit also removes its previews. A
+  recording picture needs a separate approval to cover an album.
+  Large views keep small previews inset. The illustration credit on
+  generated covers follows accessibility text sizes.
+
 - Read original recording details and ordered credits on Apple platforms
   during a separately authorized display visit. Larger illustrations now
   identify MPX as their source.

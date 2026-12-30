@@ -1326,6 +1326,227 @@ enum ListenerStreamTests {
         precondition(book.lists.isEmpty && book.selected == nil && !book.matches(updated))
     }
 
+    // Exercise an optional host after independent admission. Nothing here
+    // registers identities, opens a connection or requests playback.
+    private static func displayVisit(_ player: ListenerPlayer, _ page: ListenerPage,
+                                     _ documents: [Data], _ version: String, _ pixel: Data) throws {
+        typealias Gate = DisplayAgreement
+        typealias Visit = LibraryDisplayVisit
+        let shelf = ListenerShelf(player: player)
+        let tracks = page.rows.prefix(2).map(GalleryTrack.init)
+        let interest = Visit.Selection(source: player.generation, page: page.id, rows: tracks.map(\.id))
+        let generation = "85a4d769d6fc5623af87cf7687220192d9e9d6732c228782ebe8def27e3d338b"
+        let publication = String(repeating: "e", count: 64)
+        func digest(_ bytes: Data) -> Data { Data(SHA256.hash(data: bytes)) }
+        func word(_ value: UInt64) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+        func text(_ s: String) -> Data { Data(s.utf8) }
+
+        let server = P256.Signing.PrivateKey().publicKey
+        let device = P256.Signing.PrivateKey()
+        let authorizer = P256.Signing.PrivateKey()
+        let host = digest(server.derRepresentation)
+        let peer = digest(device.publicKey.derRepresentation)
+        let role = digest(authorizer.publicKey.derRepresentation)
+        let policy = text("MPX/display/origin/1\0") + Data(count: 176) + text("two generated rows")
+        var table = text("MPXT") + Data([1, 2, 0, 0])
+        for id in [publication, generation, "demo"] { table += digest(text(id)) }
+        table += digest(policy)
+        let images = [pixel, Data()]
+        for i in documents.indices {
+            table += Data([UInt8(i), 1, 0, 0])
+            table += text(String(format: "%032x", i + 1)) + text(version)
+            table += digest(documents[i]) + digest(images[i])
+        }
+        let plan = Gate.Plan(mode: .full, library: "demo", publication: publication, generation: generation,
+                             serverLeaf: host, deviceLeaf: peer, server: server, device: device.publicKey,
+                             approver: authorizer.publicKey, policy: policy, template: table)
+        enum Refusal { case none, device, operatorRole, channel, document }
+        func admit(_ fault: Refusal = .none) throws -> (Gate, [Data]) {
+            let token = text(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+            let exporter = digest(token)
+            let clock = ContinuousClock.now
+            let now = Date()
+            let epoch = UInt64(now.timeIntervalSince1970)
+            let times = word(epoch) + word(epoch + 60)
+            var approval = policy
+            approval.replaceSubrange(21..<197, with: token + times + host + peer + role + exporter)
+            var received = table
+            received.replaceSubrange(104..<136, with: digest(approval))
+            let input = text("MPXB") + token + times + host + peer + digest(received) + exporter
+            let proof = try device.signature(for: text("MPX/display/device/1\0") + input).derRepresentation
+            let consent = try authorizer.signature(for: text("MPX/display/operator/1\0") + input).derRepresentation
+            let channel = Gate.Channel(serverLeaf: host, deviceLeaf: peer, server: server, device: device.publicKey,
+                                       exporterHash: fault == .channel ? peer : exporter)
+            let gate = Gate(plan: plan, authenticated: channel, anchor: now, started: clock)
+            if fault == .document { received[236] ^= 1 }
+            let end = gate.consume(binding: input, deviceProof: fault == .device ? consent : proof,
+                                   operatorProof: fault == .operatorRole ? proof : consent, received: received)
+            if fault != .none {
+                precondition(end == nil && !gate.current())
+                precondition(gate.consume(binding: input, deviceProof: proof, operatorProof: consent,
+                                          received: received) == nil)
+                return (gate, [])
+            }
+            precondition(end != nil && gate.current())
+            var frames: [Data] = []
+            for i in documents.indices {
+                let bytes = documents[i].count
+                var frame = text("MPXD") + Data([1, 1, UInt8(i), 2, 0, 0])
+                frame += Data([UInt8(bytes >> 8), UInt8(truncatingIfNeeded: bytes), 0, UInt8(images[i].count), 0, 0])
+                frames.append(frame + token + documents[i] + images[i])
+            }
+            return (gate, frames)
+        }
+        for error in [Refusal.device, .operatorRole, .channel, .document] { _ = try admit(error) }
+        var retired = 0
+        func start() throws -> (Gate, [Data]) {
+            let (gate, frames) = try admit()
+            precondition(gate.open(player: player, selection: interest, cancel: { retired += 1 }) != nil)
+            return (gate, frames)
+        }
+        let (first, frames) = try start()
+        precondition(!first.presentOrdinary(frames.reversed(), current: { true }))
+        precondition(retired == 1 && shelf.display == nil)
+        let (old, before) = try start()
+        precondition(old.presentOrdinary(before, current: { true }))
+        guard let display = shelf.display else { throw LocalError.format }
+        precondition(display.entry(for: tracks[0], source: player.generation)?.image != nil)
+        precondition(display.entry(for: tracks[1], source: player.generation)?.image == nil)
+        precondition(display.entry(for: tracks[1], source: player.generation)?.title == "Second")
+        let (replacement, after) = try start()
+        precondition(retired == 2 && shelf.display == nil && !old.current())
+        precondition(replacement.presentOrdinary(after, current: { true }))
+        let stale = Visit.Selection(source: UUID(), page: page.id, rows: interest.rows)
+        let (late, _) = try admit()
+        precondition(late.open(player: player, selection: stale, cancel: { retired += 1 }) == nil)
+        old.retire()
+        precondition(retired == 3 && shelf.display != nil && replacement.current())
+        replacement.retire()
+        precondition(shelf.display == nil && retired == 4)
+        let (interrupted, packets) = try start()
+        precondition(!interrupted.presentOrdinary(packets) { interrupted.retire(); return true })
+        precondition(shelf.display == nil && retired == 5)
+
+        // The public projection never discloses the private source statement.
+        // Separate generations, the display entry and the listening page must agree.
+        let shown = String(repeating: "d", count: 64)
+        let grant = digest(text("approved synthetic scope"))
+        let proofHash = digest(text("static policy suffix"))
+        let live = digest(text("live policy"))
+        let enrolled = [1, 2].map { text(String(format: "%032x", $0)) + text(version) }
+        let roster = text("MPXE") + Data([1, 0, 0, 2]) + enrolled[0] + enrolled[1]
+        enum Denial { case none, missingNominee, binding, otherScope, wrongRoster, stale, changed, replay, bypass, second, wrongTable }
+        final class Host { var online = true }
+        let firstHost = Host()
+        func picture(_ index: Int, _ edition: Data, _ fault: Denial = .none) throws -> Gate? {
+            var doc = documents[0]
+            if index == 1 {
+                var row = try JSONSerialization.jsonObject(with: doc) as! [String: Any]
+                row["track"] = String(format: "%032x", index + 1)
+                doc = try JSONSerialization.data(withJSONObject: row)
+            }
+            var template = text("MPXT") + Data([1, 1, 0, 0])
+            for s in [publication, shown, "demo"] { template += digest(text(s)) }
+            template += proofHash + Data([0, 2, 0, 0]) + enrolled[index]
+            template += digest(doc) + digest(pixel)
+            let p = Gate.Plan(mode: .pictures, library: "demo", publication: publication, generation: shown,
+                              serverLeaf: host, deviceLeaf: peer, server: server, device: device.publicKey,
+                              approver: authorizer.publicKey, policy: proofHash, template: template)
+            let token = text(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())
+            let exporter = digest(token)
+            let channel = Gate.Channel(serverLeaf: host, deviceLeaf: peer, server: server, device: device.publicKey,
+                                       exporterHash: exporter)
+            let tick = ContinuousClock.now
+            let now = Date(), issued = UInt64(now.timeIntervalSince1970)
+            let gate = Gate(projected: p, authenticated: channel, anchor: now, started: tick)
+            var exact = template
+            exact.replaceSubrange(104..<136, with: live)
+            var input = text("MPXB") + token + word(issued) + word(issued + (fault == .stale ? 91 : 60))
+            input += host + peer + digest(exact) + exporter
+            if fault == .binding { input[179] ^= 1 }
+            let bytes = gate.deviceRequest(binding: input, policyDigest: live)
+            if fault == .binding || fault == .stale { precondition(bytes == nil); return nil }
+            precondition(bytes == text("MPX/display/device/1\0") + input)
+            if fault == .replay {
+                precondition(gate.deviceRequest(binding: input, policyDigest: live) == nil)
+                return nil
+            }
+            let signed = try device.signature(for: bytes!).derRepresentation
+            let approved = try authorizer.signature(for: text("MPX/display/operator/1\0") + input).derRepresentation
+            var scope = text("MPX/display/scope/1\0") + input + grant
+            scope += digest(template) + digest(edition) + text(publication) + text(generation)
+            let evidence = try authorizer.signature(for: scope).derRepresentation
+            if fault != .bypass {
+                let checked = gate.scopeProof(evidence, enrollmentHash: fault == .otherScope ? live : grant,
+                                              edition: edition, listeningPublication: publication,
+                                              listeningGeneration: generation)
+                if fault == .otherScope { precondition(!checked); return nil }
+                precondition(checked)
+            }
+            if fault == .wrongTable { exact[104] ^= 1 }
+            let end = gate.consume(binding: input, deviceProof: signed, operatorProof: approved, received: exact)
+            if fault == .bypass || fault == .wrongTable { precondition(end == nil); return nil }
+            precondition(end != nil)
+            guard let selected = Gate.projectedSelection(player: player, listeningGeneration: generation,
+                                                        template: template) else { throw LocalError.format }
+            precondition(selected.rows == [tracks[index].id])
+            let valid = gate.resolveProjected(player: player, selection: selected,
+                                              listeningGeneration: generation,
+                                              edition: fault == .wrongRoster ? Data() : edition)
+            if fault == .wrongRoster || fault == .missingNominee { precondition(!valid); return nil }
+            precondition(valid)
+            let opened = gate.open(player: player, selection: selected,
+                                   live: { index != 0 || firstHost.online }, cancel: {})
+            if fault == .second { precondition(opened == nil); return nil }
+            precondition(opened != nil)
+            var packet = text("MPXD") + Data([1, 1, 0, 1, 0, 0])
+            packet += Data([UInt8(doc.count >> 8), UInt8(truncatingIfNeeded: doc.count), 0, 3, 0, 0])
+            packet += token + doc + pixel
+            if fault == .changed { packet[packet.count - 1] ^= 1 }
+            let visible = gate.presentOrdinary([packet], current: { true })
+            if fault == .changed { precondition(!visible); return nil }
+            precondition(visible)
+            return gate
+        }
+        for error in [Denial.binding, .otherScope, .wrongRoster, .stale, .changed, .replay, .bypass, .wrongTable] {
+            _ = try picture(0, roster, error)
+            precondition(player.projectedVisits.isEmpty)
+        }
+        let oldCopy = text(String(format: "%032x", 1)) + text(String(repeating: "0", count: 64))
+        let staleRoster = text("MPXE") + Data([1, 0, 0, 2]) + oldCopy + enrolled[1]
+        _ = try picture(0, staleRoster, .missingNominee)
+        precondition(player.projectedVisits.isEmpty)
+        // A signed release roster can cover a larger view than this page.
+        // Never let another edition, or another version of its second row,
+        // borrow the first picture just because the tile has two members.
+        for sibling in [text(String(format: "%032x", 3)) + text(version),
+                        text(String(format: "%032x", 2)) + text(String(repeating: "0", count: 64))] {
+            let alternate = text("MPXE") + Data([1, 0, 0, 2]) + enrolled[0] + sibling
+            guard let gate = try picture(0, alternate),
+                  let item = player.projectedVisits[tracks[0].id] else { throw LocalError.format }
+            precondition(item.projectedEntry(tracks[0])?.image != nil)
+            precondition(item.projectedCover(tracks) == nil)
+            gate.retire()
+            precondition(player.projectedVisits.isEmpty)
+        }
+        let a = try picture(0, roster)
+        let b = try picture(1, Data())
+        let left = player.projectedVisits[tracks[0].id]
+        let right = player.projectedVisits[tracks[1].id]
+        precondition(left?.projectedCover(tracks) != nil && right?.projectedCover(tracks) == nil)
+        precondition(right?.projectedEntry(tracks[1])?.image != nil && left?.projectedEntry(tracks[1]) == nil)
+        precondition(left?.projectedCover([tracks[0], tracks[0]]) == nil)
+        _ = try picture(0, roster, .second)
+        precondition(left?.projectedCover(tracks) != nil)
+        firstHost.online = false
+        precondition(left?.projectedCover(tracks) == nil && right?.projectedEntry(tracks[1])?.image != nil)
+        a?.retire()
+        precondition(player.projectedVisits.count == 1 && left?.projectedCover(tracks) == nil)
+        precondition(right?.projectedEntry(tracks[1])?.image != nil)
+        b?.retire()
+        precondition(player.projectedVisits.isEmpty)
+    }
+
     static func approvedShelf() async throws {
         typealias Visit = ShelfAttachment.Request
         typealias Slot = ShelfAttachment.Handoff
@@ -1371,6 +1592,7 @@ enum ListenerStreamTests {
                 live.entry(for: rows[1], source: key)?.title == "Second" &&
                 !pixels.external && live.entry(for: rows[0], source: UUID()) == nil
         }
+        try displayVisit(player, page, documents, version, rgb)
         precondition(player.prepareDisplay(page: page.id, rows: [ids[0], ids[0]]) == nil)
         precondition(player.prepareDisplay(page: page.id, rows: [UUID()]) == nil)
         precondition(player.prepareDisplay(page: page.id, rows: page.rows.prefix(17).map(\.id)) == nil)

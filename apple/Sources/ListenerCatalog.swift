@@ -21,6 +21,10 @@ struct ListenerRow: Identifiable, Sendable {
         fileprivate let track, version: String
         fileprivate let order: UInt64
 
+        func belongs(to roster: [String: String]) -> Bool {
+            roster[track] == version
+        }
+
         func matches(track: String, version: String) -> Bool {
             self.track == track && self.version == version
         }
@@ -455,5 +459,11 @@ fileprivate struct CatalogItem: Sendable {
         self.rate = rate
         self.channels = channels
         bits = positive(audio["bits"])
+    }
+}
+
+extension ListenerPage {
+    func matchesDisplayGeneration(_ generation: String) -> Bool {
+        revision?.catalog == generation
     }
 }

@@ -180,9 +180,24 @@ final class ListenerPlayer: PlaybackCaptureTarget {
     // Keep only the current search, bounded by the supported cursor chain.
     // A tap during a page fetch is coalesced to the most recent visible row.
     private(set) var pages = [ListenerPage]() {
-        didSet { previews.update(source: generation, pages: pages) }
+        didSet {
+            previews.update(source: generation, pages: pages)
+            displayVisit?.checkPublication()
+            for visit in Array(projectedVisits.values) { visit.checkPublication() }
+        }
     }
     let previews = ShelfAttachment()
+    var projectedVisits: [UUID: LibraryDisplayVisit] = [:]
+    @ObservationIgnored var displayVisit: LibraryDisplayVisit?
+    func matchesDisplay(_ interest: LibraryDisplayVisit.Selection,
+                        binding: LibraryDisplayVisit.Binding) -> Bool {
+        guard displaySource == interest.source, let channel,
+              channel.library.utf8.elementsEqual(binding.library.utf8),
+              let page = pages.first(where: { $0.id == interest.page }),
+              page.matchesDisplayGeneration(binding.generation) else { return false }
+        return true
+    }
+
     var displaySource: UUID? { channel?.active == true ? generation : nil }
 
     // The host chooses an exact subset of a currently loaded page. The
