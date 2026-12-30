@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.5
 
+- Accept fragmented WAVE and FLAC replies in the optional Rust playback
+  adapter. A partial reply cannot advance the confirmed playback position.
+
 - Let a trusted Rust host verify an entire approved artwork page before
   showing any row. A withdrawn or mismatched page is discarded.
 
