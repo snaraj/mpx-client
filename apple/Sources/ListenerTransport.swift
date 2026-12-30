@@ -582,3 +582,8 @@ final class ListenerTransport: TimedListenerChannel, @unchecked Sendable {
         return reply
     }
 }
+
+
+extension ListenerTransport: ListenerSearchAllowance {
+    var remainingSearchRequests: Int { condition.withLock { live ? remainingRequests : 0 } }
+}
