@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased · 0.1.0-alpha.5
+## Unreleased · 0.1.0-alpha.6
+
+- Type in Apple search to find later recordings without scrolling past
+  early matches. MPX checks the original recording again before playing
+  an older match. Only **Search on server** submits the words you type.
+- Keep the search text visible after minimizing the player. Short result
+  lists skip duplicate title suggestions. The square **Stop and browse**
+  control stays distinct from **Clear search**.
+
+## Earlier development · 0.1.0-alpha.5
 
 - Turn on Apple playback diagnostics during a recording to capture later
   failures and interruptions on the same attempt. Starting capture does

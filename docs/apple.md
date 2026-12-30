@@ -415,12 +415,12 @@ remain open.
 ## Read-only stream qualification
 
 A host with an authorized [observer](contract.md#native-observer) can present
-the separate listener shelf. Scroll to browse more
-music. MPX fetches up to 32 matches at a time and keeps at most 66 batches
-from this search in memory. Narrow the search to reach other matches. The
-wizard opens sorting, filter and connection controls. Choose a view at the
-top of the library. At larger text sizes, tap the current view name to see
-the other views. Choose
+the separate listener shelf. Scroll to browse up to 66 batches of
+32 recordings each. [Live search](#search-while-you-browse) can check
+later batches when the connection supports it.
+The wizard opens sorting, filter and connection controls. Choose a view at the
+top of the library. If the names don’t all fit, tap the current view
+name to see the other views. Choose
 **Sort loaded tracks A–Z** to order the tracks you’ve loaded by title.
 Equal titles keep their library order. Albums and artists appear in the
 order of their first track in these results. Tap **Loaded tracks A–Z**
@@ -440,7 +440,9 @@ leaving the library clears the shortcut.
 Choose **Library view** in the expanded player’s wizard menu to change
 the view you’ll see when you minimize.
 
-Albums and Matrix show empty sleeves while the library opens. If the
+Albums and Matrix show empty sleeves while the library opens. Tracks
+shows empty rows. An unavailable recording shows the format limitation
+below its title. If the
 host offers reconnection, tap **Connect** below the message to return
 to your library. You can also find **Connect** in the wizard. A single-use
 session still requires a new approval.
@@ -530,9 +532,10 @@ Tap the magnifying glass and start typing. Results update after each edit.
 If a new search needs a moment, dim rows stand in for results. They
 cannot start playback. Long searches can wrap onto three lines. Tap anywhere in the field
 to edit the same query after you minimize the player.
-Tap a suggested title, artist or album to complete the search. When the
-choices do not fit side by side, they stack above the matches. Tap a
-recording to play it. **×** returns to browsing. Ordinary text ignores
+Tap a suggested title, artist or album to complete the search. Short
+lists skip suggestions that repeat the titles below. Longer suggestions
+can wrap or stack. Tap a recording to play it. **×** clears the search
+and returns to browsing without stopping playback. Ordinary text ignores
 case and accents. Punctuation in names such as **A+B** is literal.
 
 Tap `.*` to use a regular expression. For example, `^blue` matches
@@ -546,23 +549,32 @@ punctuation. Use up to 256 characters on one line, 128 pattern positions
 and 16 levels of grouping.
 
 **Matches so far** counts results in the batches already checked.
-MPX searches the visible collection on the device. It can fetch more
-batches of the current results as you browse. During playback it checks
-only music already loaded. Patterns stay on this device. **Done** closes
-the keyboard. Before playback, tap **Search library** by the match count
-in plain text mode to send the words to the connected library. This uses
-the server’s matching rules. Editing a queued search cancels that request.
-Pasting text with line breaks keeps the search on this device.
+Keep the search open. After you pause typing, MPX checks more batches
+automatically, even when the first matches fill the screen. You can tap
+a recording while it checks. During playback it searches only the music
+already loaded. If the visit reaches a limit, the count covers only the
+music checked so far.
+
+Your edits and patterns stay on this device. **Done** closes the keyboard.
+Before playback, you can tap **Search on server** beside the count in
+plain text mode. This sends the words to the connected library. The
+server looks for the start of each word across its searchable fields.
+For example, “night iris” can match a song called “Nightfall” by Iris.
+Start editing again to search across the library on your device. MPX can request the first unfiltered batch again. Editing a
+queued request cancels it. Pasting text with line breaks keeps the search
+on this device.
 
 Tap a title to listen. If the recording came from an earlier batch, MPX
-rechecks that batch with the server first. A general observer can restart a
+rechecks that batch with the server first. For older matches it may
+have to check every earlier batch again. A general observer can restart a
 changed search once. In a listening visit, a changed catalog ends the visit.
 
 ### Listen and return
 
 Use the slider to seek. On tracks longer than ten seconds, ten-second
 jumps appear when the player has no previous and next track controls.
-Use **Minimize player** to see this visit’s results. Tap the mini player’s
+Use **Minimize player** to see this visit’s results. Your query stays
+in the field. Tap it to bring back the keyboard. Tap the mini player’s
 title to reopen **Now playing**. On iPhone, drag the **Now playing**
 heading down to minimize or the mini player’s title up to expand.
 Move back to or past the starting point and lift your finger to cancel.
@@ -579,7 +591,8 @@ or use **Previous track** and **Next track** in the player. These controls
 follow the current group or filtered results and skip unsupported tracks.
 In the original order, **Next track** can also fetch more results. While
 MPX checks a change, the controls stay in place and show the last track.
-Use **Stop and browse** on the mini player to end playback in this visit.
+Tap the square **Stop and browse** button in the mini player to end
+playback in this visit.
 
 ### Make a playlist for this visit
 
@@ -737,6 +750,13 @@ first edit, a new query and repeated edits separately. Time each edit
 through the next result update and display refresh. For a matching-only
 comparison, use the same rows and case handling, and verify the ordered
 row identities. Screen response also includes layout and drawing.
+
+Put matching titles in all 32 positions on the first page and another in
+the last position. Leave the results still. Check that the last match
+appears in the count. Repeat with 2,240 recordings, a single match at
+position 2,113 and an earlier selection on page two. Refresh the
+connection and verify the original recording, order and return to the
+library. Change an earlier reply and confirm that the visit ends.
 
 Record a partial title, a suggested completion, an unfinished pattern,
 a completed pattern and an empty result. Keep typing as the next batch

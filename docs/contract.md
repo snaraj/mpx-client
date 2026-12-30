@@ -639,6 +639,30 @@ same query. Store the last 64 starting cursors for back navigation, up to
 512 bytes of integer values. Fetch previous pages again and verify their
 end cursor. First returns to the beginning even after older cursors expire.
 
+The Apple shelf checks live edits locally. It may follow the current
+unfiltered cursor without scrolling, or request a new unfiltered first
+page after a submitted filter. Start after the edit has settled for
+160 ms. Check each completed batch before requesting the next one.
+Finish a pending exchange on the same visit so that typing does not
+cancel the grant. Only matching visit, display, edit and mode can
+advance the search. A pending tap takes priority over another page.
+
+Preserve the original maximum batch allowance of 66 MiB of responses.
+Charge at least 64 KiB per batch and leave room for a full 1 MiB reply
+before each continuation. This bounds input size. Measure peak memory
+separately. Hosts without a request counter stay at 66 batches.
+Before advancing on a metered grant, reserve a complete walk back to
+an earlier selection and 10,551 exchanges for the selected recording.
+This covers 300 seconds of 192 kHz stereo PCM24 in 32 KiB ranges plus
+detail, header, overlap and return. Deadlines and actual transport
+limits still apply. Incomplete results stay labeled as loaded music.
+
+Once the shelf exceeds the recent cursor window, revisit an earlier
+selection by walking from the first batch through the selected batch
+and checking every ordered reply. Repeat the complete chain on a
+replacement peer. Never send an expired offset directly or select by
+the text, index or cached item alone.
+
 Pin the catalog generation, optional display generation and source-only
 marker across pages. An empty continuation or changed revision discards
 the view and restarts once. A second change ends the session. The server

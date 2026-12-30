@@ -125,6 +125,15 @@ final class ListenerPlayer: PlaybackCaptureTarget {
         stop(.failed)
     }
 
+    // Check the current channel's own budget immediately before admission.
+    // A live edit after a submitted prefix needs a new unfiltered first page.
+    // Its draft and pattern are never sent to the server.
+    var canContinueSearch: Bool {
+        guard let channel, let tail = pages.last, stream == nil else { return false }
+        let remaining = (channel as? any ListenerSearchAllowance)?.remainingSearchRequests
+        return ListenerSearchWindow.permits(pages, remaining: remaining, restart: !tail.query.isEmpty)
+    }
+
     func load(_ action: ListenerPageRequest, source key: UUID, displayed: UUID?) async {
         guard generation == key, let source = channel, phase == .results || phase == .stopped,
               displayed == page?.id else { return }
@@ -134,7 +143,12 @@ final class ListenerPlayer: PlaybackCaptureTarget {
         case .next(let origin), .previous(let origin), .first(let origin):
             guard origin.id == displayed else { return }
         }
-        if case .next = action { appending = true } else { pages.removeAll() }
+        if case .next(let origin) = action {
+            if pages.count >= ListenerSearchWindow.history {
+                guard origin.query.isEmpty, pages.last?.id == origin.id, canContinueSearch else { return }
+            }
+            appending = true
+        } else { pages.removeAll() }
         attempt = PlaybackJournal.shared.begin(.catalog)
         // A tap can join an append that started before capture. Every load
         // has a fresh attempt during capture. Cancellation or retirement
@@ -163,7 +177,6 @@ final class ListenerPlayer: PlaybackCaptureTarget {
             attempt = nil
             catalog = current
             if !appending || result.number == 1 { pages.removeAll() }
-            if pages.count >= 66 { pages.removeFirst() }
             pages.append(result)
             page = result
             phase = .results
@@ -177,7 +190,7 @@ final class ListenerPlayer: PlaybackCaptureTarget {
         }
     }
 
-    // Keep only the current search, bounded by the supported cursor chain.
+    // Keep only the current search, bounded by its byte and request budgets.
     // A tap during a page fetch is coalesced to the most recent visible row.
     private(set) var pages = [ListenerPage]() {
         didSet { previews.update(source: generation, pages: pages) }
@@ -235,6 +248,7 @@ final class ListenerPlayer: PlaybackCaptureTarget {
         }
         let target = pages[index]
         if target.id != current.id {
+            let prefix = pages.prefix(pages.count > ListenerSearchWindow.history ? index : 0)
             attempt = journal.step(.revisit, after: trace)
             selectionTrace = attempt.map { _ in SelectionTrace(stage: .revisit) }
             let cancellation = selectionTrace
@@ -242,7 +256,9 @@ final class ListenerPlayer: PlaybackCaptureTarget {
             page = nil
             do {
                 let verified = try await withTaskCancellationHandler {
-                    try await ListenerWorker().run { try catalog.revisit(target, from: current) }
+                    try await ListenerWorker().run {
+                        try catalog.revisit(target, from: current, afterReplaying: prefix)
+                    }
                 } onCancel: {
                     cancellation?.cancel()
                     source.cancel()

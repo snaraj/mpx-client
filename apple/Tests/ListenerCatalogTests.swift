@@ -804,11 +804,29 @@ enum ListenerCatalogTests {
         let sortedHits = find("suite")
         check(both, .albums, source: visit)
         precondition(!results.canShow(sortedHits.query, for: find("suite").query))
+        precondition(results.canRetain(sortedHits.query, for: find("suite").query))
+        precondition(!results.canRetain(sortedHits.query, for: find("suites").query))
+        precondition(!results.canRetain(sortedHits.query, for: find("suite", regex: true).query))
+        check([refreshedBatch, secondBatch], .albums, source: visit)
+        precondition(!results.canRetain(sortedHits.query, for: find("suite").query))
         print("PASS live literal, expressions, options, playable filter and replaced visit rows")
 
         let display = ShelfDisplay()
         let blue = GalleryTrack(firstBatch.rows[0])
         let amber = GalleryTrack(firstBatch.rows[1])
+        do {
+            let request = GalleryQuery(visit: visit, revision: UUID(), text: ".*", regex: true)
+            let choices = [blue.title, amber.title, "Iris & Co.", "Album 1"]
+            var hits = GalleryHits(query: request, rows: [blue, amber], suggestions: choices)
+            precondition(hits.completions == ["Iris & Co.", "Album 1"])
+            precondition(hits.suggestions == choices)
+            hits.rows = firstBatch.rows.prefix(5).map(GalleryTrack.init)
+            precondition(hits.completions == choices)
+            precondition(blue.playbackIssue == nil)
+            let unsupported = GalleryTrack(firstBatch.rows[18])
+            precondition(!unsupported.playable && unsupported.playbackIssue == "MPEG audio isn’t supported.")
+            print("PASS short result titles, complete suggestions and listener-facing format reason")
+        }
         let exact = [blue.id, amber.id]
         let expiry = ContinuousClock.now + .seconds(60)
         let pixels = Data([255, 0, 0])
@@ -1253,10 +1271,146 @@ enum ListenerCatalogTests {
             print("PASS anchored search order, revisions, duplicate fields and suggestions")
         }
 
+        do {
+            // Every early row matches. No result cell or scroll event is
+            // needed to drive the authorized cursor to the 2,029th row.
+            let pages = try (0..<64).map { n in
+                let end = min(2029, (n + 1) * 32)
+                let rows = (n * 32 + 1...end).map { i in
+                    var value = item(i)
+                    value["title"] = "Side \(i)"
+                    return value
+                }
+                if n == 63 { return try makePage(rows) }
+                return try makePage(rows, next: end)
+            }
+            let channel = CatalogScript(handshake + pages)
+            let session = try ListenerCatalog(channel: channel)
+            var page = try session.load(.search(""))
+            var last: GalleryContinuation?
+            var orders = [UInt64]()
+            var index = GalleryIndex()
+            for n in 1...64 {
+                let request = GalleryQuery(visit: visit, revision: UUID(), text: "^side ", regex: true)
+                let rows = page.rows.map(GalleryTrack.init)
+                let hits = index.find(request, in: rows)!
+                orders.append(contentsOf: hits.rows.map(\.order))
+                func step(_ value: GalleryHits?, _ displayed: UUID?) -> GalleryContinuation? {
+                    GalleryContinuation(request, result: value, tail: page, displayed: displayed)
+                }
+                precondition(step(nil, page.id) == nil && step(hits, UUID()) == nil)
+                for wrong in [
+                    GalleryQuery(visit: UUID(), revision: request.revision, text: request.text, regex: true),
+                    GalleryQuery(visit: visit, revision: UUID(), text: request.text, regex: true),
+                    GalleryQuery(visit: visit, revision: request.revision, text: "^side 1", regex: true),
+                    GalleryQuery(visit: visit, revision: request.revision, text: request.text, regex: false)
+                ] {
+                    precondition(step(GalleryHits(query: wrong), page.id) == nil)
+                }
+                var invalid = GalleryHits(query: request)
+                invalid.problem = "Incomplete"
+                precondition(step(invalid, page.id) == nil)
+                if n == 64 {
+                    precondition(step(hits, page.id) == nil)
+                } else {
+                    let next = step(hits, page.id)!
+                    precondition(next.follows(last) == (n > 1))
+                    last = next
+                    page = try session.load(.next(page))
+                }
+            }
+            precondition(orders == Array(1...UInt64(2029)))
+            precondition(channel.requests.count == 66)
+            for (i, request) in channel.requests.dropFirst(2).enumerated() {
+                let body = try JSONSerialization.jsonObject(with: request) as! Fields
+                precondition(body["query"] as? String == "" && body["limit"] as? Int == 32)
+                precondition((body["after"] as? Int ?? 0) == i * 32)
+            }
+            print("PASS search continuation order, private edits and stale admission")
+        }
+
+        // Deleting a submitted prefix returns to an unfiltered search.
+        // Do not start a scan for an empty expression.
+        for pattern in [false, true] {
+            let request = GalleryQuery(visit: visit, revision: UUID(), text: "", regex: pattern)
+            for page in [firstBatch, foreign] {
+                let command = GalleryContinuation(request, result: GalleryHits(query: request),
+                                                   tail: page, displayed: page.id)
+                precondition((command == nil) == (pattern || page.query.isEmpty))
+            }
+        }
+
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in
             let end = 32 * (n + 1)
             return try makePage(((end - 31)...end).map(item), next: end)
+        }
+        // Pass the old cursor window. The only match is on page 67.
+        // Selecting page 3 later must reacquire its now-expired cursor.
+        do {
+            var batches = long
+            for n in 66..<70 {
+                let end = 32 * (n + 1)
+                var rows = ((end - 31)...end).map(item)
+                if n == 66 { rows[0]["title"] = "Night Drive" }
+                if n < 69 { batches.append(try makePage(rows, next: end)) }
+                else { batches.append(try makePage(rows)) }
+            }
+            let budget = ListenerSearchWindow.reserved
+            precondition(budget == 10_551)
+            for fault in 0...4 {
+                var prefix = Array(batches.prefix(3))
+                var second = (33...64).map(item)
+                switch fault {
+                case 1:
+                    second[9]["title"] = "Unrelated edit"
+                    prefix[1] = try makePage(second, next: 64)
+                case 2:
+                    prefix[1] = try makePage(second, next: 64, display: String(repeating: "a", count: 64))
+                case 3: prefix[1] = batches[2]
+                default: break
+                }
+                let script = CatalogScript(handshake + batches + prefix, endAt: fault == 4 ? 74 : nil)
+                let catalog = try ListenerCatalog(channel: script)
+                var loaded = [try catalog.load(.search(query))]
+                while let page = loaded.last, page.hasNext {
+                    let remaining = 16_384 - script.requests.count
+                    func permitted(_ allowance: Int?) -> Bool {
+                        ListenerSearchWindow.permits(loaded, remaining: allowance, restart: false)
+                    }
+                    precondition(permitted(remaining) && permitted(nil) == (page.number < 66))
+                    precondition(!permitted(budget + page.number))
+                    precondition(permitted(budget + page.number + 1))
+                    loaded.append(try catalog.load(.next(page)))
+                }
+                let last = loaded.last!, earlier = loaded[2]
+                precondition(last.number == 70)
+                precondition(!ListenerSearchWindow.permits(loaded, remaining: 16_000, restart: false))
+                precondition(ListenerSearchWindow.permits(loaded, remaining: 16_000, restart: true))
+                precondition(!ListenerSearchWindow.permits(loaded, remaining: budget, restart: true))
+                fails(.stale) { _ = try catalog.revisit(earlier, from: last) }
+                fails(.stale) { _ = try catalog.revisit(earlier, from: last, afterReplaying: loaded[1...1]) }
+                precondition(script.requests.count == 72)
+                if fault == 0 {
+                    let tracks = loaded.flatMap { $0.rows.map(GalleryTrack.init) }
+                    let pattern = GalleryQuery(visit: visit, revision: UUID(), text: "ive$", regex: true)
+                    var index = GalleryIndex()
+                    let hits = index.find(pattern, in: tracks)!
+                    precondition(hits.rows.map(\.order) == [2113] && hits.suggestions == ["Night Drive"])
+                    let fresh = try catalog.revisit(earlier, from: last, afterReplaying: loaded.prefix(2))
+                    precondition(fresh.id != earlier.id && fresh.rows[0].displayOrder == 65)
+                    fails(.stale) { _ = try catalog.prepare(earlier.rows[0]) }
+                    precondition(script.active)
+                } else {
+                    fails(fault == 4 ? .retired : .changed) {
+                        _ = try catalog.revisit(earlier, from: last, afterReplaying: loaded.prefix(2))
+                    }
+                    precondition(!script.active)
+                }
+                let path = (0..<70).map { $0 * 32 }
+                try requests(script, path + (fault == 0 ? [0, 32, 64] : [0, 32]))
+            }
+            print("PASS search beyond 66, exhausted allowance, replay, stale membership and withdrawal")
         }
         let history = CatalogScript(handshake + long + Array(long.dropLast().reversed()))
         let browser = try ListenerCatalog(channel: history)
