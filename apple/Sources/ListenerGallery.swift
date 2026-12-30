@@ -172,6 +172,23 @@ enum GalleryRefill: Equatable {
             self = .limited
         }
     }
+
+    // The next step belongs to the page reply, even when the view
+    // still shows the same placeholder. Refuse a repeated, skipped or
+    // restarted page instead of chasing a cursor that did not progress.
+    @MainActor static func walk(to target: Int, current: () -> ListenerPage?,
+                                allowed: () -> Bool,
+                                load: (ListenerPage) async throws -> Void) async rethrows -> Bool {
+        var previous = 0
+        while !Task.isCancelled, let tail = current(), tail.query.isEmpty,
+              !tail.restarted, tail.number == previous + 1 {
+            let step = GalleryRefill(tail, displayed: tail.id, target: target, allowed: allowed())
+            guard step == .advance else { return true }
+            previous = tail.number
+            try await load(tail)
+        }
+        return false
+    }
 }
 
 struct GalleryIndex {
@@ -1489,7 +1506,7 @@ struct ListenerShelf: View {
     @ViewState private var lookup = GalleryLookup()
     @ViewState private var scrollAnchor: UInt64?
     @ViewState private var unfilteredAnchor: UInt64?
-    @ViewState private var restore: UInt64?
+    @ViewState private var restore: UUID?
     @ViewState private var incompleteReturn: UUID?
     @ViewState private var priorBatchCount = 0
 
@@ -1754,16 +1771,6 @@ struct ListenerShelf: View {
         if selectedGroup != nil && results.detail(selectedGroup, source: source) == nil {
             self.selectedGroup = nil
         }
-        // Restore only a display position. No rows leave the current search.
-        if let anchor = restore, query.isEmpty, let last = pages.last {
-            let step = GalleryRefill(last, displayed: player.page?.id, target: priorBatchCount,
-                                     allowed: player.phase == .results && !queryChanged && player.canContinueSearch)
-            if step == .advance {
-                refill(last, anchor: anchor)
-            } else {
-                finishRestore(anchor)
-            }
-        }
     }
 
     private func finishRestore(_ anchor: UInt64) {
@@ -1771,7 +1778,9 @@ struct ListenerShelf: View {
            tail.number < priorBatchCount, !player.canContinueSearch {
             incompleteReturn = tail.id
         }
-        if !queryChanged && tracks.contains(where: { $0.order == anchor }) { scrollAnchor = anchor }
+        if !queryChanged && player.connected && tracks.contains(where: { $0.order == anchor }) {
+            scrollAnchor = anchor
+        }
         restore = nil
     }
 
@@ -1780,19 +1789,23 @@ struct ListenerShelf: View {
         return player.pages.last?.id == incompleteReturn
     }
 
-    private func refill(_ tail: ListenerPage, anchor: UInt64) {
-        let key = source
-        Task { @MainActor in
-            guard key == source, restore == anchor, player.pages.last?.id == tail.id else { return }
-            if player.phase == .results, !queryChanged, player.page?.id == tail.id, player.canContinueSearch {
-                await player.load(.next(tail), source: key, displayed: tail.id)
-            }
-            // A changed allowance or a tap may have won before admission.
-            // Without a new page there is no change callback to finish this.
-            if key == source, restore == anchor, player.pages.last?.id == tail.id {
-                finishRestore(anchor)
-            }
+    private func refill(_ request: UUID, anchor: UInt64, source key: UUID, target: Int) async {
+        let reached = await GalleryRefill.walk(to: target) {
+            guard key == source, restore == request, player.connected, player.phase == .results,
+                  !queryChanged, let tail = player.pages.last, player.page?.id == tail.id else { return nil }
+            return tail
+        } allowed: {
+            player.canContinueSearch
+        } load: { tail in
+            await player.load(.next(tail), source: key, displayed: tail.id)
         }
+        guard key == source, restore == request else { return }
+        guard reached else {
+            restore = nil
+            return
+        }
+        if !results.current(player.pages) { rebuild() }
+        finishRestore(anchor)
     }
 
     private var queryText: Binding<String> {
@@ -1882,7 +1895,7 @@ struct ListenerShelf: View {
                     } label: { symbol("magnifyingglass") }
                         .accessibilityLabel(player.stream == nil ? "Search library" : "Search loaded music")
                         .accessibilityIdentifier("listener.search")
-                        .disabled(player.phase != .results && player.stream == nil)
+                        .disabled(restore != nil || (player.phase != .results && player.stream == nil))
                 }
             }
         }.buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 4)
@@ -1900,12 +1913,20 @@ struct ListenerShelf: View {
         focused = false
         if text.utf8.elementsEqual(query.utf8) { return }
         incompleteReturn = nil
-        restore = text.isEmpty ? unfilteredAnchor : nil
+        let anchor = text.isEmpty ? unfilteredAnchor : nil
+        let request = UUID()
+        let target = priorBatchCount
+        restore = anchor == nil ? nil : request
         scrollAnchor = nil
         selectedGroup = nil
         forward = nil
         listKey = UUID()
-        Task { await player.load(.search(text), source: key, displayed: page.id) }
+        Task { @MainActor in
+            await player.load(.search(text), source: key, displayed: page.id)
+            if let anchor {
+                await refill(request, anchor: anchor, source: key, target: target)
+            }
+        }
     }
 
     @ViewBuilder private var tabs: some View {

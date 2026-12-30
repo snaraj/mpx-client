@@ -795,7 +795,10 @@ Clear a local search after 70 batches. Sort Tracks by title and scroll
 down. Submit a new search on the server, then clear it. Check that the
 earlier position returns. Inspect the recording of the entire transition.
 Keep the heading and sort control visible. While pages arrive, show a
-single return message and keep partially sorted rows out of sight and
+single return message. Page replies drive the next request even when
+the view does not redraw. Check that the first fully visible recording
+returns with the same title, artist and album. A search button alone
+does not prove the return finished. Keep partially sorted rows out of sight and
 out of the accessibility tree. With a smaller request allowance, expect
 a partial shelf and a visible prompt to refine the search. No further
 batch may be requested once that allowance is exhausted.

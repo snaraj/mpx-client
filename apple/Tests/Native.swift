@@ -118,7 +118,7 @@ struct Native {
         }
         try await DiagnosticsTests.run()
         verifyRenderClock()
-        try ListenerCatalogTests.run()
+        try await ListenerCatalogTests.run()
         try await ListenerWorker().run {
             try ListenerReceiptTests.run()
             try ListenerBookmarkTests.run()

@@ -158,7 +158,7 @@ enum ListenerCatalogTests {
         precondition(input.resume(local: true) == nil && !input.pending)
     }
 
-    @MainActor static func run() throws {
+    @MainActor static func run() async throws {
         playerGestures()
         sourceSearch()
         func transcript(_ name: String) throws -> [Data] {
@@ -277,7 +277,7 @@ enum ListenerCatalogTests {
         fails(.retired) { _ = try session.prepare(row) }
         precondition(switching.requests.count == 3 && !switching.active)
 
-        try checkPages(handshake, page, detail)
+        try await checkPages(handshake, page, detail)
         try checkListening(caps, snapshot)
     }
 
@@ -414,7 +414,7 @@ enum ListenerCatalogTests {
         print("PASS listening projection, pinned catalog, current-page preparation and single range binding")
     }
 
-    @MainActor private static func checkPages(_ handshake: [Data], _ page: Data, _ detail: Data) throws {
+    @MainActor private static func checkPages(_ handshake: [Data], _ page: Data, _ detail: Data) async throws {
         typealias Fields = [String: Any]
         let envelope = try JSONSerialization.jsonObject(with: page) as! Fields
         let result = envelope["result"] as! Fields
@@ -1446,6 +1446,37 @@ enum ListenerCatalogTests {
                 precondition(script.requests.count == handshake.count + 1 + cutoff)
             }
             print("PASS long shelf return, reachable anchor and refused refills before and at batch 66")
+            // Drive production return without any view callbacks. A
+            // redraw-dependent walk used to stall on the waiting label.
+            for cutoff in [10, 66, 70] {
+                let script = CatalogScript(handshake + batches)
+                let session = try ListenerCatalog(channel: script)
+                var shelf = [try session.load(.search(""))]
+                let done = try await GalleryRefill.walk(to: 70) {
+                    shelf.last
+                } allowed: {
+                    shelf.count < cutoff
+                } load: { tail in
+                    await Task.yield()
+                    shelf.append(try session.load(.next(tail)))
+                }
+                precondition(done && shelf.count == cutoff)
+                precondition(script.requests.count == handshake.count + cutoff)
+                for mode in 0...2 {
+                    var count = 0
+                    let finished = await GalleryRefill.walk(to: 70) {
+                        if count == 0 { return shelf[0] }
+                        return mode == 0 ? nil : shelf[mode == 1 ? 0 : 2]
+                    } allowed: {
+                        true
+                    } load: { _ in
+                        count += 1
+                        precondition(count == 1)
+                    }
+                    precondition(!finished && count == 1)
+                }
+            }
+            print("PASS sorted return without view callbacks, repeated pages, skips and retirement")
             for fault in 0...4 {
                 var prefix = Array(batches.prefix(3))
                 var second = (33...64).map(item)
