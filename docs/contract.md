@@ -297,6 +297,66 @@ A late result from an old request cannot replace a newer one. Do not
 retry using a smaller grant. These calls cannot obtain a decision, open
 a connection or add permissions to an existing listening request.
 
+### Apple display visit
+
+An optional Apple host can use `DisplayAgreement` for a separately
+authorized visit. The supplied player does not enroll a display operator
+or connect to a display service. Its listening permission does not grant
+a display visit.
+
+1. Before reading a reply, obtain the approved plan independently. It
+   must identify the exact library, publication, generation, display
+   mode, device, server, operator, policy and ordered table. Authenticate
+   both endpoints, verify the channel binding, enforce challenge
+   freshness and start the lifetime clock at attachment. Keep the
+   listening connection separate.
+2. Create one agreement per attachment. Pass the binding, device and
+   operator proofs and received table to `consume` once. A missing
+   decision or mismatch ends the attempt. Never create a replacement
+   plan from the reply or retry with another mode.
+3. For an edition, call `resolve` with the independently approved roster
+   and matching page witnesses before opening. Bind `open` to the current
+   source, page and ordered selection. Supply synchronous cancellation.
+4. Present a complete set through `presentOrdinary` or `presentEdition`.
+   Check that the authenticated attachment remains current through the
+   final callback. Call `retire` immediately on withdrawal, channel loss
+   or replacement. Discard delayed replies. A superseded visit cannot
+   remove a later visit's previews.
+
+The host remains responsible for trusted enrollment, live eligibility,
+independent approvals, clock checks and transport cancellation.
+The generated tests do not establish any of those permissions.
+
+#### Separate picture visits
+
+A trusted host can instead use a single approved picture per attachment.
+Keep each visit independent. The player supports up to 16 live picture
+slots. A single recording grant never supplies a shared album front.
+
+1. Verify enrollment, the device's explicit consent, the complete signed
+   disclosure policy and the current listening publication independently.
+   Supply the approved static table to `projectedSelection`. Use its one
+   current row only while it remains eligible.
+2. Initialize `DisplayAgreement(projected:authenticated:anchor:started:)`
+   with the separate display identity, an approved single-picture table
+   and its 32-byte policy commitment. Call `deviceRequest` once. Verify
+   freshness before signing only the exact returned bytes. Reject a
+   challenge reused on any attachment.
+3. Check the separate signed scope and call `scopeProof` with the exact
+   enrollment digest, edition bytes, listening publication and generation.
+   Require both roles and the exact final table through `consume`.
+4. Call `resolveProjected` with those same edition bytes. An empty roster
+   permits only the recording. A shared cover requires an independently
+   approved front and complete ordered roster of 1–4,096 distinct tracks
+   with exact versions. The approved row must be visible. Every recording
+   in the tile must belong to the roster. A roster confers no individual
+   rights on other recordings.
+5. Call `open` with a synchronous, side-effect-free `live` check that
+   immediately reports any loss of eligibility. Feed the exact reply to
+   `presentOrdinary`. Cancel the transport and retire on any failure,
+   withdrawal, suspension or loss. The host must enforce the enrollment
+   expiry even when it precedes the end of the visit.
+
 ## Listener v1 development contract
 
 The [session controller](../src/listener.rs) works on typed replies. The

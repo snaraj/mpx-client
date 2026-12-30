@@ -835,7 +835,11 @@ final class ShelfAttachment {
                 retire(request)
             }
         }
-        guard player.previews === self, player.displaySource == request.source,
+        // An independent picture slot owns exactly one live row. A store
+        // belonging to another player, row, or older request cannot publish.
+        let scoped = request.rows.count == 1 &&
+            player.projectedVisits[request.rows[0]]?.owns(self, request: request) == true
+        guard player.previews === self || scoped, player.displaySource == request.source,
               let page = player.pages.first(where: { $0.id == request.page }),
               approved.count == request.rows.count, handoffs.count == approved.count,
               deadline > .now, deadline <= .now + .seconds(300), current(),
@@ -871,5 +875,714 @@ final class ShelfAttachment {
         published = candidate
         accepted = true
         return true
+    }
+}
+
+// Used only by a separately provisioned host. Never created by listening.
+@MainActor
+final class LibraryDisplayVisit {
+    struct Selection: Equatable {
+        let source: UUID
+        let page: UUID
+        let rows: [UUID]
+    }
+
+    // The independently admitted, authenticated publication and channel.
+    // No fields may be read from a response to construct this binding.
+    struct Binding: Equatable {
+        let library, publication, generation: String
+    }
+
+    fileprivate struct Projection {
+        let selection: Selection
+        let generation: String
+        let members: [String: String]
+    }
+    private var projection: Projection?
+    private var live: (@MainActor () -> Bool)?
+    private var local: ShelfAttachment?
+
+    fileprivate func owns(_ store: ShelfAttachment, request: ShelfAttachment.Request) -> Bool {
+        eligible && local === store && self.request == request
+    }
+    private weak var player: ListenerPlayer?
+    private let request: ShelfAttachment.Request
+    private let interest: Selection
+    private let binding: Binding
+    private let cutoff: ContinuousClock.Instant
+    private var cancel: (@MainActor () -> Void)?
+    private var timer: Task<Void, Never>?
+    private var started = false
+
+    private init(player: ListenerPlayer, request: ShelfAttachment.Request, interest: Selection,
+                 binding: Binding, cutoff: ContinuousClock.Instant,
+                 cancel: @escaping @MainActor () -> Void) {
+        self.player = player
+        self.request = request
+        self.interest = interest
+        self.binding = binding
+        self.cutoff = cutoff
+        self.cancel = cancel
+    }
+
+    // The caller owns an authenticated stream and must supply a synchronous
+    // nonblocking cancellation. Stale work cannot replace an active request.
+    fileprivate static func open(player: ListenerPlayer, selection: Selection, binding: Binding,
+                     deadline: ContinuousClock.Instant, projection: Projection?,
+                     live: (@MainActor () -> Bool)?,
+                     cancel: @escaping @MainActor () -> Void) -> LibraryDisplayVisit? {
+        let now = ContinuousClock.now
+        guard player.displaySource == selection.source,
+              player.pages.contains(where: { $0.id == selection.page }) else {
+            cancel()
+            return nil
+        }
+        func validDigest(_ s: String) -> Bool {
+            s.utf8.prefix(65).count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        }
+        guard deadline > now, deadline <= now + .seconds(300),
+              !binding.library.isEmpty, validDigest(binding.publication), validDigest(binding.generation),
+              player.matchesDisplay(selection, binding: binding),
+              let incoming = player.pages.first(where: { $0.id == selection.page }),
+              incoming.playlistScope != nil, (1...16).contains(selection.rows.count),
+              Set(selection.rows).count == selection.rows.count,
+              Set(selection.rows).isSubset(of: incoming.rows.map(\.id)) else {
+            cancel()
+            return nil
+        }
+        let store: ShelfAttachment
+        if let projection {
+            guard live?() == true, projection.selection == selection, selection.rows.count == 1,
+                  projection.generation == binding.generation,
+                  player.projectedVisits.count < 16, player.projectedVisits[selection.rows[0]] == nil
+            else { cancel(); return nil }
+            store = ShelfAttachment()
+        } else {
+            player.displayVisit?.close()
+            guard player.displayVisit == nil else { cancel(); return nil }
+            store = player.previews
+        }
+        guard deadline > .now, player.matchesDisplay(selection, binding: binding),
+              let request = store.prepare(source: selection.source, page: incoming, rows: selection.rows) else {
+            cancel()
+            return nil
+        }
+        let visit = LibraryDisplayVisit(player: player, request: request, interest: selection,
+                                         binding: binding, cutoff: deadline, cancel: cancel)
+        if let projection {
+            visit.live = live
+            visit.projection = projection
+            visit.local = store
+            player.projectedVisits[selection.rows[0]] = visit
+        } else {
+            player.displayVisit = visit
+        }
+        visit.timer = Task { @MainActor [weak visit] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            visit?.close()
+        }
+        return visit
+    }
+
+    private var eligible: Bool {
+        guard cancel != nil, projection == nil || live?() == true, let player,
+              (projection == nil ? player.displayVisit : player.projectedVisits[interest.rows[0]]) === self,
+              ContinuousClock.now < cutoff else { return false }
+        return player.matchesDisplay(interest, binding: binding)
+    }
+
+    func projectedEntry(_ row: GalleryTrack) -> ShelfDisplay.Entry? {
+        guard eligible, projection != nil else { return nil }
+        return local?.display?.entry(for: row, source: interest.source)
+    }
+
+    // The authenticated edition can be larger than the current browse
+    // window. Every visible recording must belong to that exact roster.
+    func projectedCover(_ tracks: [GalleryTrack]) -> ShelfDisplay.Cover? {
+        guard let projection, !projection.members.isEmpty,
+              (1...projection.members.count).contains(tracks.count),
+              let selected = tracks.first(where: { $0.id == interest.rows[0] }),
+              Set(tracks.map(\.id)).count == tracks.count,
+              tracks.allSatisfy({ $0.key.belongs(to: projection.members) }) else { return nil }
+        return projectedEntry(selected)?.cover
+    }
+
+    func checkPublication() {
+        if !eligible { close() }
+    }
+
+    func close() {
+        guard let end = cancel else { return }
+        cancel = nil
+        live = nil
+        timer?.cancel()
+        timer = nil
+        if let player, projection != nil, player.projectedVisits[interest.rows[0]] === self {
+            player.projectedVisits.removeValue(forKey: interest.rows[0])
+            local?.retire(request)
+            local = nil
+        } else if let player, player.displayVisit === self {
+            player.displayVisit = nil
+            player.previews.retire(request)
+        }
+        end()
+    }
+
+    // This handoff is an internal boundary of the authenticated host. A
+    // table from the network cannot approve itself. Check the externally
+    // pinned complete table and the two proofs before invoking deliver.
+    func deliver(binding approved: Binding,
+                 album: (ShelfAttachment.Request) -> ShelfAttachment.LabelAlbumDecision,
+                 packets: [Data], current: () -> Bool) -> Bool {
+        guard !started else { close(); return false }
+        started = true
+        var committed = false
+        defer { if !committed { close() } }
+        guard let player, eligible, approved == binding,
+              approved.library.utf8.elementsEqual(binding.library.utf8),
+              current(), eligible else { return false }
+        let decision = album(request)
+        guard eligible, decision.labels.request == request else { return false }
+        committed = player.previews.commitLabelAlbum(
+            decision, player: player, packets: packets, until: cutoff,
+            current: { self.eligible && current() && self.eligible })
+        return committed
+    }
+    // The caller supplies its own validated, immutable policy. No transport
+    // field authorizes a row, a change of mode or a group.
+    struct Ordinary {
+        struct Row {
+            let track, version: String
+            let mask: UInt16
+            let documentHash, pixelHash: Data
+        }
+        let challenge: Data
+        let picturesOnly: Bool
+        let rows: [Row]
+    }
+
+    func deliver(binding approved: Binding, ordinary plan: Ordinary, packets: [Data],
+                 current: () -> Bool) -> Bool {
+        guard !started else { close(); return false }
+        started = true
+        var committed = false
+        defer { if !committed { close() } }
+        guard let player, eligible, approved == binding,
+              approved.library.utf8.elementsEqual(binding.library.utf8),
+              current(), eligible, packets.count == interest.rows.count,
+              plan.rows.count == packets.count, plan.challenge.count == 32,
+              plan.challenge.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return false }
+        var approvedRows: [ShelfAttachment.Approval] = []
+        var content: [ShelfAttachment.Handoff] = []
+        var groups: [ShelfDisplay.Album] = []
+        for (i, rule) in plan.rows.enumerated() {
+            let frame = packets[i]
+            guard (49...81968).contains(frame.count), rule.documentHash.count == 32,
+                  rule.pixelHash.count == 32, !plan.picturesOnly || rule.mask == 0 else { return false }
+            let data = Data(frame)
+            func field(_ pos: Int) -> Int { Int(data[pos]) * 256 + Int(data[pos + 1]) }
+            let doc = field(10), size = field(12)
+            guard data.prefix(8) == Data([77, 80, 88, 68, 1, 1, UInt8(i), UInt8(packets.count)]),
+                  field(8) == Int(rule.mask), field(14) == 0,
+                  data[16..<48].elementsEqual(plan.challenge),
+                  (1...32768).contains(doc), (0...49152).contains(size),
+                  size > 0 || (!plan.picturesOnly && rule.mask == 0),
+                  size % 3 == 0, data.count == 48 + doc + size else { return false }
+            let document = Data(data[48..<(48 + doc)])
+            let pixels = Data(data.suffix(size))
+            guard Data(SHA256.hash(data: document)) == rule.documentHash,
+                  Data(SHA256.hash(data: pixels)) == rule.pixelHash else { return false }
+            if rule.mask != 0 { groups.append(.init(members: rule.mask, representative: i)) }
+            approvedRows.append(.init(track: rule.track, version: rule.version, picturesOnly: plan.picturesOnly, fields: nil))
+            content.append(.init(request: request, slot: i, document: document, pixels: pixels, extra: nil))
+        }
+        guard eligible else { return false }
+        guard projection == nil || (plan.picturesOnly && approvedRows.count == 1 && groups.isEmpty) else { return false }
+        committed = (local ?? player.previews).commit(request, player: player, approved: approvedRows,
+            handoffs: content, albums: groups, until: cutoff,
+            current: { self.eligible && current() && self.eligible })
+        return committed
+    }
+}
+
+// One per admitted display stream. The host owns enrollment and freshness.
+// Never source a plan, pin or channel property from the incoming messages.
+@MainActor final class DisplayAgreement {
+    enum Mode { case full, pictures, album }
+    struct Plan {
+        let mode: Mode
+        let library, publication, generation: String
+        let serverLeaf, deviceLeaf: Data
+        let server, device, approver: P256.Signing.PublicKey
+        let policy, template: Data
+    }
+    struct Channel {
+        let serverLeaf, deviceLeaf: Data
+        let server, device: P256.Signing.PublicKey
+        let exporterHash: Data
+    }
+
+    // Enrollment, consent, channel authentication, challenge replay protection
+    // and the live publication witness belong to the host. The device never
+    // receives the publisher's private source statement.
+    private var projectedOnly = false
+    private var pendingProof: (binding: Data, exact: Data, time: ListenerLifetime)?
+    private var scope: (editionHash: Data, generation: String)?
+    private var projection: LibraryDisplayVisit.Projection?
+
+    convenience init(projected: Plan, authenticated: Channel, anchor: Date,
+                     started: ContinuousClock.Instant) {
+        self.init(plan: projected, authenticated: authenticated, anchor: anchor, started: started)
+        projectedOnly = true
+    }
+
+    private static func hex(_ bytes: Data, _ count: Int) -> Bool {
+        bytes.count == count && bytes.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private static func single(_ input: Data) -> (track: String, version: String)? {
+        guard input.count == 300 else { return nil }
+        let t = Data(input)
+        guard t.prefix(8) == Data([77, 80, 88, 84, 1, 1, 0, 0]),
+              t[136..<140].elementsEqual([0, 2, 0, 0]),
+              hex(t[140..<172], 32), hex(t[172..<236], 64) else { return nil }
+        return (String(decoding: t[140..<172], as: UTF8.self), String(decoding: t[172..<236], as: UTF8.self))
+    }
+
+    static func projectedSelection(player: ListenerPlayer, listeningGeneration: String,
+                                   template: Data) -> LibraryDisplayVisit.Selection? {
+        guard let key = single(template), let source = player.displaySource,
+              hex(Data(listeningGeneration.utf8), 64) else { return nil }
+        var found: LibraryDisplayVisit.Selection?
+        for page in player.pages where page.matchesDisplayGeneration(listeningGeneration) {
+            for row in page.rows where row.playlistKey.matches(track: key.track, version: key.version) {
+                guard found == nil else { return nil }
+                found = .init(source: source, page: page.id, rows: [row.id])
+            }
+        }
+        return found
+    }
+
+    func deviceRequest(binding input: Data, policyDigest: Data) -> Data? {
+        var ok = false
+        defer { if !ok { retire() } }
+        let p = expected
+        guard projectedOnly, !spent, !retired, pendingProof == nil,
+              p.mode == .pictures, Self.single(p.template) != nil,
+              input.count == 180, policyDigest.count == 32, p.policy.count == 32,
+              Self.hex(Data(p.publication.utf8), 64), Self.hex(Data(p.generation.utf8), 64),
+              (1...64).contains(p.library.utf8.count),
+              p.library.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) ||
+                  (48...57).contains($0) || $0 == 45 }),
+              channel.serverLeaf.count == 32, channel.deviceLeaf.count == 32,
+              channel.exporterHash.count == 32, channel.serverLeaf != channel.deviceLeaf,
+              channel.serverLeaf == p.serverLeaf, channel.deviceLeaf == p.deviceLeaf,
+              channel.server.x963Representation == p.server.x963Representation,
+              channel.device.x963Representation == p.device.x963Representation,
+              Set([p.server, p.device, p.approver].map { $0.x963Representation }).count == 3 else { return nil }
+        var exact = Data(p.template)
+        var prefix = Data(exact.prefix(8))
+        for s in [p.publication, p.generation, p.library] { prefix.append(Self.digest(Data(s.utf8))) }
+        prefix.append(p.policy)
+        guard exact.starts(with: prefix) else { return nil }
+        exact.replaceSubrange(104..<136, with: policyDigest)
+        let b = Data(input)
+        func word(_ i: Int) -> UInt64 { b[i..<(i+8)].reduce(0) { ($0 << 8) | UInt64($1) } }
+        let issued = word(36), expires = word(44)
+        guard b.starts(with: Data("MPXB".utf8)), Self.hex(b[4..<36], 32),
+              b[52..<84].elementsEqual(p.serverLeaf), b[84..<116].elementsEqual(p.deviceLeaf),
+              b[116..<148].elementsEqual(Self.digest(exact)), b[148..<180].elementsEqual(channel.exporterHash),
+              issued < expires, expires - issued <= 90,
+              let time = ListenerLifetime(issued: issued, expires: expires, anchor: anchor, start: started)
+        else { return nil }
+        previous = Date()
+        guard previous >= anchor, time.valid(time.end, wall: previous) else { return nil }
+        pendingProof = (b, exact, time)
+        ok = true
+        return Data("MPX/display/device/1\0".utf8) + b
+    }
+
+    func scopeProof(_ proof: Data, enrollmentHash: Data, edition: Data, listeningPublication: String,
+                    listeningGeneration: String) -> Bool {
+        let wall = Date()
+        guard !retired, !spent, scope == nil, let pending = pendingProof,
+              wall >= previous, pending.time.valid(pending.time.end, wall: wall),
+              enrollmentHash.count == 32, edition.count <= 8 + 4096 * 96,
+              Self.hex(Data(listeningPublication.utf8), 64), Self.hex(Data(listeningGeneration.utf8), 64)
+        else { retire(); return false }
+        var body = pending.binding
+        body.append(enrollmentHash)
+        body.append(Self.digest(expected.template))
+        body.append(Self.digest(edition))
+        body.append(Data(listeningPublication.utf8))
+        body.append(Data(listeningGeneration.utf8))
+        guard Self.valid(proof, "scope", expected.approver, body) else { retire(); return false }
+        previous = wall
+        scope = (Self.digest(edition), listeningGeneration)
+        return true
+    }
+
+    func resolveProjected(player: ListenerPlayer, selection: LibraryDisplayVisit.Selection,
+                          listeningGeneration: String, edition: Data) -> Bool {
+        var ok = false
+        defer { if !ok { retire() } }
+        guard projectedOnly, !claimed, projection == nil, current(), let scope,
+              scope.generation == listeningGeneration, edition.count <= 8 + 4096 * 96,
+              scope.editionHash == Self.digest(edition),
+              Self.projectedSelection(player: player, listeningGeneration: listeningGeneration,
+                                      template: expected.template) == selection,
+              let key = Self.single(expected.template) else { return false }
+        var members: [String: String] = [:]
+        if !edition.isEmpty {
+            let e = Data(edition)
+            guard e.count >= 8, e.prefix(6).elementsEqual([77, 80, 88, 69, 1, 0]) else { return false }
+            let n = Int(e[6]) * 256 + Int(e[7])
+            guard (1...4096).contains(n), e.count == 8 + n * 96 else { return false }
+            for i in 0..<n {
+                let p = 8 + i * 96
+                let id = e[p..<(p+32)], version = e[(p+32)..<(p+96)]
+                guard Self.hex(id, 32), Self.hex(version, 64),
+                      members.updateValue(String(decoding: version, as: UTF8.self),
+                                          forKey: String(decoding: id, as: UTF8.self)) == nil else { return false }
+            }
+            guard members[key.track] == key.version else { return false }
+        }
+        projection = .init(selection: selection, generation: listeningGeneration, members: members)
+        ok = true
+        return true
+    }
+
+    private static func digest(_ input: Data) -> Data { Data(SHA256.hash(data: input)) }
+    private static func valid(_ signature: Data, _ role: String, _ key: P256.Signing.PublicKey,
+                              _ binding: Data) -> Bool {
+        guard (8...72).contains(signature.count),
+              let proof = try? P256.Signing.ECDSASignature(derRepresentation: signature),
+              proof.derRepresentation == signature else { return false }
+        return key.isValidSignature(proof, for: Data(("MPX/display/" + role + "/1\0").utf8) + binding)
+    }
+    private let started: ContinuousClock.Instant
+    private let anchor: Date
+    private var previous: Date
+    private let expected: Plan
+    private let channel: Channel
+    private var spent = false
+    private var retired = false
+    private var lifetime: ListenerLifetime?
+    private(set) var challenge: Data?
+    private(set) var table: Data?
+
+    init(plan: Plan, authenticated: Channel, anchor: Date, started: ContinuousClock.Instant) {
+        self.started = started
+        self.anchor = anchor
+        previous = anchor
+        expected = plan
+        channel = authenticated
+    }
+
+    // The player holds the agreement via the synchronous cancellation.
+    // The agreement must never extend the life of the player or its visit.
+    private weak var linked: LibraryDisplayVisit?
+    private var claimed = false
+
+    func open(player: ListenerPlayer, selection: LibraryDisplayVisit.Selection,
+              live: (@MainActor () -> Bool)? = nil,
+              cancel: @escaping @MainActor () -> Void) -> LibraryDisplayVisit? {
+        guard !claimed else { retire(); cancel(); return nil }
+        claimed = true
+        guard current(), let table, let lifetime,
+              (!projectedOnly || (projection?.selection == selection && live?() == true)),
+              (expected.mode == .album) == (resolution != nil),
+              resolution?.edition.members.allSatisfy({ member in
+                  player.pages.contains(where: { $0.id == member.page.id })
+              }) ?? true,
+              let page = player.pages.first(where: { $0.id == selection.page }),
+              selection.rows.count == Int(table[5]) else {
+            retire()
+            cancel()
+            return nil
+        }
+        let step = expected.mode == .album ? 196 : 164
+        for (slot, id) in selection.rows.enumerated() {
+            let start = 140 + slot * step
+            let track = table[start..<(start + 32)]
+            let version = table[(start + 32)..<(start + 96)]
+            guard let row = page.rows.first(where: { $0.id == id }),
+                  let key = String(data: track, encoding: .ascii),
+                  let stamp = String(data: version, encoding: .ascii),
+                  row.playlistKey.matches(track: key, version: stamp) else {
+                retire()
+                cancel()
+                return nil
+            }
+        }
+        let binding = LibraryDisplayVisit.Binding(library: expected.library, publication: expected.publication,
+                                                  generation: projection?.generation ?? expected.generation)
+        guard let visit = LibraryDisplayVisit.open(player: player, selection: selection,
+                                                   binding: binding, deadline: lifetime.end, projection: projection, live: live,
+                                                   cancel: { [self] in retire(); cancel() }) else { return nil }
+        linked = visit
+        // Closing the prior player interest can synchronously revoke us.
+        guard current() else { visit.close(); return nil }
+        return visit
+    }
+
+    // The host supplies this typed approval independently. No value here
+    // is obtained by decoding a display packet or selecting a recording.
+    struct EditionPlan: Codable {
+        struct Member: Codable {
+            let track, version, cover, origin: String
+        }
+        struct Row: Codable {
+            struct Picture: Codable {
+                let source, origin, revision, format: String
+                let width, height, bytes: Int
+            }
+            let slot: Int
+            let track, version: String
+            var nativeKeys: [String]
+            let art: Picture
+        }
+        let library, publication, generation, profile: String
+        var members: [Member]
+        var rows: [Row]
+        var nominee: Int
+        var release: String
+    }
+
+    struct Witness {
+        let page, row: UUID
+    }
+
+    private struct ResolvedEdition {
+        let plan: EditionPlan
+        let edition: ShelfDisplay.Edition
+        let rows: [ShelfAttachment.LabelDecision.Row]
+    }
+    private var resolution: ResolvedEdition?
+
+    func resolve(_ plan: EditionPlan, profile: String, witnesses: [Witness],
+                 player: ListenerPlayer) -> Bool {
+        var accepted = false
+        defer { if !accepted { retire() } }
+        guard !claimed, resolution == nil, expected.mode == .album,
+              current(), let table, !profile.isEmpty, plan.profile.utf8.elementsEqual(profile.utf8),
+              plan.library.utf8.elementsEqual(expected.library.utf8),
+              plan.publication == expected.publication, plan.generation == expected.generation,
+              (2...4096).contains(plan.members.count), plan.members.count == witnesses.count,
+              plan.rows.count == Int(table[5]), plan.rows.indices.contains(plan.nominee),
+              plan.nominee == Int(table[7]) else { return false }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard (try? encoder.encode(plan)) == expected.policy else { return false }
+
+        var pages: [UUID: ListenerPage] = [:]
+        for page in player.pages where page.matchesDisplayGeneration(plan.generation) {
+            pages[page.id] = page
+        }
+        var members: [ShelfDisplay.Edition.Member] = []
+        var tracks = Set<String>()
+        let front = plan.rows[plan.nominee].art
+        for (rule, witness) in zip(plan.members, witnesses) {
+            guard let page = pages[witness.page],
+                  let row = page.rows.first(where: { $0.id == witness.row }),
+                  row.playlistKey.matches(track: rule.track, version: rule.version),
+                  tracks.insert(rule.track).inserted,
+                  rule.cover == front.source && rule.origin == front.origin ||
+                  rule.cover.isEmpty && rule.origin.isEmpty else { return false }
+            members.append(.init(track: rule.track, version: rule.version, page: page, row: row.id))
+        }
+        var rules: [ShelfAttachment.LabelDecision.Row] = []
+        for (slot, row) in plan.rows.enumerated() {
+            let offset = 136 + slot * 196
+            let count = Int(table[offset + 2]) << 8 | Int(table[offset + 3])
+            guard slot == row.slot, count == members.count,
+                  row.art.format == "rgb8-srgb", row.art.source == front.source,
+                  row.art.origin == front.origin, row.art.revision == front.revision,
+                  row.art.width == front.width, row.art.height == front.height,
+                  (1...128).contains(row.art.width), (1...128).contains(row.art.height),
+                  row.art.bytes == 3 * row.art.width * row.art.height,
+                  !row.nativeKeys.isEmpty, row.nativeKeys.count <= 23,
+                  table[(offset+4)..<(offset+36)].elementsEqual(row.track.utf8),
+                  table[(offset+36)..<(offset+100)].elementsEqual(row.version.utf8),
+                  table[(offset+132)..<(offset+164)].map({ String(format:"%02x", $0) }).joined() == row.art.revision,
+                  plan.members.contains(where: { $0.track == row.track && $0.version == row.version &&
+                      $0.cover == front.source && $0.origin == front.origin }) else { return false }
+            rules.append(.init(track: row.track, version: row.version, fields: row.nativeKeys,
+                               documentHash: Data(table[(offset+100)..<(offset+132)]),
+                               pixelHash: Data(table[(offset+132)..<(offset+164)]),
+                               labelHash: Data(table[(offset+164)..<(offset+196)])))
+        }
+        let edition = ShelfDisplay.Edition(members: members, representative: plan.nominee)
+        guard current() else { return false }
+        resolution = ResolvedEdition(plan: plan, edition: edition, rows: rules)
+        accepted = true
+        return true
+    }
+
+    func presentEdition(_ packets: [Data], current: () -> Bool) -> Bool {
+        var accepted = false
+        defer { if !accepted { retire() } }
+        guard expected.mode == .album, let visit = linked, self.current(),
+              let resolution, let challenge else { return false }
+        let plan = resolution.plan
+        let front = plan.rows[plan.nominee].art
+        let source = LibraryDisplayVisit.Binding(library: expected.library, publication: expected.publication,
+                                                 generation: projection?.generation ?? expected.generation)
+        accepted = visit.deliver(binding: source, album: { request in
+            let labels = ShelfAttachment.LabelDecision(request: request, challenge: challenge, rows: resolution.rows)
+            return .init(labels: labels, release: plan.release, source: front.source, origin: front.origin,
+                         edition: resolution.edition)
+        }, packets: packets, current: { current() && self.current() && self.linked === visit })
+        return accepted
+    }
+
+    // Use the exact signed table retained at admission. The attachment
+    // supplies framed bytes, never a second set of approved row hashes.
+    func presentOrdinary(_ frames: [Data], current: () -> Bool) -> Bool {
+        var committed = false
+        defer { if !committed { retire() } }
+        guard expected.mode != .album, let visit = linked,
+              self.current(), let table, let challenge, frames.count == Int(table[5]) else { return false }
+        let pictures = expected.mode == .pictures
+        var rows: [LibraryDisplayVisit.Ordinary.Row] = []
+        for i in frames.indices {
+            let offset = 136 + i * 164
+            let mask = UInt16(table[offset + 2]) << 8 | UInt16(table[offset + 3])
+            guard (!pictures || mask == 0),
+                  let track = String(data: table[(offset + 4)..<(offset + 36)], encoding: .ascii),
+                  let version = String(data: table[(offset + 36)..<(offset + 100)], encoding: .ascii)
+            else { return false }
+            rows.append(.init(track: track, version: version, mask: mask,
+                              documentHash: Data(table[(offset + 100)..<(offset + 132)]),
+                              pixelHash: Data(table[(offset + 132)..<(offset + 164)])))
+        }
+        let binding = LibraryDisplayVisit.Binding(library: expected.library, publication: expected.publication,
+                                                  generation: projection?.generation ?? expected.generation)
+        let plan = LibraryDisplayVisit.Ordinary(challenge: challenge, picturesOnly: pictures, rows: rows)
+        committed = visit.deliver(binding: binding, ordinary: plan, packets: frames,
+                                  current: { current() && self.current() && self.linked === visit })
+        return committed
+    }
+
+    func retire() {
+        resolution = nil
+        pendingProof = nil
+        scope = nil
+        projection = nil
+        retired = true
+        challenge = nil
+        table = nil
+        lifetime = nil
+        let prior = linked
+        linked = nil
+        prior?.close()
+    }
+
+    func current(wall: Date = Date(), now: ContinuousClock.Instant = .now) -> Bool {
+        guard !retired, wall >= previous, let lifetime,
+              lifetime.valid(lifetime.end, wall: wall, now: now) else { retire(); return false }
+        previous = wall
+        return true
+    }
+
+    // Called once after the host has checked an independently approved
+    // challenge and the device has responded over the same attachment.
+    func consume(binding message: Data, deviceProof: Data, operatorProof: Data,
+                 received: Data) -> ContinuousClock.Instant? {
+        guard !spent, !retired else { retire(); return nil }
+        spent = true
+        var accepted = false
+        defer { if !accepted { retire() } }
+        if projectedOnly {
+            guard let pending = pendingProof, scope != nil,
+                  message == pending.binding, received == pending.exact,
+                  Self.valid(deviceProof, "device", expected.device, message),
+                  Self.valid(operatorProof, "operator", expected.approver, message) else { return nil }
+            pendingProof = nil
+            lifetime = pending.time
+            guard current() else { return nil }
+            challenge = Data(pending.binding[4..<36])
+            table = pending.exact
+            accepted = true
+            return pending.time.end
+        }
+        let plan = expected
+        guard message.count == 180, received.count == plan.template.count,
+              (1...1048576).contains(plan.policy.count), (136...3272).contains(plan.template.count),
+              channel.serverLeaf.count == 32, channel.deviceLeaf.count == 32,
+              channel.exporterHash.count == 32, channel.serverLeaf != channel.deviceLeaf,
+              channel.serverLeaf == plan.serverLeaf, channel.deviceLeaf == plan.deviceLeaf,
+              channel.server.x963Representation == plan.server.x963Representation,
+              channel.device.x963Representation == plan.device.x963Representation else { return nil }
+        let roles = [plan.server, plan.device, plan.approver].map { Self.digest($0.derRepresentation) }
+        guard Set(roles).count == 3 else { return nil }
+        let binding = Data(message)
+        let nonce = Data(binding[4..<36])
+        guard nonce.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        func word(_ start: Int) -> UInt64 {
+            binding[start..<(start+8)].reduce(0) { ($0 << 8) | UInt64($1) }
+        }
+        guard let time = ListenerLifetime(issued: word(36), expires: word(44), anchor: anchor,
+                                          start: started) else { return nil }
+        let album = plan.mode == .album
+        let template = Data(plan.template)
+        let count = Int(template[5])
+        let width = album ? 196 : 164
+        guard (1...16).contains(count), template.count == 136 + width * count,
+              !plan.library.isEmpty, !plan.publication.isEmpty, !plan.generation.isEmpty else { return nil }
+        var prefix = Data("MPXT".utf8)
+        let nomination = template[7]
+        guard album ? Int(nomination) < count : nomination == 0 else { return nil }
+        prefix.append(contentsOf: [album ? 2 : 1, UInt8(count), album ? 1 : 0, nomination])
+        for value in [plan.publication, plan.generation, plan.library] {
+            prefix.append(Self.digest(Data(value.utf8)))
+        }
+        let policy = Data(plan.policy)
+        prefix.append(Self.digest(policy))
+        guard template.starts(with: prefix) else { return nil }
+        let kind: UInt8 = album ? 4 : (plan.mode == .full ? 1 : 2)
+        var tracks = Set<Data>()
+        for i in 0..<count {
+            let offset = 136 + width * i
+            guard template[offset] == UInt8(i), template[offset+1] == kind,
+                  tracks.insert(Data(template[(offset+4)..<(offset+36)])).inserted else { return nil }
+        }
+        var leaves = Data(binding[36..<52])
+        leaves.append(channel.serverLeaf)
+        leaves.append(channel.deviceLeaf)
+        var bound: Data
+        if album {
+            bound = Data("MPX/display/album/2\0".utf8)
+            bound.append(nonce)
+            bound.append(leaves)
+            bound.append(channel.exporterHash)
+            for role in roles { bound.append(role) }
+            bound.append(policy)
+        } else {
+            let domain = Data("MPX/display/origin/1\0".utf8)
+            guard policy.count > 197, policy.starts(with: domain) else { return nil }
+            bound = domain
+            bound.append(nonce)
+            bound.append(leaves)
+            bound.append(roles[2])
+            bound.append(channel.exporterHash)
+            bound.append(policy.dropFirst(197))
+        }
+        var exact = template
+        exact.replaceSubrange(104..<136, with: Self.digest(bound))
+        var local = Data("MPXB".utf8)
+        local.append(nonce)
+        local.append(leaves)
+        local.append(Self.digest(exact))
+        local.append(channel.exporterHash)
+        guard binding == local, received == exact,
+              Self.valid(deviceProof, "device", plan.device, local),
+              Self.valid(operatorProof, "operator", plan.approver, local) else { return nil }
+        lifetime = time
+        guard current() else { return nil }
+        challenge = nonce
+        table = exact
+        accepted = true
+        return time.end
     }
 }

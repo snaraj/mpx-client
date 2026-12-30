@@ -83,6 +83,10 @@ a permanent copy or edit the server queue.
 separate display visit. A listening connection supplies no album previews
 or additional credits.
 
+The [Apple display host](docs/contract.md#apple-display-visit) can
+withdraw a picture without clearing other independent visits. A recording
+picture alone cannot authorize a shared album cover.
+
 [Protocol evidence](docs/contract.md) covers 55 alpha.6 exchanges,
 50 development listener exchanges and 25 alpha.7 playlist observations.
 These are offline fixtures. [Device acceptance](https://github.com/snaraj/mpx-client/issues/1)

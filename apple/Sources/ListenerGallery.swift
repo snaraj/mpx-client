@@ -439,16 +439,21 @@ private struct Sleeve: View {
     // Draw the signature at display resolution, never into a cached tile.
     static func sign(_ signature: GraphicsContext, size: CGSize) {
         guard size.width >= 88 else { return }
-        let fontSize = min(27, max(15, 3840 / size.width))
+        let fontSize = min(36, max(12, 3520 / size.width))
         let mark = Text(verbatim: "MPX illustration")
             .font(.system(size: fontSize, weight: .semibold))
             .foregroundColor(.white)
         let text = signature.resolve(mark)
-        let size = text.measure(in: CGSize(width: 296, height: 66))
-        let plate = CGRect(x: 0, y: 320 - size.height - 16,
-                           width: size.width + 26, height: size.height + 16)
-        signature.fill(Path(plate), with: .color(midnight.opacity(0.88)))
-        signature.draw(text, at: CGPoint(x: 13, y: 312), anchor: .bottomLeading)
+        let rise = text.measure(in: CGSize(width: 290, height: 80)).height + 12
+        let shade = Gradient(stops: [
+            .init(color: midnight.opacity(0.86), location: 0),
+            .init(color: midnight.opacity(0.75), location: 0.42),
+            .init(color: midnight.opacity(0), location: 1),
+        ])
+        signature.fill(Path(CGRect(x: 0, y: 320 - rise * 2.5, width: 320, height: rise * 2.5)),
+                       with: .linearGradient(shade, startPoint: CGPoint(x: 0, y: 320),
+                                             endPoint: CGPoint(x: 0, y: 320 - rise * 2.5)))
+        signature.draw(text, at: CGPoint(x: 15, y: 309), anchor: .bottomLeading)
     }
 
     private static let stocks: [[UInt32]] = [
@@ -466,6 +471,11 @@ private struct Sleeve: View {
             }
             let frame = CGRect(x: 0, y: 0, width: 320, height: 320)
             let signature = c
+            // Orient the drawing independently of the palette. Keep its
+            // attribution upright and stable across tile sizes and visits.
+            c.translateBy(x: 160, y: 160)
+            c.rotate(by: .degrees(Double((seed &* 2_654_435_769) >> 30) * 90))
+            c.translateBy(x: -160, y: -160)
             let x = CGFloat(84 + seed % 155)
             func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> Path {
                 Path(ellipseIn: CGRect(x: x-r, y: y-r, width: r*2, height: r*2))
@@ -486,13 +496,19 @@ private struct Sleeve: View {
                 }
             case 1:
                 c.fill(Path(frame), with: .color(tones[2]))
+                // Vary the orbit and the companion independently so
+                // nearby records can share a palette without looking alike.
+                c.translateBy(x: 160, y: 160)
+                c.rotate(by: .degrees(Double((seed >> 9) % 360)))
+                c.translateBy(x: -160, y: -160)
                 for i in 0..<16 {
                     let r = CGFloat(220-12*i)
                     let path = circle(x+CGFloat(i)*3, 220-CGFloat(i)*6, r)
                     c.fill(path, with: .color(tones[(i/4)%4]))
                     c.stroke(path, with: .color(tones[2].opacity(0.7)), lineWidth: 1)
                 }
-                c.fill(circle(82, 75, 31), with: .color(tones[3]))
+                let radius = CGFloat(18 + seed % 43)
+                c.fill(circle(82, 75, radius), with: .color(tones[3]))
             case 2:
                 c.fill(circle(x, 124, 62), with: .color(tones[2]))
                 for k in 0..<6 {
@@ -659,7 +675,25 @@ private struct SelectedSleeve: View {
                 .accessibilityIdentifier("listener.front")
         } else if let approved = preview?.image {
             Color.black.aspectRatio(1, contentMode: .fit).overlay {
-                Image(decorative: approved, scale: 1).resizable().scaledToFit()
+                GeometryReader { box in
+                    let cover = Image(decorative: approved, scale: 1).resizable()
+                    let side = min(box.size.width, box.size.height)
+                    // The independently approved raster is at most 128 px.
+                    // Preserve its complete edges in a fixed-size detail
+                    // layout, including when authority changes mid-scroll.
+                    ZStack {
+                        if side > 212 {
+                            let edge = min(288, max(212, side * 0.75))
+                            cover.scaledToFill().frame(width: side, height: side)
+                                .clipped().blur(radius: 34, opaque: true).opacity(0.46)
+                            cover.interpolation(.high).scaledToFit()
+                                .frame(width: edge, height: edge)
+                                .shadow(color: .black.opacity(0.3), radius: 15, y: 8)
+                        } else {
+                            cover.scaledToFit()
+                        }
+                    }.frame(width: side, height: side).clipped()
+                }
             }.accessibilityElement(children: .ignore)
                 .accessibilityLabel(preview?.external == true ? "Library cover" : "Embedded cover")
                 .accessibilityIdentifier("listener.preview")
@@ -1280,9 +1314,9 @@ struct ListenerShelf: View {
     }
 
     private func preview(_ row: GalleryTrack) -> ShelfDisplay.Entry? {
-        guard let display, player.connected, displayedSource == source,
+        guard player.connected, displayedSource == source,
               !replacing, results.current(player.pages, includingAppend: true) else { return nil }
-        return display.entry(for: row, source: source)
+        return player.projectedVisits[row.id]?.projectedEntry(row) ?? display?.entry(for: row, source: source)
     }
 
     private var activeFront: CGImage? {
@@ -2191,7 +2225,7 @@ struct ListenerShelf: View {
     }
 
     private func firstCover(_ list: VisitPlaylists.Playlist) -> (GalleryTrack, ShelfDisplay.Entry)? {
-        guard display != nil else { return nil }
+        guard display != nil || !player.projectedVisits.isEmpty else { return nil }
         for entry in list.entries {
             if let row = listRows[entry.key], let card = preview(row), card.image != nil {
                 return (row, card)
@@ -2465,12 +2499,20 @@ struct ListenerShelf: View {
     }
 
     private func shelfCovers(_ row: GalleryTrack, group: GalleryGroup?) -> [ShelfDisplay.Cover] {
-        guard let group, case .album = group.key, group.tracks.count > 1 else {
+        guard let group, case .album = group.key else {
             return preview(row)?.cover.map { [$0] } ?? []
         }
-        guard let display, player.connected, displayedSource == source,
-              !replacing, results.current(player.pages, includingAppend: true) else { return [] }
-        return display.editionCovers(for: group.tracks, source: source)
+        guard player.connected, displayedSource == source, !replacing,
+              results.current(player.pages, includingAppend: true) else { return [] }
+        for member in group.tracks {
+            if let approved = player.projectedVisits[member.id]?.projectedCover(group.tracks) {
+                return [approved]
+            }
+        }
+        if group.tracks.count == 1 {
+            return display?.entry(for: row, source: source)?.cover.map { [$0] } ?? []
+        }
+        return display?.editionCovers(for: group.tracks, source: source) ?? []
     }
 
     private func artwork(_ row: GalleryTrack, group: GalleryGroup? = nil) -> GallerySleeve {
@@ -2872,7 +2914,8 @@ private struct ReleaseSlot: View {
 
     var body: some View {
         Group {
-            if let entry {
+            if let entry, !entry.release.isEmpty || !entry.originals(for: track).isEmpty ||
+                    !entry.credits.isEmpty || entry.hasOriginalRows {
                 ReleaseDetails(entry: entry, track: track, recording: recording, multipleEditions: multipleEditions)
                     .padding(.top, 6)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }

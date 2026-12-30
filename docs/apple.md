@@ -468,7 +468,9 @@ variants keep the illustration.
 ### Separately approved previews
 
 Look for **MPX illustration** on larger pictures drawn by the app.
-The app leaves original cover artwork unmarked. In Artists the button
+The app leaves original cover artwork unmarked. When you open an album,
+a small approved preview can sit inside a larger, softly shaded square.
+The sharp image in the center shows the entire cover. In Artists the button
 identifies the playing song’s embedded front while that cover is visible,
 even when another song comes first in the list.
 
@@ -510,6 +512,12 @@ The library keeps illustrations until a trusted host supplies a complete
 approved page. If you allow only artwork, the display visit adds no labels
 or credits. Pairing or playing a recording never grants a display visit.
 
+A host can also approve one recording picture at a time. A recording
+can then show a picture while its album keeps the MPX illustration.
+The album needs separate approval of the complete edition and its
+front cover. If the songs in the tile do not belong to that edition,
+the app keeps the illustration. Each visit can end independently.
+
 For an integration, call `ListenerPlayer.prepareDisplay(page:rows:)` with
 1–16 visible recording IDs from one current page. This returns a local
 request handle. Independently authenticate the display connection, device,
@@ -536,7 +544,7 @@ The heading above the release details names the song they describe.
 An incomplete match keeps the illustration. A playing song can still
 show its own embedded picture.
 
-For albums of more than 16 recordings, the host must identify every
+For page approvals of albums with more than 16 recordings, identify every
 member of the edition in one catalog, even if only one track supplies
 the cover. The client checks the complete set across loaded pages, up to
 4,096 recordings. Sorting songs differently keeps the album cover. Losing
