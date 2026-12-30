@@ -647,6 +647,12 @@ Finish a pending exchange on the same visit so that typing does not
 cancel the grant. Only matching visit, display, edit and mode can
 advance the search. A pending tap takes priority over another page.
 
+When the catalog reconfirms a batch, keep an unchanged result list in
+place using the new row identities. Match the prior ordered selection
+and check the full batch before reuse. A rejected comparison withdraws
+the results. An old row cannot supply permission, original labels or
+pixels to its successor. A new row needs independent display approval.
+
 Preserve the original maximum batch allowance of 66 MiB of responses.
 Charge at least 64 KiB per batch and leave room for a full 1 MiB reply
 before each continuation. This bounds input size. Measure peak memory

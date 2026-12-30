@@ -781,6 +781,49 @@ enum ListenerCatalogTests {
         let freshVisit = index.find(nextVisit, in: [])
         precondition(freshVisit?.rows.isEmpty == true && freshVisit?.suggestions.isEmpty == true)
         precondition(find("suite").rows.map(\.id) == priorHits.rows.map(\.id))
+        // Keep the result list stable only after a verified revisit. A new
+        // visit, edit or collection must discard the previous row identities.
+        let renewed: GalleryTrack
+        do {
+            let checked = [refreshedBatch, secondBatch]
+            func rebound(_ pages: [ListenerPage], request: GalleryQuery? = nil) -> GalleryHits? {
+                results.rechecked(priorHits, in: pages, for: request ?? priorHits.query,
+                                  sorted: true, playableOnly: false)
+            }
+            let replacement = rebound(checked)!
+            let oldIDs = Set(firstBatch.rows.map(\.id))
+            precondition(replacement.rows.map(\.order) == priorHits.rows.map(\.order))
+            precondition(!replacement.rows.contains { oldIDs.contains($0.id) })
+            precondition(replacement.suggestions == priorHits.suggestions)
+            renewed = replacement.rows.first { $0.id == refreshedBatch.rows[0].id }!
+            var mixed = priorHits
+            let first = mixed.rows.firstIndex { $0.id == firstBatch.rows[0].id }!
+            mixed.rows[first] = renewed
+            precondition(results.rechecked(mixed, in: checked, for: priorHits.query,
+                                          sorted: true, playableOnly: false) == nil)
+            precondition(rebound([]) == nil && rebound(both) == nil)
+            precondition(rebound(checked.reversed()) == nil)
+            precondition(rebound(checked, request: nextVisit) == nil)
+            precondition(rebound(checked, request: refined.query) == nil)
+            precondition(rebound(checked, request: find("suite", regex: true).query) == nil)
+            let late = GalleryQuery(visit: visit, revision: UUID(), text: "suite", regex: false)
+            precondition(rebound(checked, request: late) == nil)
+            precondition(rebound([refreshedBatch, firstBatch]) == nil)
+            precondition(results.rechecked(priorHits, in: checked, for: priorHits.query,
+                                          sorted: true, playableOnly: true) == nil)
+            precondition(results.rechecked(priorHits, in: checked, for: priorHits.query,
+                                          sorted: false, playableOnly: false) == nil)
+            let plain = priorHits.switched(from: priorHits.query)!
+            let pattern = find("suite", regex: true)
+            precondition(plain.query == pattern.query && plain.rows.map(\.id) == pattern.rows.map(\.id))
+            precondition(plain.suggestions == pattern.suggestions)
+            precondition(priorHits.switched(from: nextVisit) == nil && priorHits.switched(from: late) == nil)
+            for text in ["^suite$", "s.*", "s+", "[", "#", "é", "", String(repeating: "a", count: 129)] {
+                let rejected = find(text)
+                precondition(rejected.switched(from: rejected.query) == nil)
+            }
+            print("PASS renewed row identities, withdrawn results and equivalent search modes")
+        }
         check([refreshedBatch, secondBatch], .albums, source: visit)
         let new = find("suite")
         precondition(!results.canRetain(priorHits.query, for: new.query))
@@ -1101,8 +1144,18 @@ enum ListenerCatalogTests {
         precondition(display.present(replacement, row: blue.id) { (doc, pixels) })
         display.update(source: visit, pages: [firstBatch, secondBatch])
         precondition(display.entry(for: blue, source: visit) != nil)
+        // A newly checked row cannot acquire the old row's cover or source
+        // labels even between a refresh and the display withdrawal callback.
+        precondition(display.present(replacement, row: blue.id) { (tagged, pixels) })
+        precondition(display.entry(for: blue, source: visit)?.title == "Original song")
+        precondition(display.entry(for: blue, source: visit)?.image != nil)
+        precondition(renewed.key == blue.key && renewed.id != blue.id)
+        precondition(display.entry(for: renewed, source: visit) == nil)
         display.update(source: visit, pages: [refreshedBatch])
         precondition(display.entry(for: blue, source: visit) == nil)
+        precondition(display.entry(for: renewed, source: visit) == nil)
+        precondition(!display.present(replacement, row: blue.id) { preconditionFailure() })
+        precondition(!display.present(replacement, row: renewed.id) { preconditionFailure() })
         let single = display.begin(source: visit, page: firstBatch, approved: [blue.id], until: expiry)!
         precondition(display.present(single, row: blue.id) { (doc, pixels) })
         precondition(!display.present(old, row: amber.id) { preconditionFailure() })

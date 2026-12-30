@@ -530,11 +530,13 @@ individual previews per visit unchanged.
 
 Tap the magnifying glass and start typing. Results update after each edit.
 If a new search needs a moment, dim rows stand in for results. They
-cannot start playback. Long searches can wrap onto three lines. Tap anywhere in the field
-to edit the same query after you minimize the player.
+cannot start playback. Long searches can wrap onto three lines. Tap
+anywhere in the field to edit the same query after you minimize the
+player.
 Tap a suggested title, artist or album to complete the search. Short
-lists skip suggestions that repeat the titles below. Longer suggestions
-can wrap or stack. Tap a recording to play it. **×** clears the search
+lists skip suggestions that repeat the titles below. At larger text
+sizes, short suggestions can share a line. Longer suggestions can
+wrap or stack. Tap a recording to play it. **×** clears the search
 and returns to browsing without stopping playback. Ordinary text ignores
 case and accents. Punctuation in names such as **A+B** is literal.
 

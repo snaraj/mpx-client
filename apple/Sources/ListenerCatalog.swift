@@ -82,6 +82,9 @@ struct ListenerPage: Sendable {
     let id: UUID
     let rows: [ListenerRow]
     let query: String
+    // Only the exact same-visit, revalidated predecessor. For display
+    // continuity only. Playback requires the new page and row IDs.
+    let rechecked: UUID?
     fileprivate let charge: Int
     let number: Int
     let restarted: Bool
@@ -217,7 +220,7 @@ final class ListenerCatalog: Sendable {
             try checkBinding()
             try gate.finish(page: result.id, pinned: channel.profile == .listening ? result.revision?.catalog : nil)
             return ListenerPage(visit: visit, id: result.id, rows: result.rows, query: query,
-                                charge: result.charge, number: number,
+                                rechecked: nil, charge: result.charge, number: number,
                                 restarted: restarted, after: after, next: result.next,
                                 firstEnd: number == 1 ? result.next : origin?.firstEnd,
                                 history: history, revision: result.revision)
@@ -323,7 +326,7 @@ final class ListenerCatalog: Sendable {
             try checkBinding()
             try gate.finish(page: fresh.id, pinned: channel.profile == .listening ? revision.catalog : nil)
             return ListenerPage(visit: visit, id: fresh.id, rows: fresh.rows, query: old.query,
-                                charge: old.charge, number: old.number,
+                                rechecked: old.id, charge: old.charge, number: old.number,
                                 restarted: old.restarted, after: old.after, next: fresh.next, firstEnd: old.firstEnd,
                                 history: old.history, revision: revision)
         } catch {

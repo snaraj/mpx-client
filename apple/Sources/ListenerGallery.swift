@@ -110,6 +110,20 @@ struct GalleryHits: Sendable {
         guard rows.count <= 4 else { return suggestions }
         return suggestions.filter { option in !rows.contains { $0.title == option } }
     }
+
+    // Plain ASCII words have the same meaning in both modes. Do not
+    // reinterpret escapes, operators, long expressions or another edit.
+    func switched(from active: GalleryQuery) -> Self? {
+        guard active == query, problem == nil, (1...128).contains(query.text.utf8.count),
+              query.text.utf8.allSatisfy({ byte in
+                  switch byte {
+                  case 32, 45, 48...57, 65...90, 95, 97...122: true
+                  default: false
+                  }
+              }) else { return nil }
+        let target = GalleryQuery(visit: query.visit, revision: query.revision, text: query.text, regex: !query.regex)
+        return Self(query: target, rows: rows, suggestions: suggestions)
+    }
 }
 
 // The next catalog request is a continuation of the authorized page.
@@ -1000,6 +1014,49 @@ struct GalleryResults {
         return pages.prefix(rendered.count).lazy.map(\.id).elementsEqual(rendered)
     }
 
+    // A successful revisit has compared the whole ordered response with
+    // its predecessor, including exact labels. Derive a new display from
+    // current rows alone. Do not carry an old ID or artwork across pages.
+    func rechecked(_ hits: GalleryHits, in pages: [ListenerPage], for request: GalleryQuery,
+                   sorted: Bool, playableOnly: Bool) -> GalleryHits? {
+        guard request == hits.query, request.visit == source, request.revision == revision,
+              hits.problem == nil, pages.count == rendered.count, !rendered.isEmpty,
+              onlyPlayable == playableOnly, sortLocale == (sorted ? Locale.current : nil),
+              !current(pages) else { return nil }
+        // Match only an ordered subsequence of the prior display. A stale
+        // callback with the same playlist keys cannot supply another row.
+        var positions = [UInt64: Int]()
+        var index = 0
+        for prior in tracks {
+            if index == hits.rows.count { break }
+            guard hits.rows[index].id == prior.id else { continue }
+            guard positions.updateValue(index, forKey: prior.order) == nil else { return nil }
+            index += 1
+        }
+        guard index == hits.rows.count else { return nil }
+        var output = GalleryHits(query: request, rows: hits.rows)
+        for (page, expected) in zip(pages, rendered) {
+            guard page.id == expected || page.rechecked == expected else { return nil }
+            for row in page.rows {
+                guard let index = positions.removeValue(forKey: row.displayOrder) else { continue }
+                let old = hits.rows[index]
+                guard row.playlistKey == old.key else { return nil }
+                if page.id == expected {
+                    guard row.id == old.id else { return nil }
+                } else {
+                    output.rows[index] = GalleryTrack(row)
+                }
+            }
+        }
+        guard positions.isEmpty else { return nil }
+        for option in hits.suggestions {
+            guard let label = output.rows.lazy.flatMap({ [$0.artist, $0.album, $0.title] })
+                .first(where: { $0.utf8.elementsEqual(option.utf8) }) else { return nil }
+            output.suggestions.append(label)
+        }
+        return output
+    }
+
     // Keep visible matches stationary while the next batch is indexed.
     // Only an unchanged, ordered prefix can survive a revision change.
     func canShow(_ old: GalleryQuery, for current: GalleryQuery) -> Bool {
@@ -1327,6 +1384,8 @@ struct ListenerShelf: View {
     @ViewState private var regex = false
     @ViewState private var hits: GalleryHits?
     @ViewState private var priorSearchPage: GalleryContinuation?
+    @ViewState private var pendingSearch: Task<Void, Never>?
+    @ViewState private var scheduledSearch: SearchWork?
     @ViewState private var lookup = GalleryLookup()
     @ViewState private var scrollAnchor: UInt64?
     @ViewState private var unfilteredAnchor: UInt64?
@@ -1421,7 +1480,9 @@ struct ListenerShelf: View {
             .sheet(isPresented: $showingOptions, onDismiss: {
                 if pendingForget { pendingForget = false; forget?() }
             }) { options.dynamicTypeSize(type) }
-            .onChange(of: player.pages.map(\.id), initial: true) { rebuild() }
+            .onChange(of: player.pages.map(\.id), initial: true) {
+                if !results.current(player.pages) { rebuild() }
+            }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 if searching && focused { searchKeyboard = true }
@@ -1545,7 +1606,11 @@ struct ListenerShelf: View {
                     player.stop()
                 }
             }
+            .onChange(of: searchWork, initial: true) { scheduleSearch() }
             .onDisappear {
+                pendingSearch?.cancel()
+                pendingSearch = nil
+                scheduledSearch = nil
                 display?.withdraw()
                 player.stop()
             }
@@ -1575,7 +1640,11 @@ struct ListenerShelf: View {
             sheet = nil
         }
         book.update(pages.last, connected: player.connected)
+        let checked = refreshedMatches
         results.update(pages, source: source, layout: layout, sorted: sorted, playableOnly: playableOnly)
+        if let checked, let active = liveQuery {
+            hits = GalleryHits(query: active, rows: checked.rows, suggestions: checked.suggestions)
+        }
         if !book.lists.isEmpty || sheet != nil {
             listRows = Dictionary(tracks.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         } else { listRows.removeAll() }
@@ -1630,6 +1699,9 @@ struct ListenerShelf: View {
                 Button {
                     input.cancel()
                     priorSearchPage = nil
+                    if let active = liveQuery, let replacement = hits?.switched(from: active) {
+                        hits = replacement
+                    }
                     regex.toggle()
                     focused = true
                 } label: {
@@ -1688,6 +1760,7 @@ struct ListenerShelf: View {
 
     private func symbol(_ name: String) -> some View {
         Image(systemName: name).font(.system(size: 20, weight: .medium))
+            .accessibilityHidden(true)
             .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 
@@ -1802,7 +1875,9 @@ struct ListenerShelf: View {
     private var shelf: some View {
         VStack(spacing: 0) {
             if showingMatches {
-                if let live = liveQuery { loadedResults(live) }
+                let live = liveQuery
+                let checked = live == nil ? refreshedMatches : nil
+                if let request = live ?? checked?.query { loadedResults(request, checked: checked) }
                 else {
                     ScrollView { pendingMatches.padding(.horizontal, 20) }
                 }
@@ -1915,6 +1990,12 @@ struct ListenerShelf: View {
             displayedSource == source && !player.pages.isEmpty && ((localSearch && !preserveShelf) || regex || queryChanged)
     }
 
+    private var refreshedMatches: GalleryHits? {
+        guard showingMatches, let hits, player.pages.count > 0, !results.current(player.pages, includingAppend: true) else { return nil }
+        let current = GalleryQuery(visit: source, revision: results.revision, text: draft, regex: regex)
+        return results.rechecked(hits, in: player.pages, for: current, sorted: sorted, playableOnly: playableOnly)
+    }
+
     private var liveQuery: GalleryQuery? {
         guard showingMatches, results.current(player.pages, includingAppend: true) else { return nil }
         return GalleryQuery(visit: source, revision: results.revision, text: draft, regex: regex)
@@ -1992,7 +2073,8 @@ struct ListenerShelf: View {
     @ViewBuilder private func matchSummary(_ hits: GalleryHits, more: Bool) -> some View {
         let count = Text(hits.rows.isEmpty ? (more ? "Checking more music…" : "No matches in loaded music.") :
             (more ? "Matches so far · \(hits.rows.count)" : "\(hits.rows.count) in loaded music"))
-            .font(.subheadline).foregroundStyle(mist).padding(.vertical, 8)
+            .font(.subheadline).foregroundStyle(mist)
+            .padding(.vertical, type.isAccessibilitySize && !hits.completions.isEmpty ? 0 : 8)
             .accessibilityIdentifier("listener.matchCount")
         if searchLocally || draft.isEmpty {
             count
@@ -2018,15 +2100,45 @@ struct ListenerShelf: View {
         }
     }
 
+    private struct SearchWork: Equatable {
+        let query: GalleryQuery
+        let canAdvance: Bool
+    }
+
+    private var searchWork: SearchWork? {
+        guard let request = liveQuery else { return nil }
+        return SearchWork(query: request, canAdvance: results.current(player.pages) &&
+            !localSearch && !input.pending && !replacing && !showingOptions &&
+            sheet == nil && player.phase == .results && player.canContinueSearch)
+    }
+
     private func continuation(_ request: GalleryQuery) -> GalleryContinuation? {
-        guard liveQuery == request, results.current(player.pages),
-              !localSearch, !input.pending, !replacing,
-              !showingOptions, sheet == nil, player.phase == .results,
-              player.canContinueSearch else { return nil }
+        guard let work = searchWork, work.query == request, work.canAdvance else { return nil }
         return GalleryContinuation(request, result: hits, tail: player.pages.last, displayed: player.page?.id)
     }
 
-    private func advanceSearch(_ step: GalleryContinuation) async {
+    // A page and a new edit may arrive before the same frame. Both
+    // paths read the current query, with at most one job per revision.
+    private func scheduleSearch() {
+        let work = searchWork
+        guard scheduledSearch != work else { return }
+        scheduledSearch = work
+        pendingSearch?.cancel()
+        pendingSearch = work.map { next in Task { await runSearch(next) } }
+    }
+
+    // Keep the matcher and its continuation in a single job on the
+    // gallery. The result list can be recreated when the first hit arrives
+    // or while the keyboard is moving. Neither can strand a checked page.
+    private func runSearch(_ work: SearchWork) async {
+        guard !Task.isCancelled, work == searchWork else { return }
+        let request = work.query
+        if hits?.query != request {
+            guard let result = await lookup.find(request, in: tracks),
+                  !Task.isCancelled, searchWork == work else { return }
+            hits = result
+        }
+        guard work.canAdvance, let step = continuation(request) else { return }
         if step.follows(priorSearchPage) {
             await Task.yield()
         } else {
@@ -2041,16 +2153,23 @@ struct ListenerShelf: View {
             priorSearchPage = step
             let action: ListenerPageRequest = tail.query.isEmpty ? .next(tail) : .search("")
             await player.load(action, source: step.query.visit, displayed: step.displayed)
+            // SwiftUI may coalesce page changes before it observes a
+            // new revision. Resume from a checked reply, never from a
+            // saved row, a retired visit or a pending playback choice.
+            guard source == step.query.visit, player.connected, player.phase == .results,
+                  let current = player.page, current.id == player.pages.last?.id,
+                  current.id != step.displayed else { return }
+            if !results.current(player.pages) { rebuild() }
+            scheduleSearch()
         }
     }
 
-    private func loadedResults(_ request: GalleryQuery) -> some View {
-        let step = continuation(request)
-        let current = hits.map { results.canShow($0.query, for: request) } == true
+    private func loadedResults(_ request: GalleryQuery, checked: GalleryHits?) -> some View {
+        let current = checked == nil && hits.map { results.canShow($0.query, for: request) } == true
         let retain = hits.map { results.canRetain($0.query, for: request, options: $0.suggestions) } == true
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let hits, retain {
+                if let hits = checked ?? hits, retain {
                     if let problem = hits.problem {
                         Text(problem).foregroundStyle(mist).padding(.top, 16)
                             .accessibilityIdentifier("listener.patternHelp")
@@ -2074,6 +2193,11 @@ struct ListenerShelf: View {
                                 HStack(spacing: 16) { suggestions(hits, options) }
                                     .labelStyle(.titleOnly).font(.callout)
                                     .fixedSize(horizontal: true, vertical: false)
+                                if type.isAccessibilitySize {
+                                    HStack(spacing: 8) { suggestions(hits, options) }
+                                        .labelStyle(.titleOnly).font(.caption).fontWidth(.condensed)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
                                 VStack(alignment: .leading, spacing: 2) { suggestions(hits, options) }
                             }
                         }
@@ -2098,14 +2222,6 @@ struct ListenerShelf: View {
         }.scrollDismissesKeyboard(.interactively)
             .disabled(!current).allowsHitTesting(current).accessibilityHidden(retain && !current)
             .id(hits?.query.text)
-            .task(id: step) {
-                if let step { await advanceSearch(step) }
-            }
-            .task(id: request) {
-                guard hits?.query != request, let result = await lookup.find(request, in: tracks),
-                      !Task.isCancelled, liveQuery == request else { return }
-                hits = result
-            }
     }
 
     @ViewBuilder private var searchAdvice: some View {
