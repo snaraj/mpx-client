@@ -1180,6 +1180,14 @@ struct GalleryResults {
         sameRows(old, current) && old.text.utf8.elementsEqual(current.text.utf8)
     }
 
+    // A word search sends the unchanged draft, never the rows shown
+    // underneath it. One checked append can change their order while
+    // the matcher is running. Those sorted rows must stay inert.
+    func canSendWords(_ old: GalleryQuery, for current: GalleryQuery) -> Bool {
+        !current.regex && !current.text.isEmpty && ListenerCatalog.accepts(current.text) &&
+            old.text.utf8.elementsEqual(current.text.utf8) && canRetain(old, for: current)
+    }
+
     private func sameRows(_ old: GalleryQuery, _ current: GalleryQuery) -> Bool {
         current.visit == source && current.revision == revision &&
             old.visit == current.visit && old.regex == current.regex &&
@@ -2244,7 +2252,14 @@ struct ListenerShelf: View {
             .accessibilityIdentifier("listener.pendingMatches")
     }
 
-    @ViewBuilder private func matchSummary(_ hits: GalleryHits, more: Bool) -> some View {
+    private func canSubmit(_ query: GalleryQuery) -> Bool {
+        guard !searchLocally, !input.pending, !replacing,
+              player.phase == .browsing || player.phase == .results,
+              let current = liveQuery else { return false }
+        return results.canSendWords(query, for: current)
+    }
+
+    @ViewBuilder private func matchSummary(_ hits: GalleryHits, more: Bool, canSend: Bool) -> some View {
         let count = Text(hits.rows.isEmpty ? (more ? "Checking more music…" : "No matches in loaded music.") :
             (more ? "Matches so far · \(hits.rows.count)" : "\(hits.rows.count) in loaded music"))
             .font(.subheadline).foregroundStyle(mist)
@@ -2254,7 +2269,7 @@ struct ListenerShelf: View {
             count
         } else {
             let button = Button {
-                guard !searchLocally, !input.pending, liveQuery == hits.query else { return }
+                guard canSubmit(hits.query) else { return }
                 submit()
             } label: {
                 Label("Search on server", systemImage: "arrow.up.forward")
@@ -2263,7 +2278,7 @@ struct ListenerShelf: View {
                     .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(input.pending || replacing || hits.query != liveQuery)
+            .disabled(!canSend)
             .accessibilityHint("Send these words to match word beginnings across library fields.")
             .accessibilityIdentifier("listener.searchLibrary")
             ViewThatFits(in: .horizontal) {
@@ -2340,6 +2355,7 @@ struct ListenerShelf: View {
 
     private func loadedResults(_ request: GalleryQuery, checked: GalleryHits?) -> some View {
         let current = checked == nil && hits.map { results.canShow($0.query, for: request) } == true
+        let canSend = checked == nil && hits.map { canSubmit($0.query) } == true
         let retain = hits.map { results.canRetain($0.query, for: request, options: $0.suggestions) } == true
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -2374,10 +2390,11 @@ struct ListenerShelf: View {
                                 }
                                 VStack(alignment: .leading, spacing: 2) { suggestions(hits, options) }
                             }
+                            .disabled(!current).allowsHitTesting(current).accessibilityHidden(!current)
                         }
                         let emptyPattern = request.regex && request.text.isEmpty
                         let more = !emptyPattern && !localSearch && !replacing && player.canContinueSearch
-                        matchSummary(hits, more: more)
+                        matchSummary(hits, more: more, canSend: canSend)
                         if !more, !emptyPattern, !localSearch, player.phase == .results, player.stream == nil,
                            let tail = player.pages.last, tail.hasNext || !tail.query.isEmpty {
                             Text("Search reached the limit for this visit. Results cover loaded music only.")
@@ -2386,7 +2403,8 @@ struct ListenerShelf: View {
                         }
                         ForEach(hits.rows, id: \.order) { row in
                             recording(row, detail: true, request: hits.query)
-                                .disabled(replacing || player.phase == .preparing)
+                                .disabled(!current || replacing || player.phase == .preparing)
+                                .allowsHitTesting(current).accessibilityHidden(!current)
                         }
                     }
                 } else {
@@ -2394,7 +2412,8 @@ struct ListenerShelf: View {
                 }
             }.padding(.horizontal, 20)
         }.scrollDismissesKeyboard(.interactively)
-            .disabled(!current).allowsHitTesting(current).accessibilityHidden(retain && !current)
+            .disabled(!current && !canSend).allowsHitTesting(current || canSend)
+            .accessibilityHidden(retain && !current && !canSend)
             .id(hits?.query.text)
     }
 

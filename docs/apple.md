@@ -564,6 +564,8 @@ If a new search needs a moment, dim rows stand in for results. They
 cannot start playback. Long searches can wrap onto three lines. Tap
 anywhere in the field to edit the same query after you minimize the
 player.
+When more pages arrive, you can still tap **Search on server** to
+submit the same words. MPX waits for the current request to finish.
 Tap a suggested title, artist or album to complete the search. Short
 lists skip suggestions that repeat the titles below. At larger text
 sizes, short suggestions can share a line. Longer suggestions can
