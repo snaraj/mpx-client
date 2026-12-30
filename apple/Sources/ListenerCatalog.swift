@@ -49,6 +49,36 @@ struct ListenerRow: Identifiable, Sendable {
     }
 }
 
+// This is a snapshot of an existing limit. A channel which does not
+// report its allowance keeps the original 66-batch window. It still
+// enforces expiry and counts every actual exchange itself.
+protocol ListenerSearchAllowance: Sendable {
+    var remainingSearchRequests: Int { get }
+}
+
+enum ListenerSearchWindow {
+    static let history = 66
+    static let replyLimit = 1_048_576
+    private static let bytes = history * replyLimit
+    // Charge a minimum for page, row, navigation and index storage, even
+    // for extremely short labels. A new reply can still be a full MiB.
+    static let minimumCharge = 2048 * ListenerCatalog.pageSize
+    static let maximumPages = bytes / minimumCharge
+    // Leave room for 300 s of stereo PCM24 at 192 kHz in 32 KiB requests,
+    // plus detail, a header, an overlap and a return to the selected page.
+    static let reserved = (300 * 192_000 * 6 + 32_767) / 32_768 + 4
+
+    static func permits(_ pages: [ListenerPage], remaining: Int?, restart: Bool) -> Bool {
+        guard let tail = pages.last, restart || (tail.hasNext && tail.number == pages.count) else { return false }
+        if let remaining {
+            // One new exchange plus a complete walk back to any old hit.
+            let walk = restart ? 0 : pages.count
+            guard remaining > reserved + walk else { return false }
+        } else if !restart && pages.count >= history { return false }
+        return restart || pages.reduce(0) { $0 + $1.charge } <= bytes - replyLimit
+    }
+}
+
 /// An immutable display batch. Only the current page can authorize a
 /// selection. An older batch must be fetched and checked again.
 struct ListenerPage: Sendable {
@@ -56,6 +86,10 @@ struct ListenerPage: Sendable {
     let id: UUID
     let rows: [ListenerRow]
     let query: String
+    // Only the exact same-visit, revalidated predecessor. For display
+    // continuity only. Playback requires the new page and row IDs.
+    let rechecked: UUID?
+    fileprivate let charge: Int
     let number: Int
     let restarted: Bool
     var hasPrevious: Bool { !history.isEmpty }
@@ -103,7 +137,7 @@ final class ListenerCatalog: Sendable {
     private let visit = UUID()
     private let gate = Gate()
     static let pageSize = 32
-    private static let replyLimit = 1_048_576
+    private static let replyLimit = ListenerSearchWindow.replyLimit
 
     init(channel: any ListenerChannel) throws {
         self.channel = channel
@@ -189,7 +223,8 @@ final class ListenerCatalog: Sendable {
             }
             try checkBinding()
             try gate.finish(page: result.id, pinned: channel.profile == .listening ? result.revision?.catalog : nil)
-            return ListenerPage(visit: visit, id: result.id, rows: result.rows, query: query, number: number,
+            return ListenerPage(visit: visit, id: result.id, rows: result.rows, query: query,
+                                rechecked: nil, charge: result.charge, number: number,
                                 restarted: restarted, after: after, next: result.next,
                                 firstEnd: number == 1 ? result.next : origin?.firstEnd,
                                 history: history, revision: result.revision)
@@ -199,11 +234,13 @@ final class ListenerCatalog: Sendable {
         }
     }
 
-    private func fetch(_ query: String, after: UInt64) throws
-        -> (id: UUID, rows: [ListenerRow], next: UInt64?, revision: ListenerPage.Revision?) {
+    private typealias Batch = (id: UUID, rows: [ListenerRow], next: UInt64?,
+                               revision: ListenerPage.Revision?, charge: Int)
+
+    private func fetch(_ query: String, after: UInt64) throws -> Batch {
         var fields: CatalogFields = ["op": "search", "protocol": 1, "query": query, "limit": Self.pageSize]
         if after != 0 { fields["after"] = after }
-        let reply = try request(fields)
+        let (reply, bytes) = try request(fields)
         guard let items = reply["items"] as? [CatalogFields], items.count <= Self.pageSize,
               let next = reply["next"] else { throw ListenerCatalogError.invalidReply }
         if channel.profile == .listening {
@@ -245,31 +282,55 @@ final class ListenerCatalog: Sendable {
         guard next is NSNull || (items.count == Self.pageSize && positive(next) == last) else {
             throw ListenerCatalogError.invalidReply
         }
-        return (page, rows, next is NSNull ? nil : last, revision)
+        return (page, rows, next is NSNull ? nil : last, revision, max(bytes, ListenerSearchWindow.minimumCharge))
+    }
+
+    private func verify(_ old: ListenerPage, against fresh: Batch) throws {
+        guard fresh.revision == old.revision, fresh.next == old.next,
+              fresh.rows.count == old.rows.count else { throw ListenerCatalogError.changed }
+        for (prior, new) in zip(old.rows, fresh.rows) {
+            let a = prior.item, b = new.item
+            guard a.matches(b), a.digest == b.digest, a.sourceOnly == b.sourceOnly,
+                  a.title.utf8.elementsEqual(b.title.utf8), a.artist.utf8.elementsEqual(b.artist.utf8),
+                  a.album.utf8.elementsEqual(b.album.utf8) else { throw ListenerCatalogError.changed }
+        }
     }
 
     // An older row is only a display hint. Fetch the page again on this
     // channel and compare the full ordered projection before selecting.
-    func revisit(_ old: ListenerPage, from current: ListenerPage) throws -> ListenerPage {
+    func revisit(_ old: ListenerPage, from current: ListenerPage,
+                 afterReplaying prefix: ArraySlice<ListenerPage> = []) throws -> ListenerPage {
         guard old.visit == visit, current.visit == visit,
               old.number < current.number, old.query.utf8.elementsEqual(current.query.utf8),
               let revision = old.revision, revision == current.revision,
               old.firstEnd == current.firstEnd, old.next != nil else { throw ListenerCatalogError.stale }
+        // Outside the peer's recent cursor window, reacquire from zero.
+        // Every intervening page must be the original ordered projection.
+        if !prefix.isEmpty {
+            guard prefix.count + 1 == old.number, prefix.first?.after == 0,
+                  prefix.last?.next == old.after else { throw ListenerCatalogError.stale }
+        } else if current.number > ListenerSearchWindow.history, old.number > 1 {
+            throw ListenerCatalogError.stale
+        }
         try gate.begin(selection: current.id)
         do {
             try checkBinding()
-            let fresh = try fetch(old.query, after: old.after)
-            guard fresh.revision == revision, fresh.next == old.next,
-                  fresh.rows.count == old.rows.count else { throw ListenerCatalogError.changed }
-            for (prior, new) in zip(old.rows, fresh.rows) {
-                let a = prior.item, b = new.item
-                guard a.matches(b), a.digest == b.digest, a.sourceOnly == b.sourceOnly,
-                      a.title.utf8.elementsEqual(b.title.utf8), a.artist.utf8.elementsEqual(b.artist.utf8),
-                      a.album.utf8.elementsEqual(b.album.utf8) else { throw ListenerCatalogError.changed }
+            var issued: UInt64? = 0
+            for (index, page) in prefix.enumerated() {
+                guard page.visit == visit, page.revision == revision,
+                      page.number == index + 1, page.after == issued, page.next != nil,
+                      page.query.utf8.elementsEqual(old.query.utf8), page.firstEnd == old.firstEnd
+                else { throw ListenerCatalogError.stale }
+                let hop = try fetch(page.query, after: page.after)
+                try verify(page, against: hop)
+                issued = hop.next
             }
+            let fresh = try fetch(old.query, after: old.after)
+            try verify(old, against: fresh)
             try checkBinding()
             try gate.finish(page: fresh.id, pinned: channel.profile == .listening ? revision.catalog : nil)
-            return ListenerPage(visit: visit, id: fresh.id, rows: fresh.rows, query: old.query, number: old.number,
+            return ListenerPage(visit: visit, id: fresh.id, rows: fresh.rows, query: old.query,
+                                rechecked: old.id, charge: old.charge, number: old.number,
                                 restarted: old.restarted, after: old.after, next: fresh.next, firstEnd: old.firstEnd,
                                 history: old.history, revision: revision)
         } catch {
@@ -282,7 +343,7 @@ final class ListenerCatalog: Sendable {
         guard row.playable else { throw ListenerCatalogError.unsupported }
         try gate.begin(selection: row.page)
         do {
-            let reply = try request(["op": "detail", "protocol": 1, "track": row.item.track, "prepare": true])
+            let (reply, _) = try request(["op": "detail", "protocol": 1, "track": row.item.track, "prepare": true])
             guard reply["catalog_generation"] == nil,
                   reply["tags"] is CatalogFields || reply["tags"] is NSNull else {
                 throw ListenerCatalogError.invalidReply
@@ -329,7 +390,7 @@ final class ListenerCatalog: Sendable {
         channel.cancel()
     }
 
-    private func request(_ fields: CatalogFields) throws -> CatalogFields {
+    private func request(_ fields: CatalogFields) throws -> (CatalogFields, Int) {
         let message = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys) + Data([10])
         try checkBinding()
         let line = try channel.exchange(message, limit: Self.replyLimit)
@@ -340,7 +401,7 @@ final class ListenerCatalog: Sendable {
               count == fieldCount(envelope), envelope.count == 2,
               let ok = envelope["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue,
               let result = envelope["result"] as? CatalogFields else { throw ListenerCatalogError.invalidReply }
-        return result
+        return (result, line.count)
     }
 
     // Protect only this state. Never hold the lock across a request, parser

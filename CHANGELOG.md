@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased · 0.1.0-alpha.5
+## Unreleased · 0.1.0-alpha.6
+
+- Type in Apple search to find later recordings without scrolling past
+  early matches. MPX checks the original recording again before playing
+  an older match. **Search on server** stays available as pages arrive.
+  Only that button submits the words you type.
+- Clearing a submitted search restores a long shelf within the current
+  visit’s limits. Tracks returns to the first fully visible recording.
+  A partial shelf keeps the prompt to refine the search.
+- Keep the results in place while MPX confirms an older match. Keep
+  the search text visible after minimizing the player. Short lists skip
+  duplicate title suggestions. At larger text sizes, short suggestions
+  can share a line to leave more room for songs. The square
+  **Stop and browse** button stays distinct from **Clear search**.
 
 - Allow an independently authorized Apple host to present a complete
   display visit. Withdrawing the visit also removes its previews. A
@@ -28,6 +41,8 @@
 
 - Hold the final PCM fragment in optional Rust FLAC recovery until the
   decoder finishes and both the frame count and input length match.
+
+## Earlier development · 0.1.0-alpha.5
 
 - Turn on Apple playback diagnostics during a recording to capture later
   failures and interruptions on the same attempt. Starting capture does

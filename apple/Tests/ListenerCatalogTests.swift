@@ -158,7 +158,7 @@ enum ListenerCatalogTests {
         precondition(input.resume(local: true) == nil && !input.pending)
     }
 
-    @MainActor static func run() throws {
+    @MainActor static func run() async throws {
         playerGestures()
         sourceSearch()
         func transcript(_ name: String) throws -> [Data] {
@@ -277,7 +277,7 @@ enum ListenerCatalogTests {
         fails(.retired) { _ = try session.prepare(row) }
         precondition(switching.requests.count == 3 && !switching.active)
 
-        try checkPages(handshake, page, detail)
+        try await checkPages(handshake, page, detail)
         try checkListening(caps, snapshot)
     }
 
@@ -414,7 +414,7 @@ enum ListenerCatalogTests {
         print("PASS listening projection, pinned catalog, current-page preparation and single range binding")
     }
 
-    @MainActor private static func checkPages(_ handshake: [Data], _ page: Data, _ detail: Data) throws {
+    @MainActor private static func checkPages(_ handshake: [Data], _ page: Data, _ detail: Data) async throws {
         typealias Fields = [String: Any]
         let envelope = try JSONSerialization.jsonObject(with: page) as! Fields
         let result = envelope["result"] as! Fields
@@ -781,6 +781,49 @@ enum ListenerCatalogTests {
         let freshVisit = index.find(nextVisit, in: [])
         precondition(freshVisit?.rows.isEmpty == true && freshVisit?.suggestions.isEmpty == true)
         precondition(find("suite").rows.map(\.id) == priorHits.rows.map(\.id))
+        // Keep the result list stable only after a verified revisit. A new
+        // visit, edit or collection must discard the previous row identities.
+        let renewed: GalleryTrack
+        do {
+            let checked = [refreshedBatch, secondBatch]
+            func rebound(_ pages: [ListenerPage], request: GalleryQuery? = nil) -> GalleryHits? {
+                results.rechecked(priorHits, in: pages, for: request ?? priorHits.query,
+                                  sorted: true, playableOnly: false)
+            }
+            let replacement = rebound(checked)!
+            let oldIDs = Set(firstBatch.rows.map(\.id))
+            precondition(replacement.rows.map(\.order) == priorHits.rows.map(\.order))
+            precondition(!replacement.rows.contains { oldIDs.contains($0.id) })
+            precondition(replacement.suggestions == priorHits.suggestions)
+            renewed = replacement.rows.first { $0.id == refreshedBatch.rows[0].id }!
+            var mixed = priorHits
+            let first = mixed.rows.firstIndex { $0.id == firstBatch.rows[0].id }!
+            mixed.rows[first] = renewed
+            precondition(results.rechecked(mixed, in: checked, for: priorHits.query,
+                                          sorted: true, playableOnly: false) == nil)
+            precondition(rebound([]) == nil && rebound(both) == nil)
+            precondition(rebound(checked.reversed()) == nil)
+            precondition(rebound(checked, request: nextVisit) == nil)
+            precondition(rebound(checked, request: refined.query) == nil)
+            precondition(rebound(checked, request: find("suite", regex: true).query) == nil)
+            let late = GalleryQuery(visit: visit, revision: UUID(), text: "suite", regex: false)
+            precondition(rebound(checked, request: late) == nil)
+            precondition(rebound([refreshedBatch, firstBatch]) == nil)
+            precondition(results.rechecked(priorHits, in: checked, for: priorHits.query,
+                                          sorted: true, playableOnly: true) == nil)
+            precondition(results.rechecked(priorHits, in: checked, for: priorHits.query,
+                                          sorted: false, playableOnly: false) == nil)
+            let plain = priorHits.switched(from: priorHits.query)!
+            let pattern = find("suite", regex: true)
+            precondition(plain.query == pattern.query && plain.rows.map(\.id) == pattern.rows.map(\.id))
+            precondition(plain.suggestions == pattern.suggestions)
+            precondition(priorHits.switched(from: nextVisit) == nil && priorHits.switched(from: late) == nil)
+            for text in ["^suite$", "s.*", "s+", "[", "#", "é", "", String(repeating: "a", count: 129)] {
+                let rejected = find(text)
+                precondition(rejected.switched(from: rejected.query) == nil)
+            }
+            print("PASS renewed row identities, withdrawn results and equivalent search modes")
+        }
         check([refreshedBatch, secondBatch], .albums, source: visit)
         let new = find("suite")
         precondition(!results.canRetain(priorHits.query, for: new.query))
@@ -789,12 +832,37 @@ enum ListenerCatalogTests {
         check(both, .tracks, playable: true, source: visit)
         precondition(find("album").rows.allSatisfy(\.playable))
         check([firstBatch], .albums, sorted: false, source: visit)
+        var viewport = GalleryViewport()
+        let pair = Array(results.tracks.prefix(2))
+        precondition(pair.count == 2)
+        let previous = pair[0], next = pair[1]
+        let clipped = CGRect(x: 0, y: 24, width: 402, height: 660)
+        let whole = CGRect(x: 0, y: -42, width: 402, height: 660)
+        viewport.update(previous.id, visible: GalleryViewport.contains(66, in: clipped))
+        viewport.update(next.id, visible: GalleryViewport.contains(66, in: whole))
+        precondition(viewport.first(in: pair, fallback: previous.order) == next.order)
+        precondition(!GalleryViewport.contains(66, in: nil))
+        precondition(!GalleryViewport.contains(66, in: CGRect(x: 0, y: -610, width: 402, height: 660)))
+        viewport.update(previous.id, visible: true)
+        precondition(viewport.first(in: pair.reversed(), fallback: nil) == next.order)
+        precondition(viewport.first(in: pair, fallback: nil) == previous.order)
+        viewport.update(previous.id, visible: false)
+        viewport.replace(next.id, with: previous.id)
+        precondition(viewport.first(in: pair.reversed(), fallback: nil) == previous.order)
+        viewport.replace(next.id, with: UUID())
+        viewport.update(previous.id, visible: false)
+        precondition(viewport.first(in: pair, fallback: nil) == nil)
+        precondition(viewport.first(in: pair, fallback: previous.order) == previous.order)
         let firstHits = find("suite")
         precondition(!results.current(both) && results.current(both, includingAppend: true))
         precondition(!results.current([refreshedBatch, secondBatch], includingAppend: true))
         check(both, .albums, sorted: false, source: visit)
         let appended = find("suite")
         precondition(results.canShow(firstHits.query, for: appended.query))
+        precondition(results.canSendWords(firstHits.query, for: appended.query))
+        precondition(!results.canSendWords(firstHits.query, for: find("suites").query))
+        precondition(!results.canSendWords(firstHits.query, for: find("suite", regex: true).query))
+        precondition(!results.canSendWords(nextVisit, for: appended.query))
         precondition(!results.canShow(firstHits.query, for: find("other").query))
         precondition(!results.canShow(firstHits.query, for: find("suite", regex: true).query))
         precondition(!results.canShow(nextVisit, for: appended.query))
@@ -804,11 +872,35 @@ enum ListenerCatalogTests {
         let sortedHits = find("suite")
         check(both, .albums, source: visit)
         precondition(!results.canShow(sortedHits.query, for: find("suite").query))
+        precondition(results.canRetain(sortedHits.query, for: find("suite").query))
+        precondition(results.canSendWords(sortedHits.query, for: find("suite").query))
+        precondition(!results.canSendWords(sortedHits.query, for: find("suites").query))
+        let word = find("é").query
+        precondition(results.canSendWords(word, for: word))
+        precondition(!results.canSendWords(word, for: find("e\u{301}").query))
+        precondition(!results.canRetain(sortedHits.query, for: find("suites").query))
+        precondition(!results.canRetain(sortedHits.query, for: find("suite", regex: true).query))
+        check([refreshedBatch, secondBatch], .albums, source: visit)
+        precondition(!results.canRetain(sortedHits.query, for: find("suite").query))
+        precondition(!results.canSendWords(sortedHits.query, for: find("suite").query))
         print("PASS live literal, expressions, options, playable filter and replaced visit rows")
 
         let display = ShelfDisplay()
         let blue = GalleryTrack(firstBatch.rows[0])
         let amber = GalleryTrack(firstBatch.rows[1])
+        do {
+            let request = GalleryQuery(visit: visit, revision: UUID(), text: ".*", regex: true)
+            let choices = [blue.title, amber.title, "Iris & Co.", "Album 1"]
+            var hits = GalleryHits(query: request, rows: [blue, amber], suggestions: choices)
+            precondition(hits.completions == ["Iris & Co.", "Album 1"])
+            precondition(hits.suggestions == choices)
+            hits.rows = firstBatch.rows.prefix(5).map(GalleryTrack.init)
+            precondition(hits.completions == choices)
+            precondition(blue.playbackIssue == nil)
+            let unsupported = GalleryTrack(firstBatch.rows[18])
+            precondition(!unsupported.playable && unsupported.playbackIssue == "MPEG audio isn’t supported.")
+            print("PASS short result titles, complete suggestions and listener-facing format reason")
+        }
         let exact = [blue.id, amber.id]
         let expiry = ContinuousClock.now + .seconds(60)
         let pixels = Data([255, 0, 0])
@@ -1083,8 +1175,18 @@ enum ListenerCatalogTests {
         precondition(display.present(replacement, row: blue.id) { (doc, pixels) })
         display.update(source: visit, pages: [firstBatch, secondBatch])
         precondition(display.entry(for: blue, source: visit) != nil)
+        // A newly checked row cannot acquire the old row's cover or source
+        // labels even between a refresh and the display withdrawal callback.
+        precondition(display.present(replacement, row: blue.id) { (tagged, pixels) })
+        precondition(display.entry(for: blue, source: visit)?.title == "Original song")
+        precondition(display.entry(for: blue, source: visit)?.image != nil)
+        precondition(renewed.key == blue.key && renewed.id != blue.id)
+        precondition(display.entry(for: renewed, source: visit) == nil)
         display.update(source: visit, pages: [refreshedBatch])
         precondition(display.entry(for: blue, source: visit) == nil)
+        precondition(display.entry(for: renewed, source: visit) == nil)
+        precondition(!display.present(replacement, row: blue.id) { preconditionFailure() })
+        precondition(!display.present(replacement, row: renewed.id) { preconditionFailure() })
         let single = display.begin(source: visit, page: firstBatch, approved: [blue.id], until: expiry)!
         precondition(display.present(single, row: blue.id) { (doc, pixels) })
         precondition(!display.present(old, row: amber.id) { preconditionFailure() })
@@ -1253,10 +1355,212 @@ enum ListenerCatalogTests {
             print("PASS anchored search order, revisions, duplicate fields and suggestions")
         }
 
+        do {
+            // Every early row matches. No result cell or scroll event is
+            // needed to drive the authorized cursor to the 2,029th row.
+            let pages = try (0..<64).map { n in
+                let end = min(2029, (n + 1) * 32)
+                let rows = (n * 32 + 1...end).map { i in
+                    var value = item(i)
+                    value["title"] = "Side \(i)"
+                    return value
+                }
+                if n == 63 { return try makePage(rows) }
+                return try makePage(rows, next: end)
+            }
+            let channel = CatalogScript(handshake + pages)
+            let session = try ListenerCatalog(channel: channel)
+            var page = try session.load(.search(""))
+            var last: GalleryContinuation?
+            var orders = [UInt64]()
+            var index = GalleryIndex()
+            for n in 1...64 {
+                let request = GalleryQuery(visit: visit, revision: UUID(), text: "^side ", regex: true)
+                let rows = page.rows.map(GalleryTrack.init)
+                let hits = index.find(request, in: rows)!
+                orders.append(contentsOf: hits.rows.map(\.order))
+                func step(_ value: GalleryHits?, _ displayed: UUID?) -> GalleryContinuation? {
+                    GalleryContinuation(request, result: value, tail: page, displayed: displayed)
+                }
+                precondition(step(nil, page.id) == nil && step(hits, UUID()) == nil)
+                for wrong in [
+                    GalleryQuery(visit: UUID(), revision: request.revision, text: request.text, regex: true),
+                    GalleryQuery(visit: visit, revision: UUID(), text: request.text, regex: true),
+                    GalleryQuery(visit: visit, revision: request.revision, text: "^side 1", regex: true),
+                    GalleryQuery(visit: visit, revision: request.revision, text: request.text, regex: false)
+                ] {
+                    precondition(step(GalleryHits(query: wrong), page.id) == nil)
+                }
+                var invalid = GalleryHits(query: request)
+                invalid.problem = "Incomplete"
+                precondition(step(invalid, page.id) == nil)
+                if n == 64 {
+                    precondition(step(hits, page.id) == nil)
+                } else {
+                    let next = step(hits, page.id)!
+                    precondition(next.follows(last) == (n > 1))
+                    last = next
+                    page = try session.load(.next(page))
+                }
+            }
+            precondition(orders == Array(1...UInt64(2029)))
+            precondition(channel.requests.count == 66)
+            for (i, request) in channel.requests.dropFirst(2).enumerated() {
+                let body = try JSONSerialization.jsonObject(with: request) as! Fields
+                precondition(body["query"] as? String == "" && body["limit"] as? Int == 32)
+                precondition((body["after"] as? Int ?? 0) == i * 32)
+            }
+            print("PASS search continuation order, private edits and stale admission")
+        }
+
+        // Deleting a submitted prefix returns to an unfiltered search.
+        // Do not start a scan for an empty expression.
+        for pattern in [false, true] {
+            let request = GalleryQuery(visit: visit, revision: UUID(), text: "", regex: pattern)
+            for page in [firstBatch, foreign] {
+                let command = GalleryContinuation(request, result: GalleryHits(query: request),
+                                                   tail: page, displayed: page.id)
+                precondition((command == nil) == (pattern || page.query.isEmpty))
+            }
+        }
+
         // Page 1 falls out of the bounded history. First still reaches it directly.
         let long = try (0..<66).map { n in
             let end = 32 * (n + 1)
             return try makePage(((end - 31)...end).map(item), next: end)
+        }
+        // Pass the old cursor window. The only match is on page 67.
+        // Selecting page 3 later must reacquire its now-expired cursor.
+        do {
+            var batches = long
+            for n in 66..<70 {
+                let end = 32 * (n + 1)
+                var rows = ((end - 31)...end).map(item)
+                if n == 66 { rows[0]["title"] = "Night Drive" }
+                if n < 69 { batches.append(try makePage(rows, next: end)) }
+                else { batches.append(try makePage(rows)) }
+            }
+            let budget = ListenerSearchWindow.reserved
+            precondition(budget == 10_551)
+            // Return from a submitted filter to a 70-batch sorted shelf.
+            // A deep anchor can be restored only if page 67 is admitted.
+            for cutoff in [30, 66, 70] {
+                let script = CatalogScript(handshake + [mixed] + batches)
+                let session = try ListenerCatalog(channel: script)
+                let filtered = try session.load(.search(query))
+                precondition(!filtered.query.isEmpty)
+                var shelf = [try session.load(.search(""))]
+                var anchor: UInt64? = 2113
+                var position: UInt64?
+                while let tail = shelf.last, let pending = anchor {
+                    let count = script.requests.count
+                    let left = shelf.count < cutoff ? 16_384 - count : budget + shelf.count
+                    let allowed = ListenerSearchWindow.permits(shelf, remaining: left, restart: false)
+                    let step = GalleryRefill(tail, displayed: tail.id, target: 70, allowed: allowed)
+                    if tail.hasNext {
+                        precondition(GalleryRefill(tail, displayed: UUID(), target: 70, allowed: true) == .limited)
+                    }
+                    if step == .advance {
+                        precondition(shelf.count < cutoff)
+                        shelf.append(try session.load(.next(tail)))
+                    } else {
+                        precondition(step == (cutoff == 70 ? .finished : .limited))
+                        precondition(!allowed && shelf.count == cutoff && tail.hasNext == (cutoff < 70))
+                        if shelf.contains(where: { $0.rows.contains { $0.displayOrder == pending } }) {
+                            position = pending
+                        }
+                        anchor = nil
+                        precondition(script.requests.count == count)
+                    }
+                }
+                precondition(anchor == nil && position == (cutoff == 70 ? 2113 : nil))
+                precondition(script.requests.count == handshake.count + 1 + cutoff)
+            }
+            print("PASS long shelf return, reachable anchor and refused refills before and at batch 66")
+            // Drive production return without any view callbacks. A
+            // redraw-dependent walk used to stall on the waiting label.
+            for cutoff in [10, 66, 70] {
+                let script = CatalogScript(handshake + batches)
+                let session = try ListenerCatalog(channel: script)
+                var shelf = [try session.load(.search(""))]
+                let done = try await GalleryRefill.walk(to: 70) {
+                    shelf.last
+                } allowed: {
+                    shelf.count < cutoff
+                } load: { tail in
+                    await Task.yield()
+                    shelf.append(try session.load(.next(tail)))
+                }
+                precondition(done && shelf.count == cutoff)
+                precondition(script.requests.count == handshake.count + cutoff)
+                for mode in 0...2 {
+                    var count = 0
+                    let finished = await GalleryRefill.walk(to: 70) {
+                        if count == 0 { return shelf[0] }
+                        return mode == 0 ? nil : shelf[mode == 1 ? 0 : 2]
+                    } allowed: {
+                        true
+                    } load: { _ in
+                        count += 1
+                        precondition(count == 1)
+                    }
+                    precondition(!finished && count == 1)
+                }
+            }
+            print("PASS sorted return without view callbacks, repeated pages, skips and retirement")
+            for fault in 0...4 {
+                var prefix = Array(batches.prefix(3))
+                var second = (33...64).map(item)
+                switch fault {
+                case 1:
+                    second[9]["title"] = "Unrelated edit"
+                    prefix[1] = try makePage(second, next: 64)
+                case 2:
+                    prefix[1] = try makePage(second, next: 64, display: String(repeating: "a", count: 64))
+                case 3: prefix[1] = batches[2]
+                default: break
+                }
+                let script = CatalogScript(handshake + batches + prefix, endAt: fault == 4 ? 74 : nil)
+                let catalog = try ListenerCatalog(channel: script)
+                var loaded = [try catalog.load(.search(query))]
+                while let page = loaded.last, page.hasNext {
+                    let remaining = 16_384 - script.requests.count
+                    func permitted(_ allowance: Int?) -> Bool {
+                        ListenerSearchWindow.permits(loaded, remaining: allowance, restart: false)
+                    }
+                    precondition(permitted(remaining) && permitted(nil) == (page.number < 66))
+                    precondition(!permitted(budget + page.number))
+                    precondition(permitted(budget + page.number + 1))
+                    loaded.append(try catalog.load(.next(page)))
+                }
+                let last = loaded.last!, earlier = loaded[2]
+                precondition(last.number == 70)
+                precondition(!ListenerSearchWindow.permits(loaded, remaining: 16_000, restart: false))
+                precondition(ListenerSearchWindow.permits(loaded, remaining: 16_000, restart: true))
+                precondition(!ListenerSearchWindow.permits(loaded, remaining: budget, restart: true))
+                fails(.stale) { _ = try catalog.revisit(earlier, from: last) }
+                fails(.stale) { _ = try catalog.revisit(earlier, from: last, afterReplaying: loaded[1...1]) }
+                precondition(script.requests.count == 72)
+                if fault == 0 {
+                    let tracks = loaded.flatMap { $0.rows.map(GalleryTrack.init) }
+                    let pattern = GalleryQuery(visit: visit, revision: UUID(), text: "ive$", regex: true)
+                    var index = GalleryIndex()
+                    let hits = index.find(pattern, in: tracks)!
+                    precondition(hits.rows.map(\.order) == [2113] && hits.suggestions == ["Night Drive"])
+                    let fresh = try catalog.revisit(earlier, from: last, afterReplaying: loaded.prefix(2))
+                    precondition(fresh.id != earlier.id && fresh.rows[0].displayOrder == 65)
+                    fails(.stale) { _ = try catalog.prepare(earlier.rows[0]) }
+                    precondition(script.active)
+                } else {
+                    fails(fault == 4 ? .retired : .changed) {
+                        _ = try catalog.revisit(earlier, from: last, afterReplaying: loaded.prefix(2))
+                    }
+                    precondition(!script.active)
+                }
+                let path = (0..<70).map { $0 * 32 }
+                try requests(script, path + (fault == 0 ? [0, 32, 64] : [0, 32]))
+            }
+            print("PASS search beyond 66, exhausted allowance, replay, stale membership and withdrawal")
         }
         let history = CatalogScript(handshake + long + Array(long.dropLast().reversed()))
         let browser = try ListenerCatalog(channel: history)
