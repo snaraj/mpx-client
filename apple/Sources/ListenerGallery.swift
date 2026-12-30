@@ -1427,6 +1427,31 @@ struct GallerySearchDraft {
     }
 }
 
+// SwiftUI's nearest scroll target can be a clipped row. Save the
+// first whole row in the current order when entering search. Only
+// its position survives a search, never an old selection or cover.
+struct GalleryViewport {
+    private var visible = Set<UUID>()
+
+    static func contains(_ height: CGFloat, in view: CGRect?) -> Bool {
+        guard let view, height > 0 else { return false }
+        return view.minY <= 0.5 && view.maxY >= height - 0.5
+    }
+
+    mutating func update(_ id: UUID, visible present: Bool) {
+        if present { visible.insert(id) } else { visible.remove(id) }
+    }
+
+    mutating func replace(_ old: UUID, with id: UUID) {
+        if visible.remove(old) != nil { visible.insert(id) }
+    }
+
+    func first(in rows: [GalleryTrack], fallback: UInt64?) -> UInt64? {
+        guard !visible.isEmpty else { return fallback }
+        return rows.first { visible.contains($0.id) }?.order ?? fallback
+    }
+}
+
 /// A source host supplies a foreground visit. Only the host can grant another
 /// selection. The single-selection path never acquires that capability.
 struct ListenerShelf: View {
@@ -1512,6 +1537,7 @@ struct ListenerShelf: View {
     @ViewState private var pendingSearch: Task<Void, Never>?
     @ViewState private var scheduledSearch: SearchWork?
     @ViewState private var lookup = GalleryLookup()
+    @ViewState private var viewport = GalleryViewport()
     @ViewState private var scrollAnchor: UInt64?
     @ViewState private var unfilteredAnchor: UInt64?
     @ViewState private var restore: UUID?
@@ -1632,6 +1658,7 @@ struct ListenerShelf: View {
                 selectedGroup = nil
                 book.selected = nil
                 unfilteredAnchor = nil
+                viewport = GalleryViewport()
                 scrollAnchor = nil
                 restore = nil
                 incompleteReturn = nil
@@ -1678,6 +1705,7 @@ struct ListenerShelf: View {
                 localSearch = false
                 scrollAnchor = nil
                 unfilteredAnchor = nil
+                viewport = GalleryViewport()
                 restore = nil
                 incompleteReturn = nil
                 // A deep scroll offset belongs to the old authorization.
@@ -1888,9 +1916,10 @@ struct ListenerShelf: View {
                     forwardButton
                     Button {
                         if query.isEmpty {
-                            unfilteredAnchor = scrollAnchor
+                            unfilteredAnchor = layout == .tracks
+                                ? viewport.first(in: tracks, fallback: scrollAnchor) : scrollAnchor
                             priorBatchCount = player.pages.count
-                            if !sorted, let anchor = scrollAnchor, let batch = player.pages.first(where: {
+                            if !sorted, let anchor = unfilteredAnchor, let batch = player.pages.first(where: {
                                 $0.rows.contains { $0.displayOrder == anchor }
                             }) {
                                 priorBatchCount = min(priorBatchCount, batch.number + 1)
@@ -2804,7 +2833,16 @@ struct ListenerShelf: View {
                 ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
             } else if availableLists { playlistContent }
         case .tracks:
-            ForEach(tracks, id: \.order) { row in recording(row, detail: true) }
+            ForEach(tracks, id: \.order) { row in
+                recording(row, detail: true)
+                    .onGeometryChange(for: Bool.self) { area in
+                        GalleryViewport.contains(area.size.height, in: area.bounds(of: .scrollView(axis: .vertical)))
+                    } action: { visible in
+                        viewport.update(row.id, visible: visible)
+                    }
+                    .onChange(of: row.id) { old, id in viewport.replace(old, with: id) }
+                    .onDisappear { viewport.update(row.id, visible: false) }
+            }
         case .artists:
             ForEach(results.groups) { group in
                 let item = hint(.group(group.key))
