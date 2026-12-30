@@ -1,6 +1,9 @@
 //! Optional adapter for authorized transports and graph-relative output.
 //! Run on a serial worker. The platform authenticates every attempt, enforces
 //! deadlines during blocked I/O and rendering, and owns immediate cancellation.
+#[path = "fragments.rs"]
+pub mod fragments;
+
 use super::{
     Authorized, Channel, Error, Format, Grant, RenderTicket, Request, Selection, Stop, Ticket,
     host::{self, Codec, Host, OpenError},

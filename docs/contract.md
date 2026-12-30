@@ -672,6 +672,43 @@ checks. A platform needs separate tests of real clock accuracy, immediate
 cancellation, authentication, reachability and uninterrupted playback
 before enabling this path.
 
+#### Fragmented range replies
+
+An endpoint that receives short MPX1 reads can implement
+`stream::resume::session::fragments::Transport` for **one independently
+authorized visit**. Keep the ordinary complete-reply path for hosts which
+already assemble replies. Neither adapter opens a route or issues a grant.
+
+1. In `Endpoint::open`, after the existing checks, return
+   `fragments::Reader::new(transport, format, stop)` with the negotiated
+   `contract::AudioFormat` and this play's stop handle. Keep the grant
+   and source fixed. Build a new transport and reader on every fresh visit.
+2. In `begin`, send one request for the exact recording and range. Keep
+   the local `Arc<Request>` with its receive operation. Never send this
+   local identity or assign a pending request's identity to a late reply.
+3. In `next`, return `Part::Data(&request, bytes, false)` for each
+   nonempty, ordered piece. Respect the remaining byte limit. The existing
+   framer assembles the header, opaque payload and final LF directly in
+   the worker's scratch. The WAVE ceiling is 115,200 payload bytes and
+   the FLAC ceiling is 65,536, each plus 8 header and 512 trailer bytes.
+   The adapter retains one request during verification and no reply buffer.
+4. The worker checks the exact canonical trailer. In `verify`, compare
+   the payload against independent local evidence for this request.
+   Matching a trailer digest alone is insufficient. Any refusal retires
+   the reader. Do not retry a parser error or combine partial replies.
+5. Report only a proved loss of the matching transport with
+   `Part::Lost(&request)`. EOF, even with a final chunk, empty reads,
+   conflicting callbacks and ambiguous failures are terminal. The session
+   calls `freeze` before discarding the visit. Stop rendering and confirm
+   final source progress or refuse. Preserve cancellation and deadline
+   enforcement during all blocked operations, rendering and retirement.
+
+Run `cargo test --offline --locked --features renderer --lib session::fragments::`
+for generated split frames, identity checks and WAVE restart from the
+final confirmed sample. A frame assembly test does not exercise a native
+transport or output device. To disable this path, retire the visit first.
+Use the previous reader only after new authorization.
+
 ### Sequential decoder input
 
 For decoders that consume tiny fragments, `RangeReader::sequential` takes
