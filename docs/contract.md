@@ -570,6 +570,57 @@ The Rust tests above include one-frame tails and interrupted playback
 with short decoder writes. They use generated input and a synthetic
 output clock. No platform player, route or approval policy changes.
 
+#### Transport loss while audio is still rendering
+
+Use the optional [session adapter](../src/stream/session.rs) when a local
+output clock restarts on each authorized visit. It calls the same serial
+worker and applies the same retry, replay and memory limits. It opens no
+connection and stores no credentials or samples. Ordinary single-visit
+players and the native observer keep their existing behavior.
+
+1. Implement `session::Endpoint` for the trusted host. Call
+   `session::play` with one immutable selection, known format, exact
+   frame count and codec. At each `open`, register the play-wide stop
+   handle before doing any work. Verify a new grant for that selection
+   independently. Clean up a failed open before returning. A successful
+   open always receives a matching `retire`, even if it finishes too
+   late for admission.
+2. Keep the channel and grant fixed for the visit. `Input::exchange`
+   returns the original local request and one complete reply. Check the
+   actual payload against independent evidence in a bounded local
+   `verify` call. Only a confirmed transport interruption is
+   `Failure::Lost`. Use `Denied` for refusal, incomplete framing,
+   parser errors or uncertainty. Never infer a loss from a generic
+   error code. Enforce the supplied cutoff during setup, every read
+   and scheduling. The initial cutoff covers all reads through the
+   first dispatch, even when the fragmented input needs several reads.
+3. In `schedule`, copy the entire borrowed slice or fail. Retain the
+   corresponding `Receipt` with its buffer. Serialize scheduling with
+   cancellation. From the control thread call `receipt.report` in order
+   with the exclusive source frame count since the graph started and
+   the exact source rate. Do not use elapsed seconds, scheduled duration,
+   device-rate frames or queue length. Respect the grant deadline during
+   rendering. Drop completed receipts. Call `cancel` only for a pending
+   interval. An owner withdrawal must revoke the whole play, interrupt
+   any pending I/O and silence the graph immediately.
+4. When an exchange reports a loss, `freeze` must stop further rendering
+   and report the exact final position before the reader retires. If
+   1,337 frames were confirmed and 63 more actually played, confirm 1,400
+   while the receipt is valid. If the output clock is uncertain, return
+   false. Playback must stop. No position can be added in `retire`.
+5. On `End::Discard`, synchronously close the old channel and flush
+   unconfirmed output. Return false if cleanup fails. Only a confirmed
+   loss and successful cleanup can lead to a new visit. On
+   `End::Drained`, release the completed graph and channel after the last
+   source frame is confirmed. A successful return requires that cleanup.
+
+Run `cargo test --offline --features renderer --test resume sessions::`.
+The generated peer checks a late render, replacement, stale reporting,
+short deadlines, incomplete input and cancellation. These are software
+checks. A platform needs separate tests of real clock accuracy, immediate
+cancellation, authentication, reachability and uninterrupted playback
+before enabling this path.
+
 ### Sequential decoder input
 
 For decoders that consume tiny fragments, `RangeReader::sequential` takes

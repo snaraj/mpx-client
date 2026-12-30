@@ -172,6 +172,8 @@ impl<H> Output<'_, H> {
         }
         let end = ticket.end;
         if !self.host.schedule(self.stop, ticket, pcm) {
+            // Cancellation during a callback takes precedence over refusal.
+            drop(self.stop.check()?);
             return Err(Error::Rejected);
         }
         if tracking {

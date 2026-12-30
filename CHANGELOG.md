@@ -2,6 +2,11 @@
 
 ## Unreleased · 0.1.0-alpha.5
 
+- Add an optional Rust session adapter for a trusted playback host. On
+  connection loss it requires the last rendered source frame before
+  reconnecting. If that position is uncertain, playback stops. A cancellation
+  during a refused scheduling callback now reports revocation.
+
 - Keep audio queued between high-rate FLAC fragments in optional Rust
   recovery without increasing the limit on unconfirmed samples.
 

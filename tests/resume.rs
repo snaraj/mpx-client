@@ -1252,3 +1252,348 @@ mod host_playback {
         assert!(partial && flushed);
     }
 }
+
+mod sessions {
+    use super::*;
+    use mpx_client::renderer::Format;
+    use mpx_client::stream::resume::host::Codec;
+    use mpx_client::stream::resume::session::{self, End, Endpoint, Failure, Input, Receipt};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+    enum Case {
+        Recover,
+        Uncertain,
+        Denied,
+        RefuseFlush,
+        RefuseClose,
+        RevokeOpening,
+        WrongSelection,
+        ReplacedInFlight,
+        RevokeOutput,
+        RevokeAndRefuse,
+        Truncated,
+        DenyOpening,
+        LoseOpening,
+        ShortGrant,
+        BadIntegrity,
+        ChangedAtVerify,
+    }
+
+    #[derive(Default)]
+    struct Playback {
+        scheduled: Cell<bool>,
+        frozen: Cell<bool>,
+        cursor: Cell<u64>,
+        pending: Cell<Option<Receipt>>,
+    }
+
+    struct Observer<'f> {
+        peer: Peer<'f>,
+        startup: Instant,
+        state: Rc<Playback>,
+        changed: Cell<bool>,
+        case: Case,
+    }
+
+    impl Input<'static> for Observer<'_> {
+        fn grant(&self) -> Grant<'static> {
+            let mut grant = self.peer.grant;
+            if self.changed.get() {
+                grant.serial = NonZeroU64::new(9).unwrap();
+            }
+            grant
+        }
+
+        fn source(&self) -> Source<'static> {
+            self.peer.grant.selection.detail.source
+        }
+
+        fn exchange(
+            &mut self,
+            request: Arc<Request<'static>>,
+            frame: &mut [u8],
+            until: Instant,
+        ) -> Result<(Arc<Request<'static>>, usize), Failure> {
+            let playing = self.state.scheduled.get();
+            let deadline = self.peer.grant.deadline;
+            assert_eq!(
+                until,
+                if playing {
+                    deadline
+                } else {
+                    self.startup.min(deadline)
+                },
+                "read cutoff {:?}",
+                self.case
+            );
+            assert!(until > Instant::now());
+            if playing && self.peer.grant.serial.get() == 1 {
+                match self.case {
+                    Case::Denied => return Err(Failure::Denied),
+                    Case::Recover | Case::RefuseFlush | Case::Uncertain => {
+                        return Err(Failure::Lost);
+                    }
+                    _ => {}
+                }
+            }
+            let (id, n) = self.peer.exchange(request, frame).unwrap();
+            if self.case == Case::ReplacedInFlight {
+                self.changed.set(true);
+            }
+            Ok((id, n - usize::from(self.case == Case::Truncated)))
+        }
+
+        fn freeze(&mut self, until: Instant) -> bool {
+            assert_eq!(until, self.peer.grant.deadline);
+            assert!(!self.state.frozen.replace(true));
+            if self.case == Case::Uncertain {
+                return false;
+            }
+            assert!(
+                matches!(self.case, Case::Recover | Case::RefuseFlush),
+                "unexpected freeze {:?}",
+                self.case
+            );
+            let first = self.state.pending.take().unwrap();
+            // The sink played 63 more frames before the transport loss was seen.
+            first.report(1400, 44100).unwrap();
+            self.state.cursor.set(1400);
+            self.state.pending.set(Some(first));
+            true
+        }
+
+        fn verify(&self, request: &Request<'static>, data: &[u8]) -> bool {
+            assert_ne!(
+                self.case,
+                Case::ReplacedInFlight,
+                "verifying a replaced grant"
+            );
+            if self.case == Case::ChangedAtVerify {
+                self.changed.set(true)
+            }
+            self.case != Case::BadIntegrity && self.peer.verify(request, data)
+        }
+    }
+
+    const FORMAT: Format = Format {
+        sample_rate: 44100,
+        bits: 16,
+        channels: 2,
+    };
+
+    struct Sink<'f> {
+        fixture: &'f Fixture,
+        case: Case,
+        opens: u64,
+        state: Rc<Playback>,
+        visits: Vec<(u64, End)>,
+    }
+
+    impl<'f> Endpoint<'static> for Sink<'f> {
+        type Reader = Observer<'f>;
+
+        fn open(
+            &mut self,
+            selection: Selection<'static>,
+            stop: &Stop,
+            until: Instant,
+        ) -> Result<(Observer<'f>, Duration), Failure> {
+            assert!(selection == self.fixture.selection());
+            self.opens += 1;
+            if self.case == Case::LoseOpening && self.opens == 1 {
+                stop.path_changed();
+                return Err(Failure::Lost);
+            }
+            if self.opens > 1 {
+                assert_eq!(self.opens, 2);
+                if self.case == Case::LoseOpening {
+                    assert!(self.visits.is_empty());
+                } else {
+                    assert_eq!(self.case, Case::Recover, "invalid renewal {:?}", self.case);
+                    assert_eq!(self.visits, [(1, End::Discard)]);
+                    assert!(self.state.frozen.get(), "replacement before freeze");
+                }
+            }
+            self.state.scheduled.set(false);
+            let mut peer = self.fixture.peer(self.opens, Fault::None);
+            match self.case {
+                Case::RevokeOpening => stop.revoke(),
+                Case::DenyOpening => return Err(Failure::Denied),
+                Case::WrongSelection => peer.grant.selection.version = OTHER,
+                Case::ShortGrant => peer.grant.deadline = Instant::now() + Duration::from_secs(4),
+                _ => {}
+            }
+            Ok((
+                Observer {
+                    peer,
+                    startup: until,
+                    state: self.state.clone(),
+                    changed: Cell::new(false),
+                    case: self.case,
+                },
+                Duration::ZERO,
+            ))
+        }
+
+        fn schedule(&mut self, receipt: Receipt, pcm: &[u8], until: Instant) -> bool {
+            let range = receipt.frames();
+            assert!(until > Instant::now());
+            assert_eq!(receipt.serial().get(), self.opens);
+            assert_eq!(receipt.format(), FORMAT);
+            assert_eq!(
+                receipt.origin(),
+                if self.case == Case::Recover && self.opens == 2 {
+                    1400
+                } else {
+                    0
+                }
+            );
+            assert_eq!(receipt.window_frames(), 17640);
+            assert_eq!(
+                pcm,
+                &self.fixture.media[(44 + 4 * range.start) as usize..(44 + 4 * range.end) as usize]
+            );
+            let started = self.state.scheduled.replace(true);
+            if started || self.case == Case::ShortGrant {
+                assert_eq!(until, receipt.deadline())
+            } else {
+                assert!(until < receipt.deadline(), "schedule cutoff")
+            }
+            if matches!(self.case, Case::RevokeOutput | Case::RevokeAndRefuse) {
+                receipt.cancel().unwrap();
+                return self.case == Case::RevokeOutput;
+            }
+            if self.opens == 1
+                && matches!(
+                    self.case,
+                    Case::Recover | Case::Uncertain | Case::Denied | Case::RefuseFlush
+                )
+            {
+                if !started {
+                    assert_eq!(range.start, 0);
+                    receipt.report(1337, 44100).unwrap();
+                    self.state.cursor.set(1337);
+                    self.state.pending.set(Some(receipt));
+                }
+                return true;
+            }
+            if let Some(old) = self.state.pending.take() {
+                assert_eq!(old.report(2000, 44100), Err(Error::Invalid));
+                assert_eq!(old.cancel(), Err(Error::Invalid));
+            }
+            assert_eq!(range.start, self.state.cursor.get());
+            let end = range.end - receipt.origin();
+            assert_eq!(receipt.report(end, 48000), Err(Error::Invalid));
+            receipt.report(end, 44100).unwrap();
+            self.state.cursor.set(range.end);
+            true
+        }
+
+        fn retire(&mut self, serial: NonZeroU64, end: End) -> bool {
+            assert_eq!(serial.get(), self.opens);
+            self.visits.push((self.opens, end));
+            if let Some(old) = self.state.pending.take() {
+                assert!(old.report(2000, 44100).is_err());
+                assert!(old.cancel().is_err());
+                self.state.pending.set(Some(old));
+            }
+            !matches!(self.case, Case::RefuseClose | Case::RefuseFlush)
+        }
+    }
+
+    fn execute(case: Case) {
+        let fixture = Fixture::new(44100, 16, 80_001);
+        let mut sink = Sink {
+            fixture: &fixture,
+            case,
+            opens: 0,
+            state: Rc::default(),
+            visits: Vec::new(),
+        };
+        let result = session::play(fixture.selection(), FORMAT, 80_001, Codec::Wave, &mut sink);
+        match case {
+            Case::Recover | Case::LoseOpening | Case::ShortGrant | Case::RefuseClose => {
+                if case == Case::RefuseClose {
+                    assert_eq!(result, Err(Error::Rejected), "ignored retirement");
+                } else {
+                    assert_eq!(result, Ok(()), "complete {case:?}");
+                }
+                assert_eq!(sink.visits.last(), Some(&(sink.opens, End::Drained)));
+                assert_eq!(sink.visits.len(), if case == Case::Recover { 2 } else { 1 });
+                assert_eq!(sink.state.cursor.get(), 80_001);
+                assert!(sink.state.pending.take().is_none());
+            }
+            Case::DenyOpening => {
+                assert_eq!(result, Err(Error::Rejected));
+                assert!(sink.visits.is_empty());
+            }
+            _ => {
+                assert!(result.is_err(), "unexpected success {case:?}");
+                if matches!(
+                    case,
+                    Case::RevokeOutput | Case::RevokeAndRefuse | Case::RevokeOpening
+                ) {
+                    assert_eq!(result, Err(Error::Revoked), "cancellation {case:?}");
+                }
+                assert_eq!(sink.visits, [(1, End::Discard)], "discard {case:?}");
+                assert_eq!(
+                    sink.state.cursor.get(),
+                    match case {
+                        Case::Denied | Case::Uncertain => 1337,
+                        Case::RefuseFlush => 1400,
+                        _ => 0,
+                    },
+                    "cursor {case:?}"
+                );
+            }
+        }
+        assert_eq!(
+            sink.state.frozen.get(),
+            matches!(case, Case::Recover | Case::RefuseFlush | Case::Uncertain),
+            "freeze {case:?}"
+        );
+    }
+
+    #[test]
+    fn fence_the_last_render_before_retiring_the_reader() {
+        for case in [
+            Case::Recover,
+            Case::Uncertain,
+            Case::Denied,
+            Case::RefuseFlush,
+            Case::RefuseClose,
+        ] {
+            execute(case)
+        }
+    }
+    #[test]
+    fn grants_and_integrity_are_rechecked() {
+        for case in [
+            Case::WrongSelection,
+            Case::ReplacedInFlight,
+            Case::BadIntegrity,
+            Case::ChangedAtVerify,
+            Case::Truncated,
+        ] {
+            execute(case)
+        }
+    }
+    #[test]
+    fn opening_and_rendering_observe_cancellation() {
+        for case in [
+            Case::RevokeOpening,
+            Case::RevokeOutput,
+            Case::RevokeAndRefuse,
+        ] {
+            execute(case)
+        }
+    }
+    #[test]
+    fn only_real_loss_retries_an_open_within_the_shorter_cutoff() {
+        for case in [Case::DenyOpening, Case::LoseOpening, Case::ShortGrant] {
+            execute(case)
+        }
+    }
+}
