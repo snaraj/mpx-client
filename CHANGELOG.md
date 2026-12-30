@@ -2,6 +2,9 @@
 
 ## Unreleased · 0.1.0-alpha.5
 
+- Let a trusted Rust host verify an entire approved artwork page before
+  showing any row. A withdrawn or mismatched page is discarded.
+
 - Add an optional Rust session adapter for a trusted playback host. On
   connection loss it requires the last rendered source frame before
   reconnecting. If that position is uncertain, playback stops. A cancellation

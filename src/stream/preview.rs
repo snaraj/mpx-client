@@ -6,6 +6,8 @@
 mod canonical;
 #[path = "front.rs"]
 mod flac;
+#[path = "receive.rs"]
+pub mod receive;
 pub use flac::{MAX_FLAC_PREFIX, flac_front_cover};
 
 use crate::contract::{digest, identifier};
