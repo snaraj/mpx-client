@@ -467,7 +467,7 @@ variants keep the illustration.
 
 ### Separately approved previews
 
-Look for the MPX signature in the lower corner of larger illustrations.
+Look for **MPX illustration** on larger pictures drawn by the app.
 The app leaves original cover artwork unmarked. In Artists the button
 identifies the playing song’s embedded front while that cover is visible,
 even when another song comes first in the list.
@@ -486,6 +486,25 @@ names the recording when several tracks share the screen. Different copies
 of the same title can have different credits. Expiry or withdrawal removes that
 visit’s previews and credits. An active recording can still supply its own
 embedded cover.
+
+When a visit includes original tags, open the album and expand **Original
+details** below the recording you want. Tap a row with a play symbol to
+play that track. Choose **Original details** to read without playing.
+
+**From embedded tags** introduces values from the file. They may differ
+from the names you use while browsing. Your browsing labels stay as you
+set them. Read the performers, composer, arranger and version before the
+longer original titles. **Catalog number** and **Medium** can help
+distinguish similar releases. A repeated credit appears once for each
+occurrence. Two spellings of the same field can hold different values.
+The labels tell you which spelling supplied each one. Missing or
+unapproved fields add no lines.
+
+As you scroll through long credits, the recording name stays above them.
+Tap that name to collapse the details and return to the recording.
+
+If the display visit ends, the details disappear with its previews.
+The standard listening connection alone has no **Original details** button.
 
 The library keeps illustrations until a trusted host supplies a complete
 approved page. If you allow only artwork, the display visit adds no labels
@@ -523,6 +542,9 @@ the cover. The client checks the complete set across loaded pages, up to
 4,096 recordings. Sorting songs differently keeps the album cover. Losing
 one of those pages removes it. This approval leaves the limit of 16
 individual previews per visit unchanged.
+
+See [original field approval](contract.md#original-recording-fields-on-apple-platforms)
+for the separate recording and album handoffs.
 
 ### Search while you browse
 

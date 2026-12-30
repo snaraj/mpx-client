@@ -289,6 +289,8 @@ final class ShelfDisplay {
         let title, album, discNumber, trackNumber: String?
         let edition, releaseVersion, date, originalDate, year: String?
 
+        fileprivate(set) var native: [NativeTag] = []
+
         var release: [String] {
             [edition, releaseVersion, date, year == date ? nil : year, originalDate].compactMap { $0 }
         }
@@ -344,6 +346,13 @@ final class ShelfDisplay {
     func begin(source: UUID, page: ListenerPage, approved: [UUID], albums: [Album] = [],
                editions: [Edition] = [], permissions: [UUID: Fields] = [:],
                until deadline: ContinuousClock.Instant) -> UUID? {
+        beginApproved(source: source, page: page, approved: approved, albums: albums,
+                      editions: editions, permissions: permissions, nativeRoster: false, until: deadline)
+    }
+
+    fileprivate func beginApproved(source: UUID, page: ListenerPage, approved: [UUID], albums: [Album],
+                                   editions: [Edition], permissions: [UUID: Fields], nativeRoster: Bool,
+                                   until deadline: ContinuousClock.Instant) -> UUID? {
         withdraw()
         let now = ContinuousClock.now
         guard now < deadline, deadline <= now + .seconds(300),
@@ -372,7 +381,7 @@ final class ShelfDisplay {
         var pages: Set<UUID> = [page.id]
         var used = Set(groups.keys.joined())
         for edition in editions {
-            guard (17...4096).contains(edition.members.count),
+            guard ((nativeRoster ? 2 : 17)...4096).contains(edition.members.count),
                   approved.indices.contains(edition.representative) else { return nil }
             let representative = approved[edition.representative]
             var ids = Set<UUID>()
@@ -421,17 +430,25 @@ final class ShelfDisplay {
     @discardableResult
     func present(_ id: UUID, row: UUID, originals: Originals? = nil,
                  picturesOnly: Bool = false, admitted: () -> (Data, Data)?) -> Bool {
+        presentApproved(id, row: row, originals: originals, picturesOnly: picturesOnly,
+                        native: [], admitted: admitted)
+    }
+
+    fileprivate func presentApproved(_ id: UUID, row: UUID, originals: Originals?,
+                                     picturesOnly: Bool, native: [NativeTag],
+                                     admitted: () -> (Data, Data)?) -> Bool {
         // A delayed result from another visit cannot clear its successor.
         // A row outside this visit's approval invalidates the current page.
         guard let current = visit, id == current.id else { return false }
         guard let key = current.rows[row], ContinuousClock.now < current.deadline,
               Self.permitted(originals, for: row, key: key, in: current),
               let (bytes, pixels) = admitted(),
-              let entry = Self.entry(key, document: bytes, pixels: pixels, originals: originals, picturesOnly: picturesOnly),
+              var entry = Self.entry(key, document: bytes, pixels: pixels, originals: originals, picturesOnly: picturesOnly),
               visit?.id == id, ContinuousClock.now < current.deadline else {
             if visit?.id == id { withdraw() }
             return false
         }
+        entry.native = native
         entries[row] = entry
         return true
     }
@@ -546,6 +563,56 @@ final class ShelfDisplay {
     }
 }
 
+// Read only after independent approval of the precise native keys, in order.
+// No fallback to ordinary display if the separate labels visit fails.
+struct NativeTag {
+    let key: String
+    let values: [String]
+    static let keys = ["title", "album", "artist", "albumartist", "album_artist", "album artist",
+                       "performer", "composer", "arranger", "edition", "version", "date", "originaldate",
+                       "originalyear", "year", "discnumber", "disc", "tracknumber", "track", "catalognumber",
+                       "catalog_number", "catalog number", "media"]
+
+    static func read(_ input: Data, approved: [String]) -> [NativeTag]? {
+        guard (1...32911).contains(input.count), approved.count <= 23,
+              input.first == UInt8(approved.count), approved.allSatisfy({ $0.utf8.prefix(33).count <= 32 }),
+              Set(approved).count == approved.count else { return nil }
+        var cursor = input.startIndex + 1
+        var credits = 0, total = 0
+        var result = [NativeTag]()
+        for key in approved {
+            guard let index = keys.firstIndex(of: key), input.endIndex - cursor >= 2,
+                  input[cursor] == UInt8(index + 1) else { return nil }
+            let count = Int(input[cursor+1])
+            cursor += 2
+            if (2...8).contains(index) {
+                credits += count
+                guard credits <= 32 else { return nil }
+            } else if count > 1 { return nil }
+            let limit = index < 2 ? 512 : 120
+            var values = [String]()
+            for _ in 0..<count {
+                guard input.endIndex - cursor >= 2 else { return nil }
+                let n = 256 * Int(input[cursor]) + Int(input[cursor+1])
+                cursor += 2
+                total += n
+                guard n > 0, n <= limit * 4, total <= 32768, n <= input.endIndex - cursor,
+                      let value = String(bytes: input[cursor..<cursor+n], encoding: .utf8),
+                      value.utf8.elementsEqual(input[cursor..<cursor+n]),
+                      value.unicodeScalars.count <= limit,
+                      value.unicodeScalars.contains(where: { !$0.properties.isWhitespace && $0.value != 0x200b }),
+                      value.unicodeScalars.allSatisfy({
+                          !$0.properties.isBidiControl && $0.properties.generalCategory != .control
+                      }) else { return nil }
+                values.append(value)
+                cursor += n
+            }
+            result.append(NativeTag(key: key, values: values))
+        }
+        return cursor == input.endIndex ? result : nil
+    }
+}
+
 // A display host first obtains a local handle for the visible page, then
 // authenticates its own attachment and decision. A handle carries no rights.
 // Never ask the listening connection for a decision, tags, pictures or bytes.
@@ -615,6 +682,133 @@ final class ShelfAttachment {
         published?.update(source: source, pages: pages)
     }
 
+    // The host authenticates this whole plan for the exact pending request,
+    // including every digest and field in order. A listening approval or an
+    // ordinary picture handoff cannot be converted to a native label plan.
+    struct LabelDecision {
+        struct Row {
+            let track, version: String
+            let fields: [String]
+            let documentHash, pixelHash, labelHash: Data
+        }
+        let request: Request
+        let challenge: Data
+        let rows: [Row]
+    }
+
+    // One independently authenticated decision. Each member must already
+    // resolve to an immutable row of this visit. Verification-only members
+    // do not acquire any permission to display their own labels or art.
+    struct LabelAlbumDecision {
+        let labels: LabelDecision
+        let release: String
+        let source: String
+        let origin: String
+        let edition: ShelfDisplay.Edition
+    }
+
+    func commitLabelAlbum(_ decision: LabelAlbumDecision, player: ListenerPlayer, packets: [Data],
+                          until deadline: ContinuousClock.Instant, current: () -> Bool) -> Bool {
+        commitNative(decision.labels, album: decision, player: player, packets: packets,
+                     until: deadline, current: current)
+    }
+
+    private struct AlbumPicture: Decodable {
+        struct Front: Decodable, Equatable {
+            let source, origin, revision: String
+            let width, height: Int
+        }
+        let art: Front
+    }
+
+    // An independent decision for one complete page. The trusted host must
+    // retire the request on loss of authority, including after this returns.
+    func commitLabels(_ decision: LabelDecision, player: ListenerPlayer, packets: [Data],
+                      until deadline: ContinuousClock.Instant, current: () -> Bool) -> Bool {
+        commitNative(decision, album: nil, player: player, packets: packets,
+                     until: deadline, current: current)
+    }
+
+    private func commitNative(_ decision: LabelDecision, album: LabelAlbumDecision?,
+                              player: ListenerPlayer, packets: [Data],
+                              until deadline: ContinuousClock.Instant, current: () -> Bool) -> Bool {
+        let request = decision.request
+        guard pending == request else { return false }
+        var accepted = false
+        defer { if !accepted { retire(request) } }
+        guard decision.rows.count == request.rows.count, packets.count == request.rows.count,
+              decision.challenge.count == 32, decision.challenge.allSatisfy({
+                  (48...57).contains($0) || (97...102).contains($0)
+              }), deadline > .now, deadline <= .now + .seconds(300), current(),
+              pending == request else { return false }
+        var memberCount = 0
+        var nominee: Int?
+        var front: AlbumPicture.Front?
+        if let album {
+            func hex(_ text: String, _ n: Int) -> Bool {
+                text.utf8.prefix(n + 1).count == n &&
+                    text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            }
+            let rows = album.edition.members
+            guard hex(album.release, 32), hex(album.source, 64),
+                  album.origin == "embedded" || album.origin == "external",
+                  (2...4096).contains(rows.count),
+                  request.rows.indices.contains(album.edition.representative) else { return false }
+            var copies = Set<String>()
+            var visible = Set(request.rows)
+            for member in rows {
+                guard hex(member.track, 32), hex(member.version, 64),
+                      copies.insert(member.track).inserted else { return false }
+                visible.remove(member.row)
+            }
+            guard visible.isEmpty else { return false }
+            memberCount = rows.count
+            nominee = album.edition.representative
+        }
+        var approved = [Approval]()
+        var handoffs = [Handoff]()
+        var native = [[NativeTag]]()
+        var seen = Set<String>()
+        for (index, rule) in decision.rows.enumerated() {
+            let kind: UInt8 = album == nil ? 1 : (index == nominee ? 4 : 3)
+            let packet = packets[index]
+            guard rule.track.utf8.prefix(33).count == 32, rule.version.utf8.prefix(65).count == 64,
+                  seen.insert(rule.track).inserted,
+                  (48...114879).contains(packet.count), packet.prefix(10).elementsEqual(
+                    [77, 80, 88, 68, 2, kind, UInt8(index), UInt8(packets.count),
+                     UInt8(memberCount / 256), UInt8(memberCount % 256)]),
+                  packet.dropFirst(16).prefix(32).elementsEqual(decision.challenge) else { return false }
+            // Data may be a slice with a nonzero start index.
+            func word(_ i: Int) -> Int {
+                Int(packet[packet.startIndex + i]) * 256 + Int(packet[packet.startIndex + i + 1])
+            }
+            let d = word(10), p = word(12), l = word(14)
+            guard (1...32768).contains(d), (1...49152).contains(p), p.isMultiple(of: 3),
+                  (1...32911).contains(l), 48 + d + p + l == packet.count else { return false }
+            let doc = Data(packet.dropFirst(48).prefix(d))
+            let rgb = Data(packet.dropFirst(48 + d).prefix(p))
+            let labels = Data(packet.suffix(l))
+            guard rule.documentHash.count == 32, rule.pixelHash.count == 32, rule.labelHash.count == 32,
+                  SHA256.hash(data: doc).elementsEqual(rule.documentHash),
+                  SHA256.hash(data: rgb).elementsEqual(rule.pixelHash),
+                  SHA256.hash(data: labels).elementsEqual(rule.labelHash),
+                  let tags = NativeTag.read(labels, approved: rule.fields) else { return false }
+            if let album {
+                guard let picture = try? JSONDecoder().decode(AlbumPicture.self, from: doc).art,
+                      picture.source == album.source, picture.origin == album.origin,
+                      front == nil || front == picture else { return false }
+                front = picture
+            }
+            approved.append(Approval(track: rule.track, version: rule.version, picturesOnly: true, fields: nil))
+            handoffs.append(Handoff(request: request, slot: index, document: doc, pixels: rgb, extra: nil))
+            native.append(tags)
+        }
+        accepted = publish(request, player: player, approved: approved, handoffs: handoffs,
+                           albums: [], editions: album.map { [$0.edition] } ?? [], native: native,
+                           until: deadline, current: current)
+        return accepted
+    }
+
     // Call once with the complete ordered decision and the entire admitted
     // page. Authenticate the peer, publication, generation, challenge, expiry
     // and record bindings outside the view. Recheck that same decision before
@@ -623,6 +817,15 @@ final class ShelfAttachment {
                 handoffs: [Handoff], albums: [ShelfDisplay.Album] = [],
                 editions: [ShelfDisplay.Edition] = [], until deadline: ContinuousClock.Instant,
                 current: () -> Bool) -> Bool {
+        guard pending == request else { return false }
+        return publish(request, player: player, approved: approved, handoffs: handoffs,
+                       albums: albums, editions: editions, native: nil, until: deadline, current: current)
+    }
+
+    private func publish(_ request: Request, player: ListenerPlayer, approved: [Approval],
+                         handoffs: [Handoff], albums: [ShelfDisplay.Album],
+                         editions: [ShelfDisplay.Edition], native: [[NativeTag]]?,
+                         until deadline: ContinuousClock.Instant, current: () -> Bool) -> Bool {
         guard pending == request else { return false }
         let candidate = ShelfDisplay()
         var accepted = false
@@ -645,9 +848,9 @@ final class ShelfAttachment {
                   !approval.picturesOnly || approval.fields == nil else { return false }
             permissions[row] = approval.fields
         }
-        guard let id = candidate.begin(source: request.source, page: page, approved: request.rows,
+        guard let id = candidate.beginApproved(source: request.source, page: page, approved: request.rows,
                                        albums: albums, editions: editions, permissions: permissions,
-                                       until: deadline) else { return false }
+                                       nativeRoster: native != nil, until: deadline) else { return false }
         for (index, row) in request.rows.enumerated() {
             let value = handoffs[index]
             let originals = value.extra.map {
@@ -655,9 +858,10 @@ final class ShelfAttachment {
                                        catalogNumber: $0.catalogNumber, medium: $0.medium)
             }
             guard value.request == request, value.slot == index,
-                  candidate.present(id, row: row, originals: originals,
-                                    picturesOnly: approved[index].picturesOnly,
-                                    admitted: { (value.document, value.pixels) }) else { return false }
+                  candidate.presentApproved(id, row: row, originals: originals,
+                                            picturesOnly: approved[index].picturesOnly,
+                                            native: native?[index] ?? [],
+                                            admitted: { (value.document, value.pixels) }) else { return false }
         }
         guard current(), pending == request, player.displaySource == request.source else { return false }
         candidate.update(source: request.source, pages: player.pages)

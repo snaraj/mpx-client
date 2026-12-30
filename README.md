@@ -79,6 +79,9 @@ sessions and access. Standard Apple builds show **No server configured**.
 [Private test sessions](docs/apple.md#connect-to-a-library) allow
 foreground browsing and streaming with approval. They cannot save
 a permanent copy or edit the server queue.
+[Original details](docs/apple.md#separately-approved-previews) require a
+separate display visit. A listening connection supplies no album previews
+or additional credits.
 
 [Protocol evidence](docs/contract.md) covers 55 alpha.6 exchanges,
 50 development listener exchanges and 25 alpha.7 playlist observations.

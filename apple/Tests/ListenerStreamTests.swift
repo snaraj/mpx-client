@@ -1492,8 +1492,173 @@ enum ListenerStreamTests {
         print("PASS attached shelf, exact rows, complete approval, retirement, stale reply, no audio reads")
     }
 
+    static func approvedNativeLabels() async throws {
+        typealias Plan = ShelfAttachment.LabelDecision
+        let source = try StreamScript(12, holdPage: true)
+        let player = ListenerPlayer(output: StreamOutput())
+        let shelf = ListenerShelf(player: player)
+        await player.connect(source, label: "Synthetic")
+        defer { player.stop() }
+        guard let page = player.page else { throw LocalError.format }
+        let tracks = page.rows.prefix(2).map(GalleryTrack.init)
+        let version = "46f7877f051975e93307f2ece109bd694dbaa8c7e7a7b0e4f9a9f05df6408356"
+        let challenge = Data(String(repeating: "a", count: 32).utf8)
+        let rgb = Data([255, 0, 0])
+        let keys = ["title", "albumartist", "album artist", "composer", "originalyear"]
+        let long = String(repeating: "音", count: 512)
+        let expected = [[long], ["A", "B"], ["A + B"], ["Cafe\u{301}", "Café"], []]
+        func length(_ n: Int) -> Data { Data([UInt8(n / 256), UInt8(n % 256)]) }
+        func digest(_ bytes: Data) -> Data { Data(SHA256.hash(data: bytes)) }
+        func section(_ fields: [[String]]) -> Data {
+            var bytes = Data([UInt8(fields.count)])
+            for (code, values) in zip([UInt8(1), 4, 6, 8, 14], fields) {
+                bytes += Data([code, UInt8(values.count)])
+                for value in values {
+                    bytes += length(value.utf8.count)
+                    bytes += Data(value.utf8)
+                }
+            }
+            return bytes
+        }
+        let labels = section(expected)
+        let invalid = [
+            section([[long + "x"]]), section([["\u{200b}"]]), section([["x\u{202e}"]]),
+            section([["a", "b"]]), section([["a"], Array(repeating: "a", count: 33)]),
+            Data([1, 1, 1, 0, 2, 0xc0, 0x81]), Data([1, 1, 1, 2, 1, 0x61]),
+        ]
+        for bad in invalid {
+            precondition(NativeTag.read(bad, approved: Array(keys.prefix(Int(bad.first!)))) == nil)
+        }
+        precondition(NativeTag.read(Data([2, 1, 0, 1, 0]), approved: ["title", "title"]) == nil)
+        precondition(NativeTag.read(labels + Data([0]), approved: keys) == nil)
+        precondition(NativeTag.read(Data([1, 24, 0]), approved: ["comment"]) == nil)
+
+        let identity = String(repeating: "e", count: 64)
+        var rules = [Plan.Row]()
+        var packets = [Data]()
+        for i in tracks.indices {
+            let track = String(format: "%032x", i + 1)
+            let picture: [String: Any] = ["width": 1, "height": 1, "bytes": 3, "format": "rgb8-srgb",
+                                         "source": identity, "origin": "embedded",
+                                         "revision": "7fa54a42524916a1648ec76ce75d295024840b7a3a4f4bbaf3e43155d0014767"]
+            let doc: [String: Any] = ["schema": 1, "source": "embedded", "credits": [],
+                                      "track": track, "version": version, "art": picture]
+            let text = try JSONSerialization.data(withJSONObject: doc)
+            let extra = i == 0 ? labels : Data([0])
+            rules.append(Plan.Row(track: track, version: version, fields: i == 0 ? keys : [],
+                                  documentHash: digest(text), pixelHash: digest(rgb), labelHash: digest(extra)))
+            var packet = Data("MPXD".utf8) + Data([2, 1, UInt8(i), 2, 0, 0])
+            packet += length(text.count) + length(rgb.count) + length(extra.count)
+            packet += challenge + text + rgb + extra
+            packets.append(packet)
+        }
+        func request() -> Plan {
+            let visit = player.prepareDisplay(page: page.id, rows: tracks.map(\.id))!
+            return Plan(request: visit, challenge: challenge, rows: rules)
+        }
+        func deliver(_ decision: Plan, _ data: [Data], _ lifetime: Int = 60,
+                     current: () -> Bool = { true }) -> Bool {
+            player.previews.commitLabels(decision, player: player, packets: data,
+                                         until: .now + .seconds(lifetime), current: current)
+        }
+        for offset in [4, 6, 8, 10, 14, 16, 48, packets[0].count - labels.count - 1, packets[0].count - 1] {
+            let decision = request()
+            var altered = packets[0]
+            altered[offset] ^= 1
+            precondition(!deliver(decision, [altered, packets[1]]))
+            precondition(!deliver(decision, packets) && shelf.display == nil)
+        }
+        // Still well-formed, valid UTF-8. Only the authenticated digest
+        // distinguishes this text from the approved repeated credit.
+        var changed = packets[0]
+        let marker = Data("A + B".utf8)
+        guard let place = changed.range(of: marker) else { throw LocalError.format }
+        changed[place.lowerBound] = 67
+        precondition(!deliver(request(), [changed, packets[1]]), "changed approved value")
+        var changedOrigin = packets[0]
+        guard let origin = changedOrigin.range(of: Data("\"origin\":\"embedded\"".utf8)) else {
+            throw LocalError.format
+        }
+        changedOrigin.replaceSubrange(origin, with: Data("\"origin\":\"external\"".utf8))
+        precondition(!deliver(request(), [changedOrigin, packets[1]]), "changed picture origin")
+        precondition(!deliver(request(), [packets[0]]))
+        precondition(!deliver(request(), Array(packets.reversed())))
+        precondition(!deliver(request(), packets, 0))
+        precondition(!deliver(request(), packets, 310))
+        var calls = 0
+        precondition(!deliver(request(), packets) {
+            calls += 1
+            return calls < 3
+        })
+        let stale = request(), live = request()
+        precondition(!deliver(stale, packets) && shelf.display == nil)
+        precondition(deliver(live, packets.map { (Data([1]) + $0).dropFirst() }))
+        player.previews.retire(stale.request)
+        let first = shelf.display?.entry(for: tracks[0], source: player.generation)
+        let second = shelf.display?.entry(for: tracks[1], source: player.generation)
+        guard let native = first?.native else { throw LocalError.format }
+        precondition(first?.image != nil && second?.image != nil && second?.native.isEmpty == true)
+        precondition(native.map(\.key) == keys && native.count == expected.count)
+        for (field, originals) in zip(native, expected) {
+            precondition(field.values.count == originals.count)
+            for (value, original) in zip(field.values, originals) {
+                precondition(value.utf8.elementsEqual(original.utf8))
+            }
+        }
+        player.previews.retire(live.request)
+        precondition(shelf.display == nil)
+        typealias AlbumPlan = ShelfAttachment.LabelAlbumDecision
+        let rows = page.rows.prefix(4).map(GalleryTrack.init)
+        let release = String(repeating: "1", count: 32)
+        let members = rows.enumerated().map { index, row in
+            ShelfDisplay.Edition.Member(track: String(format: "%032x", index + 1),
+                                        version: version, page: page, row: row.id)
+        }
+        let grouped = packets.enumerated().map { index, packet in
+            var row = packet
+            row[5] = index == 1 ? 4 : 3
+            row[9] = 4
+            return row
+        }
+        func joint(_ data: [Data], roster: [ShelfDisplay.Edition.Member], nominee: Int = 1,
+                   source: String, origin: String = "embedded", key: String) -> Bool {
+            let edition = ShelfDisplay.Edition(members: roster, representative: nominee)
+            let plan = AlbumPlan(labels: request(), release: key, source: source, origin: origin, edition: edition)
+            return player.previews.commitLabelAlbum(plan, player: player, packets: data,
+                                                    until: .now + .seconds(30), current: { true })
+        }
+        precondition(shelf.display?.albumCover(for: rows, source: player.generation) == nil)
+        precondition(rows.count == 4)
+        precondition(!deliver(request(), grouped))
+        precondition(!joint(packets, roster: members, source: identity, key: release))
+        precondition(!joint(grouped, roster: members, nominee: 0, source: identity, key: release), "wrong nominee")
+        precondition(!joint(grouped, roster: members, source: identity, key: "bad"))
+        precondition(!joint(grouped, roster: members, source: identity, origin: "external", key: release), "wrong origin")
+        precondition(!joint(grouped, roster: members, source: String(repeating: "c", count: 64), key: release))
+        precondition(!joint(grouped, roster: Array(members.dropLast()), source: identity, key: release))
+        precondition(!joint(grouped, roster: Array(members.dropLast()) + [members[1]], source: identity, key: release))
+        var wrong = members
+        wrong[3] = ShelfDisplay.Edition.Member(track: members[3].track, version: String(repeating: "c", count: 64),
+                                                page: page, row: members[3].row)
+        precondition(!joint(grouped, roster: wrong, source: identity, key: release))
+        var bad = grouped
+        bad[1][9] = 3
+        precondition(!joint(bad, roster: members, source: identity, key: release))
+        precondition(shelf.display == nil)
+        precondition(joint(grouped, roster: members, source: identity, key: release), "complete roster")
+        guard let liveDisplay = shelf.display else { throw LocalError.format }
+        precondition(liveDisplay.albumCover(for: rows, source: player.generation) != nil)
+        precondition(liveDisplay.albumCover(for: tracks, source: player.generation) == nil)
+        precondition(liveDisplay.entry(for: rows[2], source: player.generation) == nil)
+        precondition(liveDisplay.entry(for: rows[3], source: player.generation) == nil)
+        liveDisplay.update(source: player.generation, pages: [])
+        precondition(liveDisplay.albumCover(for: rows, source: player.generation) == nil)
+    }
+
+
     static func run() async throws {
         try await approvedShelf()
+        try await approvedNativeLabels()
         try await localPreview()
         try await waveStart()
         try await waveReadAhead()
