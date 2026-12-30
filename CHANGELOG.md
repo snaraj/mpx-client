@@ -2,6 +2,10 @@
 
 ## Unreleased · 0.1.0-alpha.5
 
+- Read original recording details and ordered credits on Apple platforms
+  during a separately authorized display visit. Larger illustrations now
+  identify MPX as their source.
+
 - Accept fragmented WAVE and FLAC replies in the optional Rust playback
   adapter. A partial reply cannot advance the confirmed playback position.
 

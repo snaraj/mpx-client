@@ -261,6 +261,42 @@ synchronous and nonblocking. The receiver neither runs a timer nor handles
 credentials. To roll back, disable the adapter and retire the active visit.
 Extended fields and cross-page groups require separate contracts.
 
+### Original recording fields on Apple platforms
+
+An independently authorized Apple host can provide original field values
+for [specific recordings](apple.md#separately-approved-previews). Call
+`ListenerPlayer.prepareDisplay(page:rows:)` to reserve 1–16 visible rows
+on one page. Bind the decision to this exact request, recipient, publication,
+generation, ordered recording IDs and versions, one-time challenge and
+expiry. Authenticate each ordered set of allowed field names and each
+SHA-256 digest of the canonical document, RGB bytes and label section
+independently of the reply. Verify the source and pixel association before
+handoff. Keep transport, document checks and image preparation off the
+main actor.
+
+Use `ShelfAttachment.commitLabels` on the main actor for the complete
+decision and its ordered packets. Each recording needs an approved front.
+A recording may have 23 distinct tag keys and up to 32 credits across
+all roles. Preserve the original UTF-8 and order within a field. Represent
+a missing key by an empty list of values. Titles and album names allow
+512 Unicode scalars each, other fields 120. All values together on one
+row may occupy up to 32,768 bytes. Distinct source spellings stay separate.
+
+That call grants no album cover. Use `commitLabelAlbum` only with a
+separate complete decision for a single release. Authenticate its release
+identity, ordered membership, recording versions and the nominated
+visible slot. Verify the same image source and origin across all members.
+The entire group of 2–4,096 recordings must resolve on loaded pages of
+the same publication. Members presented only to verify the release
+receive no thumbnails or labels.
+
+The host must recheck its decision in the callback and retire the request
+and cancel its transport on withdrawal, replacement, expiry or loss. A
+partial, expired or mismatched response invalidates the pending visit.
+A late result from an old request cannot replace a newer one. Do not
+retry using a smaller grant. These calls cannot obtain a decision, open
+a connection or add permissions to an existing listening request.
+
 ## Listener v1 development contract
 
 The [session controller](../src/listener.rs) works on typed replies. The
